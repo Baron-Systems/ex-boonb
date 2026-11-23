@@ -10,6 +10,7 @@ import {
   KEY_ROTATE_SCRIPT,
   KEYS_STATUS_SCRIPT,
 } from '../apps/gitScripts';
+import { BUILDER_RESOLVE_SCRIPT, PROFILE_READ_SCRIPT, PROFILE_SAVE_SCRIPT, PROFILES_LIST_SCRIPT } from '../profiles/profileScripts';
 
 /**
  * The complete catalog of remote operations. ConnectionManager refuses anything not in this catalog.
@@ -66,6 +67,9 @@ export const P = {
   port: { name: 'port', re: /^([1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5])$/ },
   khHost: { name: 'known_hosts host', re: /^(\[[A-Za-z0-9.-]{1,253}\]:\d{1,5}|[A-Za-z0-9.-]{1,253})$/ },
   keyComment: { name: 'key comment', re: /^baron:[A-Za-z0-9._-]{1,64}:[a-z0-9_]{1,63}$/ },
+  profileId: { name: 'profile id', re: /^p-[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/ },
+  baseImageRef: { name: 'base image', re: /^python:\d{1,2}\.\d{1,2}-slim-trixie$/ },
+  nodeMajor: { name: 'node major', re: /^\d{2}$/ },
 } as const;
 
 const op = (o: OpSpec): OpSpec => Object.freeze(o);
@@ -247,7 +251,51 @@ export const OP_GIT_CHECK = op({
   display: (a) => `git ls-remote / partial clone (temp, removed) ${a[0]} ${a[1]}${a[2] ? ` @ ${a[2].slice(0, 12)}` : ''}`,
 });
 
+export const OP_PROFILES_LIST = op({
+  id: 'profiles.list',
+  title: 'List Framework Profiles',
+  risk: 'read',
+  sudo: false,
+  params: [],
+  script: PROFILES_LIST_SCRIPT,
+  timeoutMs: 30_000,
+  display: () => 'read /opt/baron/profiles/*/rev-*.json (with integrity check)',
+});
+
+export const OP_PROFILE_READ = op({
+  id: 'profiles.read',
+  title: 'Read a profile revision',
+  risk: 'read',
+  sudo: false,
+  params: [P.profileId, P.revision],
+  script: PROFILE_READ_SCRIPT,
+  timeoutMs: 20_000,
+  display: (a) => `cat /opt/baron/profiles/${a[0]}/rev-${a[1]}.json`,
+});
+
+export const OP_BUILDER_RESOLVE = op({
+  id: 'builder.resolve',
+  title: 'Resolve base image digest and Node checksum',
+  risk: 'read',
+  sudo: false,
+  params: [P.baseImageRef, P.nodeMajor],
+  script: BUILDER_RESOLVE_SCRIPT,
+  timeoutMs: 150_000,
+  display: (a) => `docker buildx imagetools inspect ${a[0]} (no pull); nodejs.org SHASUMS256 for node ${a[1]}.x`,
+});
+
 // ---------- change ----------
+
+export const OP_PROFILE_SAVE = op({
+  id: 'profiles.save',
+  title: 'Save Framework Profile revision',
+  risk: 'change',
+  sudo: false,
+  params: [P.profileId, P.revision, P.b64],
+  script: PROFILE_SAVE_SCRIPT,
+  timeoutMs: 60_000,
+  display: (a) => `create /opt/baron/profiles/${a[0]}/rev-${a[1]}.json (immutable, 0440; verified on the server)`,
+});
 
 export const OP_HOSTKEY_PIN = op({
   id: 'git.hostkey.pin',
@@ -395,6 +443,7 @@ export const OP_VOLUME_RM = op({
 export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
   [
     OP_TEST, OP_PREFLIGHT, OP_DOCKER_INVENTORY, OP_DOCKER_LOGS, OP_DOCKER_EVENTS, OP_INSTALL_CHECK, OP_JOB_STATUS, OP_JOBS_LIST,
+    OP_PROFILES_LIST, OP_PROFILE_READ, OP_BUILDER_RESOLVE, OP_PROFILE_SAVE,
     OP_BARON_INSPECT, OP_KEYS_STATUS, OP_HOSTKEY_SCAN, OP_GIT_CHECK, OP_HOSTKEY_PIN, OP_KEY_CREATE, OP_KEY_ROTATE, OP_KEY_DELETE,
     OP_CONTAINER_START, OP_CONTAINER_STOP, OP_CONTAINER_RESTART, OP_INSTALL_RUN, OP_BARON_PREPARE, OP_STATE_CAS,
     OP_CONTAINER_RM, OP_IMAGE_RM, OP_NETWORK_RM, OP_VOLUME_RM,

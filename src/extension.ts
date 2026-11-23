@@ -44,6 +44,8 @@ import {
   setupKey,
 } from './commands/appCommands';
 import { AppsTreeProvider } from './ui/tree/AppsTreeProvider';
+import { ProfileService } from './profiles/ProfileService';
+import { newProfile, newRevision, ProfileCommandDeps, showProfile, validateProfile } from './commands/profileCommands';
 import { JobMonitor } from './jobs/JobMonitor';
 import { LOG_SCHEME, LogManager } from './logs/LogManager';
 import { AuditLog, SafetyGate } from './ops/safety';
@@ -91,6 +93,7 @@ export interface BaronApi {
   apps: AppStore;
   access: AppAccessService;
   appsTree: AppsTreeProvider;
+  profiles: ProfileService;
   commandIds: readonly string[];
   setPrompter(p: Prompter | undefined): void;
 }
@@ -167,6 +170,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     logger.error(`applications registry was unreadable and was moved to ${appLoad.recoveredFrom}; starting empty`);
   }
   const access = new AppAccessService(store, connections, gate, logger);
+  const profiles = new ProfileService(store, appStore, access, connections, gate, logger, `baron-frappe-manager/${version}`);
   const docker = new DockerService(store, connections, gate, logger, () => settings().monitorIntervalSec);
   dockerRef = docker;
   const logs = new LogManager(connections, logger);
@@ -192,6 +196,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     docker: (id) => docker.get(id),
     dockerLive: (id) => docker.isLive(id),
     baron: (id) => baron.get(id),
+    profiles: (id) => profiles.get(id),
   });
   const dashboard = new DashboardPanel(context.extensionUri, store, () => activeServer.id, version, () => {
     const conn: Record<string, string> = {};
@@ -236,7 +241,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
         void access.refresh(id).catch((e) => logger.debug(`git key status unavailable: ${String(e)}`));
       }
       if (st === 'connected' && !baron.get(id)) {
-        void baron.inspect(id).catch((e) => logger.debug(`baron inspect failed: ${String(e)}`));
+        void baron
+          .inspect(id)
+          .then((r) => (r.prepared && !profiles.get(id) ? profiles.list(id) : undefined))
+          .catch((e) => logger.debug(`baron inspect / profiles list failed: ${String(e)}`));
       }
       if (st === 'connected' && !docker.isLive(id) && vscode.workspace.getConfiguration('baron').get<boolean>('docker.liveUpdates', true)) {
         void docker
@@ -250,6 +258,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     }),
     docker.onDidChange(refreshAll),
     baron.onDidChange(refreshAll),
+    profiles.onDidChange(refreshAll),
     preflight.onDidChange((id) => {
       refreshAll();
       panels.render(id);
@@ -283,6 +292,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     sshPath,
     lifecycle: {
       removed: async (id) => {
+        profiles.forget(id);
         access.forgetServer(id);
         baron.forget(id);
         docker.forget(id);
@@ -292,6 +302,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
         panels.close(id);
       },
       endpointChanged: async (id) => {
+        profiles.forget(id);
         access.forgetServer(id);
         baron.forget(id);
         docker.forget(id);
@@ -311,6 +322,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     logger,
     prompter,
     syncKnownHosts: () => connections.syncKnownHosts(),
+  };
+
+  const profileDeps: ProfileCommandDeps = {
+    servers: store,
+    apps: appStore,
+    profiles,
+    baron,
+    docs,
+    prompter,
+    syncKnownHosts: () => connections.syncKnownHosts(),
+  };
+  const sidArg = (arg: unknown) => {
+    const a = arg as { serverId?: string; p?: { id?: string } } | undefined;
+    return a?.p?.id ? { serverId: a.serverId, profileId: a.p.id } : arg;
   };
 
   const registry = new CommandRegistry(
@@ -350,6 +375,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     registry.add({ id: 'baron.docker.install', handler: (arg) => installDocker(deps, arg) }),
     registry.add({ id: 'baron.jobs.show', handler: (arg) => showJobs(deps, arg) }),
     registry.add({ id: 'baron.audit.show', handler: () => showAudit(deps) }),
+    registry.add({ id: 'baron.profiles.new', handler: (arg) => newProfile(profileDeps, arg) }),
+    registry.add({ id: 'baron.profiles.show', handler: (arg) => showProfile(profileDeps, sidArg(arg)) }),
+    registry.add({ id: 'baron.profiles.validate', handler: (arg) => validateProfile(profileDeps, sidArg(arg)) }),
+    registry.add({ id: 'baron.profiles.newRevision', handler: (arg) => newRevision(profileDeps, sidArg(arg)) }),
+    registry.add({
+      id: 'baron.profiles.refresh',
+      handler: async (arg) => {
+        const sid = (arg as { serverId?: string })?.serverId;
+        if (sid) {
+          await profiles.list(sid);
+        }
+      },
+    }),
     registry.add({ id: 'baron.apps.add', handler: () => addApp(appDeps) }),
     registry.add({ id: 'baron.apps.edit', handler: (arg) => editApp(appDeps, arg) }),
     registry.add({ id: 'baron.apps.remove', handler: (arg) => removeApp(appDeps, arg) }),
@@ -442,6 +480,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     apps: appStore,
     access,
     appsTree,
+    profiles,
     commandIds: registry.registeredIds,
     setPrompter: (p) => {
       prompterOverride = p;

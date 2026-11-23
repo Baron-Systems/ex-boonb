@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { ServerRecord } from '../../core/model/server';
 import type { ConnState } from '../../transport/ConnectionManager';
+import type { ProfileSummary } from '../../profiles/ProfileService';
 import type { ContainerInfo, ImageInfo, NetworkInfo, VolumeInfo } from '../../docker/inventory';
 
 /**
@@ -14,6 +15,7 @@ export type SectionKind =
   | 'overview'
   | 'sites'
   | 'infrastructure'
+  | 'profiles'
   | 'infra.containers'
   | 'infra.images'
   | 'infra.databases'
@@ -31,7 +33,8 @@ export type BaronNode =
   | ContainerNode
   | ImageNode
   | NetworkNode
-  | VolumeNode;
+  | VolumeNode
+  | ProfileNode;
 
 export class ServerNode {
   readonly type = 'server' as const;
@@ -237,6 +240,28 @@ export class VolumeNode {
     item.description = `${this.vol.driver}${this.usedBy.length ? ` · used by ${this.usedBy.join(', ')}` : ' · unused'}`;
     item.contextValue = `volume.${this.usedBy.length ? 'inuse' : 'unused'}`;
     item.iconPath = new vscode.ThemeIcon('archive');
+    return item;
+  }
+}
+
+// ---------- Framework Profiles (Phase 4c) ----------
+
+export class ProfileNode {
+  readonly type = 'profile' as const;
+  constructor(readonly serverId: string, readonly p: ProfileSummary) {}
+
+  get broken(): boolean {
+    return Object.values(this.p.integrity).some((x) => x.length);
+  }
+
+  toTreeItem(): vscode.TreeItem {
+    const l = this.p.latest;
+    const item = new vscode.TreeItem(l?.name ?? this.p.id, vscode.TreeItemCollapsibleState.Collapsed);
+    item.id = `profile:${this.serverId}:${this.p.id}`;
+    item.description = `rev ${this.p.revisions.at(-1)} · ${l?.apps.length ?? 0} app(s) · ${l?.hash.slice(0, 10) ?? '?'}${this.broken ? ' · INTEGRITY PROBLEM' : ''}`;
+    item.contextValue = 'profile';
+    item.iconPath = new vscode.ThemeIcon(this.broken ? 'warning' : 'package', this.broken ? new vscode.ThemeColor('testing.iconFailed') : undefined);
+    item.tooltip = Object.entries(this.p.integrity).filter(([, x]) => x.length).map(([n, x]) => `rev ${n}: ${x.join(', ')}`).join('\n') || `${this.p.id} · revisions ${this.p.revisions.join(', ')} · intact`;
     return item;
   }
 }

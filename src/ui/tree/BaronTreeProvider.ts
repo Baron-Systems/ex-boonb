@@ -5,6 +5,7 @@ import { detectedDatabases, detectedProxies, detectedRedis, diskFor } from '../.
 import { PreflightReport } from '../../preflight/types';
 import type { ConnState } from '../../transport/ConnectionManager';
 import type { InspectResult } from '../../baron/BaronStateService';
+import type { ProfileSummary } from '../../profiles/ProfileService';
 import { DockerInventory, groupOf } from '../../docker/inventory';
 import {
   BaronNode,
@@ -14,6 +15,7 @@ import {
   InfoNode,
   NetworkNode,
   PlaceholderNode,
+  ProfileNode,
   SectionKind,
   SectionNode,
   ServerNode,
@@ -38,6 +40,7 @@ export interface TreeSources {
   docker?: (serverId: string) => DockerInventory | undefined;
   dockerLive?: (serverId: string) => boolean;
   baron?: (serverId: string) => InspectResult | undefined;
+  profiles?: (serverId: string) => ProfileSummary[] | undefined;
 }
 
 const GB = 1024 ** 3;
@@ -85,10 +88,25 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
           new SectionNode(node.server.id, 'overview', 'Overview', 'info'),
           new SectionNode(node.server.id, 'sites', 'Sites', 'globe'),
           new SectionNode(node.server.id, 'infrastructure', 'Infrastructure', 'server-environment', snap),
+          new SectionNode(node.server.id, 'profiles', 'Framework Profiles', 'package', this.src.profiles?.(node.server.id) ? `${this.src.profiles(node.server.id)!.length}` : undefined),
         ];
       }
       case 'section':
         return this.sectionChildren(node);
+      case 'profile': {
+        const l = node.p.latest;
+        if (!l) {
+          return [];
+        }
+        const pid = `pf:${node.serverId}:${node.p.id}`;
+        return [
+          new InfoNode(`${pid}:fw`, 'Framework', `${l.framework.repoUrl.replace(/^https:\/\//, '')} ${l.framework.branch}@${l.framework.commit.slice(0, 7)} (${l.framework.version ?? '?'})`, 'symbol-namespace'),
+          ...l.apps.map((a, i) => new InfoNode(`${pid}:a${i}`, a.name, `${a.branch}@${a.commit.slice(0, 7)}${a.version ? ` (${a.version})` : ''}`, a.auth === 'deployKey' ? 'lock' : 'repo')),
+          new InfoNode(`${pid}:rt`, 'Runtime', `Python ${l.runtime.python} · Node ${l.runtime.node}`, 'symbol-property'),
+          new InfoNode(`${pid}:bi`, 'Base image', `${l.builder.baseImage}@${l.builder.baseImageDigest.slice(0, 19)}`, 'file-binary'),
+          new InfoNode(`${pid}:h`, 'Hash', l.hash, 'shield'),
+        ];
+      }
       case 'containerGroup':
         return node.containers.map((c) => new ContainerNode(node.serverId, c));
       default:
@@ -104,6 +122,15 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
     const report = this.src.preflight(server.id);
     if (node.kind === 'overview') {
       return [...overviewNodes(server, this.src.connState(server.id)), ...baronNode(server, this.src.baron?.(server.id)), ...preflightOverview(server, report)];
+    }
+    if (node.kind === 'profiles') {
+      const list = this.src.profiles?.(server.id);
+      if (!list) {
+        return [new PlaceholderNode(`ph:${server.id}:profiles`, 'Connect to list profiles', 'Profiles are read from /opt/baron/profiles on the server.')];
+      }
+      return list.length
+        ? list.map((p) => new ProfileNode(server.id, p))
+        : [new PlaceholderNode(`ph:${server.id}:profiles-empty`, 'No profiles yet — New Framework Profile…', 'Create one from the section menu.', { title: 'New Framework Profile', command: 'baron.profiles.new', arguments: [{ serverId: server.id }] })];
     }
     if (node.kind === 'infrastructure') {
       return INFRA_SECTIONS.map((s) => new SectionNode(server.id, s.kind, s.label, s.icon));

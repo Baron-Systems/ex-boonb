@@ -6,18 +6,18 @@ id git >/dev/null 2>&1 || useradd -m -d /srv/git -s /usr/bin/git-shell git
 install -d -o git -g git -m 0700 /srv/git/.ssh
 install -o git -g git -m 0600 /dev/null /srv/git/.ssh/authorized_keys
 
-mkrepo() { # name pkg_dir required_apps(json-ish) extra_branch(0/1)
-  local name=$1 pkg=$2 req=$3 dev=$4 w
+mkrepo() { # name pkg_dir required_apps(json-ish) extra_branch(0/1) [frappe_dep] [requires_python]
+  local name=$1 pkg=$2 req=$3 dev=$4 fdep=${5:->=16.0.0,<17.0.0} rpy=${6:->=3.14,<3.15} w
   rm -rf "/srv/git/$name.git"
   w=$(mktemp -d)
   cd "$w"
   git init -q -b main
   git config user.email t@example.invalid; git config user.name tester
   mkdir "$pkg"
-  printf '__version__ = "0.0.1"\n' > "$pkg/__init__.py"
+  printf '__version__ = "1.0.0"\n' > "$pkg/__init__.py"
   printf 'app_name = "%s"\napp_title = "Test %s"\nrequired_apps = [%s]\n' "$pkg" "$pkg" "$req" > "$pkg/hooks.py"
   printf 'Test\n' > "$pkg/modules.txt"
-  printf '[project]\nname = "%s"\nrequires-python = ">=3.14,<3.15"\n\n[tool.bench.frappe-dependencies]\nfrappe = ">=16.0.0,<17.0.0"\n' "$pkg" > pyproject.toml
+  printf '[project]\nname = "%s"\nrequires-python = "%s"\n\n[tool.bench.frappe-dependencies]\nfrappe = "%s"\n' "$pkg" "$rpy" "$fdep" > pyproject.toml
   git add -A; git commit -qm "initial"
   printf '# v2\n' >> README.md; git add -A; git commit -qm "second on main"
   if [ "$dev" = 1 ]; then git checkout -qb dev; printf '# dev\n' >> README.md; git add -A; git commit -qm "dev only"; git checkout -q main; fi
@@ -30,4 +30,8 @@ mkrepo() { # name pkg_dir required_apps(json-ish) extra_branch(0/1)
 mkrepo demo_app demo_app '"frappe"' 1
 mkrepo wrong_pkg other_name '"frappe"' 0
 mkrepo needs_erp needs_erp '"frappe", "frappe/erpnext"' 0
+mkrepo future_app future_app '"frappe"' 0 '>=17.0.0,<18.0.0'
+mkrepo py_old py_old '"frappe"' 0 '>=16.0.0,<17.0.0' '>=3.8,<3.12'
+mkrepo cyc_a cyc_a '"frappe", "cyc_b"' 0
+mkrepo cyc_b cyc_b '"frappe", "cyc_a"' 0
 echo "git server ready: $(ls /srv/git | tr '\n' ' ')"

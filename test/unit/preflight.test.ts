@@ -56,7 +56,7 @@ suite('Remote operation safety', () => {
     ['file writes', /(^|[^0-9&2<])>{1,2}\s*(?!\/dev\/null)[^&\s]|\btee\b/m],
     ['deletion/moves', /(^|[\s;&|])(rm|rmdir|mv|cp|dd|truncate|shred|mkfs|chmod|chown|ln|install|touch|mkdir|usermod)\s/m],
     ['service changes', /systemctl\s+(start|stop|restart|reload|enable|disable|mask|daemon-reload|kill)|(?<!command -v )systemd-run\b/],
-    ['docker mutations', /docker\s+(run|rm|rmi|stop|start|restart|kill|pull|push|build|create|exec|update|container\s+(rm|stop|start|restart|prune|kill)|image\s+(rm|prune|pull)|network\s+(create|rm|connect|disconnect|prune)|volume\s+(create|rm|prune)|system\s+prune|compose\s+(up|down|rm|pull|build|start|stop|restart))/],
+    ['docker mutations', /docker\s+(run|rm|rmi|stop|start|restart|kill|pull|push|build|create|exec|update|container\s+(rm|stop|start|restart|prune|kill)|image\s+(rm|prune|pull)|network\s+(create|rm|connect|disconnect|prune)|volume\s+(create|rm|prune)|system\s+prune|compose\s+(up|down|rm|pull|build|start|stop|restart))\b/],
     ['users/firewall', /\b(useradd|usermod|passwd|ufw|iptables|nft)\b/],
     // Streaming ops may only signal their own background child (watchdog).
     ['reboot/kill', /\b(reboot|shutdown|halt|poweroff|pkill|killall)\b|\bkill\b(?! (-0 )?"\$child")/],

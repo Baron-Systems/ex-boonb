@@ -70,6 +70,16 @@
 | Rotate / Delete Deploy Key | تدوير مع الاحتفاظ بنسخة retired، وحذف بـ `shred`، وكلاهما بتأكيد |
 | Export / Import | ملف JSON بلا أسرار، والاستيراد لا يكتب فوق تطبيق موجود |
 
+### Phase 4c: Framework Profiles
+
+تحت كل سيرفر: **Framework Profiles**.
+
+| الإجراء | التفاصيل |
+|---|---|
+| New Framework Profile… | الاسم، ثم الإطار (الافتراضي `Baron-Systems/frappe` · `version-16+`)، ثم التطبيقات من السجل مع إصدار كل منها. Baron يحسم كل commit، ويثبّت digest الصورة الأساسية وSHA256 حزمة Node، ويفحص التوافق، ثم يعرض المستند الكامل ويطلب موافقتك |
+| Show / Validate | العرض وفحص السلامة والـ drift، للقراءة فقط |
+| New Profile Revision… | مراجعة جديدة صريحة مع عرض الفرق. المراجعات السابقة لا تتغير أبدًا |
+
 ### الأوامر (`Ctrl+Shift+P` ← `Baron:`)
 
 `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
@@ -127,7 +137,7 @@
 ```bash
 npm install
 npm run package                      # typecheck + production bundle + VSIX
-code --install-extension baron-frappe-manager-0.4.0-4b.vsix
+code --install-extension baron-frappe-manager-0.4.0-4c.vsix
 ```
 
 ## التطوير والاختبار
@@ -162,6 +172,7 @@ test/vm/baron-vms.sh reset      # إعادة الآلتين إلى الحالة 
 npm run test:vm                 # 17 اختبارًا: Docker حقيقي، وتثبيت Docker، والأمان
 npm run test:vm4a               # 13 اختبارًا: تهيئة السيرفر وحالة Baron (الآلة النظيفة)
 npm run test:vm4b               # 14 اختبارًا: Deploy Keys و git.check (خادم Git خاص على الآلة الأولى)
+npm run test:vm4c               # Framework Profiles (الآلة الأولى: Docker + خادم Git)
 test/vm/baron-vms.sh destroy    # حذف الآلتين (يطلب تأكيدًا)
 ```
 
@@ -186,6 +197,7 @@ src/
     ConnectionManager.ts       الاتصالات وحالتها وقائمة العمليات المسموحة
     HostKeyService.ts          جلب المفاتيح والتحقق منها وتثبيتها
   preflight/                   سكربت الفحص، التحليل، التقييم، التخزين المؤقت
+  profiles/                    Framework Profiles: النموذج، والتوافق، والإصدارات، والـ hash، وسكربتات السيرفر
   apps/                        سجل التطبيقات، وDeploy Keys، ومفاتيح خوادم Git، وgit.check
   baron/                       هيكل /opt/baron، وحالة السيرفر، والتهيئة، والتحديث الذري
   ops/catalog.ts               كتالوج العمليات البعيدة (read / change / destructive)

@@ -67,7 +67,7 @@ suite('Baron extension (integration)', () => {
     assert.equal(node.toTreeItem().contextValue, 'server.unverified.production.disconnected');
 
     const sections = api.tree.getChildren(node).map((n) => (n.toTreeItem().label as string));
-    assert.deepEqual(sections, ['Overview', 'Sites', 'Infrastructure']);
+    assert.deepEqual(sections, ['Overview', 'Sites', 'Infrastructure', 'Framework Profiles']);
     const infra = api.tree.getChildren(api.tree.getChildren(node)[2]).map((n) => n.toTreeItem().label);
     assert.deepEqual(infra, ['Containers', 'Images', 'Databases', 'Redis', 'Networks', 'Volumes', 'Reverse Proxy']);
 

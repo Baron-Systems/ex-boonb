@@ -11,6 +11,23 @@ export interface AppMetadata {
   requiredApps: string[];
   hooksAppName?: string;
   hooksAppTitle?: string;
+  /** __version__ from <pkg>/__init__.py */
+  version?: string;
+  /** engines.node from package.json */
+  nodeEngine?: string;
+}
+
+export function parseInitVersion(text: string): string | undefined {
+  return /^__version__\s*=\s*["']([^"']+)["']/m.exec(text)?.[1];
+}
+
+export function parsePackageJsonEngine(text: string): string | undefined {
+  try {
+    const v = (JSON.parse(text) as { engines?: { node?: unknown } }).engines?.node;
+    return typeof v === 'string' ? v : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Minimal TOML reader for the few keys Baron needs (section headers + `key = "value"` / arrays of strings). */
@@ -182,6 +199,14 @@ export function evaluateCheck(out: string, expectedPkg: string): CheckReport {
     if (meta.hooksAppName && meta.hooksAppName !== expectedPkg) {
       r.warnings.push(`hooks.py app_name is "${meta.hooksAppName}" (package directory is "${expectedPkg}").`);
     }
+  }
+  const init = files.get(`${expectedPkg}/__init__.py`);
+  if (init) {
+    meta.version = parseInitVersion(init);
+  }
+  const pkgJson = files.get('package.json');
+  if (pkgJson) {
+    meta.nodeEngine = parsePackageJsonEngine(pkgJson);
   }
   if (!meta.requiresPython) {
     r.warnings.push('No requires-python declared; Python compatibility cannot be verified from metadata.');

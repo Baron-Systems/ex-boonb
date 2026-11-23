@@ -164,7 +164,7 @@ fi
 echo "$M target $target"
 printf '%s top %s\n' "$M" "$(G ls-tree --name-only "$target" | flat)"
 printf '%s pkg %s\n' "$M" "$(G ls-tree --name-only "$target" -- "$PKG/" 2>/dev/null | sed "s#^$PKG/##" | flat)"
-for f in pyproject.toml setup.py "$PKG/hooks.py"; do
+for f in pyproject.toml setup.py package.json "$PKG/hooks.py" "$PKG/__init__.py"; do
   if G cat-file -e "$target:$f" 2>/dev/null; then
     printf '%s file %s\n' "$M" "$f"
     G cat-file -p "$target:$f" | head -c 65536
