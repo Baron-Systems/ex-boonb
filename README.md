@@ -88,7 +88,7 @@
 - **موافقة موقّعة لكل تغيير:** تُستخدم مرة واحدة خلال دقيقتين، ومفتاحها في SecretStorage فقط.
 - **السيرفر بدون أداة متحققة:** Docker للقراءة فقط، وتظهر حالته في Overview تحت "Docker access".
 - **الأوامر:** `Install / Upgrade Baron Helper…` و `Check Docker Access` و `Rotate / Revoke / Reset Approval Key…` و `Show Server Audit Log` و `Remove Baron Helper…`.
-- المرجع الكامل في [docs/baron-helper.md](docs/baron-helper.md).
+- المرجع الكامل في الملف `docs/baron-helper.md` في المستودع.
 
 ### الأوامر (`Ctrl+Shift+P` ← `Baron:`)
 
