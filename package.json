@@ -2,7 +2,7 @@
   "name": "baron-frappe-manager",
   "displayName": "Baron Frappe Manager",
   "description": "Private tool to manage Frappe sites on remote Docker VPS servers over SSH.",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "publisher": "baron-systems",
   "private": true,
   "license": "SEE LICENSE IN LICENSE.txt",
@@ -339,6 +339,48 @@
         "title": "Refresh Framework Profiles",
         "category": "Baron",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "baron.helper.install",
+        "title": "Install / Upgrade Baron Helper…",
+        "category": "Baron",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "baron.helper.check",
+        "title": "Check Docker Access (Baron Helper)",
+        "category": "Baron",
+        "icon": "$(verified)"
+      },
+      {
+        "command": "baron.helper.rotateKey",
+        "title": "Rotate Approval Key…",
+        "category": "Baron",
+        "icon": "$(key)"
+      },
+      {
+        "command": "baron.helper.revokeKey",
+        "title": "Revoke Approval Key…",
+        "category": "Baron",
+        "icon": "$(circle-slash)"
+      },
+      {
+        "command": "baron.helper.resetKey",
+        "title": "Reset Approval Key…",
+        "category": "Baron",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "baron.helper.showAudit",
+        "title": "Show Server Audit Log (Baron Helper)",
+        "category": "Baron",
+        "icon": "$(book)"
+      },
+      {
+        "command": "baron.helper.remove",
+        "title": "Remove Baron Helper…",
+        "category": "Baron",
+        "icon": "$(trash)"
       }
     ],
     "menus": {
@@ -649,6 +691,41 @@
           "command": "baron.profiles.show",
           "when": "view == baron.servers && viewItem == profile",
           "group": "1_profile@0"
+        },
+        {
+          "command": "baron.helper.install",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "3_tools@1"
+        },
+        {
+          "command": "baron.helper.check",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "3_tools@1"
+        },
+        {
+          "command": "baron.helper.rotateKey",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "3_tools@2"
+        },
+        {
+          "command": "baron.helper.revokeKey",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "3_tools@2"
+        },
+        {
+          "command": "baron.helper.resetKey",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "3_tools@2"
+        },
+        {
+          "command": "baron.helper.showAudit",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "3_tools@2"
+        },
+        {
+          "command": "baron.helper.remove",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "9_danger@2"
         }
       ],
       "editor/title": [
@@ -834,19 +911,21 @@
     }
   },
   "scripts": {
-    "build": "node esbuild.mjs",
+    "build": "node scripts/gen-helper.mjs && node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "compile-tests": "tsc -p tsconfig.test.json",
+    "typecheck": "node scripts/gen-helper.mjs && tsc -p tsconfig.json --noEmit",
+    "compile-tests": "node scripts/gen-helper.mjs && tsc -p tsconfig.test.json",
     "lint": "eslint src test",
     "test:unit": "npm run compile-tests && mocha --ui tdd \"out/test/unit/**/*.test.js\"",
     "test:integration": "npm run build && npm run compile-tests && node out/test/integration/runTests.js",
     "test": "npm run test:unit && npm run test:integration",
-    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-frappe-manager-0.4.1.vsix",
+    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-frappe-manager-0.5.0-4d0.vsix",
     "test:vm": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm. node out/test/integration/runTests.js",
     "test:vm4a": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4a node out/test/integration/runTests.js",
     "test:vm4b": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4b node out/test/integration/runTests.js",
-    "test:vm4c": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4c node out/test/integration/runTests.js"
+    "test:vm4c": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4c node out/test/integration/runTests.js",
+    "test:helper": "python3 -m unittest discover -s test/helper",
+    "test:vm4d0": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4d0 node out/test/integration/runTests.js"
   },
   "devDependencies": {
     "@eslint/js": "9.14.0",

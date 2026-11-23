@@ -1,0 +1,91 @@
+h-old exited
+h-web running
+
+
+1 legacy: state legacy-group; tree shows "docker group — READ-ONLY (root-equivalent access; install Baron Helper to manage Docker)"; 3 change attempts → 0 prompts, 0 audit entries, nothing changed
+
+2 files on the server:
+/opt/baron/bin/baron-helper root:root 755
+/etc/baron root:root 755
+/etc/baron/helper.json root:root 644
+/etc/baron/approval.json root:root 600
+/etc/baron/docker-config root:root 700
+/etc/sudoers.d/baron-helper root:root 440
+/var/log/baron root:root 700
+# Managed by Baron Frappe Manager. Grants ONLY the root-owned helper, without password.
+Defaults:baron !requiretty
+Defaults:baron listpw=never
+Defaults!/opt/baron/bin/baron-helper env_reset, !setenv, secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
+baron ALL=(root) NOPASSWD: /opt/baron/bin/baron-helper
+VISUDO_OK
+
+
+2 groups after install: baron sudo; direct "docker ps": permission denied while trying to connect to the docker API at unix:///var/run/docker.sock; sudo -n -l:
+Matching Defaults entries for baron on baron-test-docker:
+    env_reset, mail_badpass, secure_path=/usr/local/sbin\:/usr/local/bin\:/usr/sbin\:/usr/bin\:/sbin\:/bin\:/snap/bin, use_pty, !requiretty, listpw=never
+
+Runas and Command-specific defaults for baron:
+    Defaults!/opt/baron/bin/baron-helper env_reset, !setenv, secure_path=/usr/sbin\:/usr/bin\:/sbin\:/bin
+
+User baron may run the following commands on baron-test-docker:
+    (ALL : ALL) ALL
+    (root) NOPASSWD: /opt/baron/bin/baron-helper
+
+
+3 live event latency 2253ms; local audit tail: helper.container-start:succeeded, helper.container-rm:blocked, helper.container-rm:approved, helper.container-rm:succeeded, helper.volume-rm:approved, helper.volume-rm:succeeded, helper.network-rm:approved, helper.network-rm:succeeded; server audit verbs ok: version, inventory, events, challenge, container-restart, container-stop, container-start, logs, container-rm, volume-rm, network-rm
+
+4 container shell via helper wrote /tmp/baron-ctr-ok inside h-web; ticket replay → 66
+
+5 preflight docker=server 29.10.0; builder via helper sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f
+
+6 19 abuse attempts → exit codes 64; sudo docker: "sudo: a password is required"; sudo env: "sudo: sorry, you are not allowed to set the following environment variables: PYTHONPATH"; sudo sh: "sudo: a password is required"
+
+7 waiting 125 s for a challenge to expire…
+
+7 refusal codes: approval-missing, approval-invalid, approval-expired, approval-replayed; concurrent: 0,66,66,66,66,66,66,66
+
+8 exec policy:
+h-priv: baron-helper: shell refused by Baron exec policy: privileged container (exec-policy). Nothing was executed.
+h-sock: baron-helper: shell refused by Baron exec policy: mounts a daemon socket (/var/run/docker.sock) (exec-policy). Nothing was executed.
+h-pid: baron-helper: shell refused by Baron exec policy: PidMode=host (exec-policy). Nothing was executed.
+h-etc: baron-helper: shell refused by Baron exec policy: read-write bind mount of host path /etc (exec-policy). Nothing was executed.
+
+9 helper writable by group: /opt/baron/bin/baron-helper is writable by group/others (mode 775); /opt/baron/bin/baron-helper has mode 775, expected 755; helper self-check failed: writable by group/others: /opt/baron/bin/baron-helper
+
+9 config replaced by a symlink: /etc/baron/helper.json is a symlink; helper self-check failed: symlink not allowed: /etc/baron/helper.json
+
+9 helper modified: helper checksum c5c311a83e9d… differs from this extension's helper 1.0.0 (bd21b3c25249…); helper reports a different checksum
+
+9 user re-added to docker group: the account is still in the docker group (direct, root-equivalent Docker access)
+
+9 helper run with mode 0775 → exit 70: {"ok": false, "code": "integrity", "message": "writable by group/others: /opt/baron/bin/baron-helper"}
+
+10 local audit 17 entries, server audit 114 records: no key, token, sudo password or Env value
+
+11 rotate 3f658c72 → 9dd131fb (old key refused); revoke → read-only; reset (sudo password) → 3890691e works
+
+12 after removal:
+ls: cannot access '/opt/baron/bin/baron-helper': No such file or directory
+ls: cannot access '/etc/sudoers.d/baron-helper': No such file or directory
+ls: cannot access '/etc/baron/helper.json': No such file or directory
+helper.jsonl
+ls: cannot access '/run/baron-helper': No such file or directory
+baron sudo
+
+
+13 leftovers (all 0): {"helpers":0,"dockerStreams":0,"tmp":0,"jobs":0,"localConnections":0}
+
+14 22.04 facts:
+Ubuntu 22.04.5 LTS
+Python 3.10.12
+29.10.0
+Sudo version 1.9.9
+
+
+14 helper unit tests on 22.04 host Python:
+----------------------------------------------------------------------
+Ran 24 tests in 32.515s
+
+OK
+
+14 22.04: install/verify/stop/start/logs via helper OK; direct docker denied; removal OK; leftovers {"helpers":0,"dockerStreams":0,"tmp":0,"jobs":0}

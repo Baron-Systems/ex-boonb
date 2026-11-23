@@ -3,7 +3,7 @@ import { BaronError } from '../core/errors';
 import { Logger } from '../core/logger';
 import { TokenSource } from '../docker/DockerService';
 import { ContainerInfo } from '../docker/inventory';
-import { OP_DOCKER_LOGS } from '../ops/catalog';
+import { OP_DOCKER_LOGS, OP_H_LOGS, OpSpec } from '../ops/catalog';
 import { ConnectionManager } from '../transport/ConnectionManager';
 import { LogBuffer, LogFilter, parseFilter, renderLog } from './logView';
 
@@ -16,6 +16,7 @@ interface Session {
   serverName: string;
   container: ContainerInfo;
   args: string[];
+  op: OpSpec;
   buffer: LogBuffer;
   filter?: LogFilter;
   state: 'streaming' | 'finished' | 'stopped' | 'error';
@@ -44,6 +45,8 @@ export class LogManager implements vscode.TextDocumentContentProvider, vscode.Di
   constructor(
     private readonly connections: ConnectionManager,
     private readonly logger: Logger,
+    /** How Docker is read on a server (helper when verified, else docker group read-only). */
+    private readonly readVia: (serverId: string) => Promise<'helper' | 'group' | 'none'> = async () => 'group',
   ) {}
 
   provideTextDocumentContent(uri: vscode.Uri): string {
@@ -56,7 +59,7 @@ export class LogManager implements vscode.TextDocumentContentProvider, vscode.Di
       {
         title: `${s.container.name} (${s.container.image}) on ${s.serverName}`,
         state: s.state === 'streaming' ? 'FOLLOWING (live)' : s.state === 'error' ? `ERROR: ${s.error}` : s.state === 'stopped' ? 'stopped' : 'complete',
-        command: OP_DOCKER_LOGS.display(s.args),
+        command: s.op.display(s.args),
         filter: s.filter?.raw,
         shown: lines.length,
         total: s.buffer.size,
@@ -80,6 +83,11 @@ export class LogManager implements vscode.TextDocumentContentProvider, vscode.Di
     const safe = container.name.replace(/[^A-Za-z0-9_.-]/g, '_');
     const uri = vscode.Uri.from({ scheme: LOG_SCHEME, path: `/${serverName.replace(/[^A-Za-z0-9_.-]/g, '_')}/${safe}.log`, query: id });
     const args = [container.id, opts.tail, opts.since, opts.follow ? '1' : '0'];
+    const via = await this.readVia(serverId);
+    if (via === 'none') {
+      throw new BaronError('Validation', 'No Docker access for this account. Install Baron Helper ("Baron: Install Baron Helper…").');
+    }
+    const op = via === 'helper' ? OP_H_LOGS : OP_DOCKER_LOGS;
     const s: Session = {
       id,
       uri,
@@ -87,13 +95,14 @@ export class LogManager implements vscode.TextDocumentContentProvider, vscode.Di
       serverName,
       container,
       args,
+      op,
       buffer: new LogBuffer(),
       state: 'streaming',
       source: new TokenSource(),
     };
     this.sessions.set(id, s);
     this.connections
-      .run(serverId, OP_DOCKER_LOGS, args, { token: s.source, onStdout: (chunk) => this.onChunk(s, chunk) })
+      .run(serverId, op, args, { token: s.source, onStdout: (chunk) => this.onChunk(s, chunk) })
       .then(
         (r) => {
           s.buffer.end();

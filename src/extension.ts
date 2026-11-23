@@ -58,6 +58,7 @@ import { Secrets } from './core/config/secrets';
 import { ServerStore } from './core/config/serverStore';
 import { readSettings } from './core/config/settings';
 import { readSources } from './core/config/sources';
+import { describeAccess, HelperService } from './helper/HelperService';
 import { Logger } from './core/logger';
 import { Redactor } from './core/redactor';
 import { PreflightService } from './preflight/PreflightService';
@@ -95,6 +96,7 @@ export interface BaronApi {
   access: AppAccessService;
   appsTree: AppsTreeProvider;
   profiles: ProfileService;
+  helper: HelperService;
   commandIds: readonly string[];
   setPrompter(p: Prompter | undefined): void;
 }
@@ -148,12 +150,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
 
   const sshPath = () => settings().sshPath;
   const tuning = () => ({ connectTimeoutSec: settings().connectTimeoutSec, controlPersistSec: settings().controlPersistSec });
-  const connections = new ConnectionManager({ store, logger, runner: runProcess, storageDir, sshPath, tuning, testMode });
+  const connections = new ConnectionManager({
+    store, logger, runner: runProcess, storageDir, sshPath, tuning, testMode,
+    // Test mode only: how the unprivileged local test sshd runs the helper (ignored otherwise).
+    ...(testMode ? { helperCommand: () => process.env.BARON_TEST_HELPER_COMMAND } : {}),
+  });
   await connections.init();
   connectionsRef = connections;
   const hostKeys = new HostKeyService(store, logger, runProcess, sshPath, tuning, testMode);
-  const preflight = new PreflightService(store, connections, logger, storageDir, () => settings().thresholds);
-  await preflight.loadCache();
 
   let prompterOverride: Prompter | undefined;
   const defaultPrompter = new VsCodePrompter();
@@ -171,12 +175,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     logger.error(`applications registry was unreadable and was moved to ${appLoad.recoveredFrom}; starting empty`);
   }
   const access = new AppAccessService(store, connections, gate, logger);
-  const profiles = new ProfileService(store, appStore, access, connections, gate, logger, `baron-frappe-manager/${version}`, () =>
-    readSources((key) => vscode.workspace.getConfiguration('baron').get(key)),
+  const secrets = new Secrets(context.secrets, redactor);
+  const helper = new HelperService(store, connections, gate, secrets, logger, testMode);
+  const preflight = new PreflightService(store, connections, logger, storageDir, () => settings().thresholds, (id) => helper.readVia(id));
+  await preflight.loadCache();
+  const profiles = new ProfileService(
+    store, appStore, access, connections, gate, logger, `baron-frappe-manager/${version}`,
+    () => readSources((key) => vscode.workspace.getConfiguration('baron').get(key)),
+    (id) => helper.readVia(id),
   );
-  const docker = new DockerService(store, connections, gate, logger, () => settings().monitorIntervalSec);
+  const docker = new DockerService(store, connections, gate, logger, () => settings().monitorIntervalSec, helper);
   dockerRef = docker;
-  const logs = new LogManager(connections, logger);
+  const logs = new LogManager(connections, logger, (id) => helper.readVia(id));
   const docs = new DocProvider();
   const jobs = new JobMonitor(connections, logger, storageDir);
   const jobOutput = vscode.window.createOutputChannel('Baron Jobs');
@@ -189,7 +199,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     vscode.workspace.onDidCloseTextDocument((d) => d.uri.scheme === LOG_SCHEME && logs.close(d.uri)),
   );
 
-  const secrets = new Secrets(context.secrets, redactor);
   const activeServer = new ActiveServer(context.workspaceState, store, (id) => connLabel(connections.state(id)));
   const tree = new BaronTreeProvider({
     store,
@@ -198,6 +207,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     preflight: (id) => preflight.get(id),
     docker: (id) => docker.get(id),
     dockerLive: (id) => docker.isLive(id),
+    helper: (id) => helper.get(id),
     baron: (id) => baron.get(id),
     profiles: (id) => profiles.get(id),
   });
@@ -249,12 +259,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
           .then((r) => (r.prepared && !profiles.get(id) ? profiles.list(id) : undefined))
           .catch((e) => logger.debug(`baron inspect / profiles list failed: ${String(e)}`));
       }
+      if (st === 'connected' && !helper.get(id)) {
+        void helper.probe(id).catch((e) => logger.debug(`helper probe failed: ${String(e)}`));
+      }
       if (st === 'connected' && !docker.isLive(id) && vscode.workspace.getConfiguration('baron').get<boolean>('docker.liveUpdates', true)) {
         void docker
           .refresh(id)
           .then((inv) => inv.accessible && docker.startLive(id))
           .catch((e) => logger.debug(`docker inventory unavailable: ${String(e)}`));
       } else if (st === 'disconnected' || st === 'error') {
+        helper.forget(id);
         docker.stopLive(id);
         logs.stopServer(id);
       }
@@ -262,6 +276,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     docker.onDidChange(refreshAll),
     baron.onDidChange(refreshAll),
     profiles.onDidChange(refreshAll),
+    helper.onDidChange(refreshAll),
     preflight.onDidChange((id) => {
       refreshAll();
       panels.render(id);
@@ -293,8 +308,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     panels,
     runner: runProcess,
     sshPath,
+    helper,
     lifecycle: {
       removed: async (id) => {
+        helper.forget(id);
+        await secrets.delete(id, 'approvalKey');
         profiles.forget(id);
         access.forgetServer(id);
         baron.forget(id);
@@ -305,6 +323,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
         panels.close(id);
       },
       endpointChanged: async (id) => {
+        helper.forget(id);
         profiles.forget(id);
         access.forgetServer(id);
         baron.forget(id);
@@ -414,6 +433,83 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
       },
     }),
     registry.add({
+      id: 'baron.helper.install',
+      handler: async (arg) => {
+        const s = await resolveServer(deps, (arg as { serverId?: string })?.serverId ?? arg, 'Install / Upgrade Baron Helper');
+        await connections.syncKnownHosts();
+        const st = await helper.install(prompter(), s.id, async (t, text) => {
+          await docs.show(t, text);
+        });
+        docker.forget(s.id);
+        void docker.refresh(s.id).then((inv) => inv.accessible && docker.startLive(s.id)).catch(() => undefined);
+        prompter().info(`Baron Helper ${st.version} is installed and verified on "${s.name}". Docker is now managed only through it.`);
+        return st;
+      },
+    }),
+    registry.add({
+      id: 'baron.helper.resetKey',
+      handler: async (arg) => {
+        const s = await resolveServer(deps, (arg as { serverId?: string })?.serverId ?? arg, 'Reset Approval Key');
+        const st = await helper.install(prompter(), s.id, async (t, text) => docs.show(t, text).then(() => undefined), 'reset');
+        prompter().info(`A new approval key was created for "${s.name}" and stored only in this computer's secret storage.`);
+        return st;
+      },
+    }),
+    registry.add({
+      id: 'baron.helper.rotateKey',
+      handler: async (arg) => {
+        const s = await resolveServer(deps, (arg as { serverId?: string })?.serverId ?? arg, 'Rotate Approval Key');
+        const kid = await helper.rotateKey(s.id);
+        prompter().info(`Approval key for "${s.name}" rotated (new key id ${kid}); the previous key no longer works.`);
+        return kid;
+      },
+    }),
+    registry.add({
+      id: 'baron.helper.revokeKey',
+      handler: async (arg) => {
+        const s = await resolveServer(deps, (arg as { serverId?: string })?.serverId ?? arg, 'Revoke Approval Key');
+        await helper.revokeKey(s.id);
+        prompter().info(`Approval key for "${s.name}" revoked. Docker is read-only there until "Reset Approval Key" (sudo password).`);
+      },
+    }),
+    registry.add({
+      id: 'baron.helper.remove',
+      handler: async (arg) => {
+        const s = await resolveServer(deps, (arg as { serverId?: string })?.serverId ?? arg, 'Remove Baron Helper');
+        await helper.remove(prompter(), s.id);
+        docker.forget(s.id);
+        prompter().info(`Baron Helper removed from "${s.name}". Docker is no longer managed there.`);
+      },
+    }),
+    registry.add({
+      id: 'baron.helper.check',
+      handler: async (arg) => {
+        const s = await resolveServer(deps, (arg as { serverId?: string })?.serverId ?? arg, 'Check Baron Helper');
+        const st = await helper.probe(s.id);
+        await docs.show(`Docker access — ${s.name}`, [
+          `# Docker access — ${s.name}`,
+          '',
+          `State: **${describeAccess(st)}**`,
+          `Read path: ${st.readVia}`,
+          `Helper installed: ${st.installed ? `yes (version ${st.version ?? '?'})` : 'no'}`,
+          `Approval key on this computer: ${st.keyOk ? 'present and matching' : st.keyProblem ?? 'n/a'}`,
+          ...(st.problems.length && st.installed ? ['', '## Problems', ...st.problems.map((p) => `- ${p}`)] : []),
+          ...(st.warnings.length ? ['', '## Warnings', ...st.warnings.map((p) => `- ${p}`)] : []),
+          '',
+        ].join('\n'));
+        return st;
+      },
+    }),
+    registry.add({
+      id: 'baron.helper.showAudit',
+      handler: async (arg) => {
+        const s = await resolveServer(deps, (arg as { serverId?: string })?.serverId ?? arg, 'Show Server Audit Log');
+        const text = await helper.auditTail(s.id, 300);
+        await docs.show(`Server audit (baron-helper) — ${s.name}`, ['# Server audit log (baron-helper, last 300)', '', '```', text.trim(), '```', ''].join('\n'));
+        return text;
+      },
+    }),
+    registry.add({
       id: 'baron.server.showState',
       handler: async (arg) => {
         const s = await resolveServer(deps, (arg as { serverId?: string })?.serverId ?? arg, 'Show Baron State');
@@ -484,6 +580,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     access,
     appsTree,
     profiles,
+    helper,
     commandIds: registry.registeredIds,
     setPrompter: (p) => {
       prompterOverride = p;

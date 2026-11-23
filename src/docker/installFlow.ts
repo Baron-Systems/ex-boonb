@@ -79,17 +79,9 @@ export async function runInstallFlow(deps: InstallFlowDeps, server: ServerRecord
   }
 
   const isRoot = check.uid === 0;
-  const addGroup = isRoot
-    ? false
-    : required(
-        await prompter.pick<boolean>(
-          [
-            { label: `Add ${check.user} to the docker group`, detail: 'Lets Baron manage Docker without sudo. Note: docker group access is root-equivalent.', value: true },
-            { label: 'Do not change groups', detail: 'Docker commands will need sudo / root later.', value: false },
-          ],
-          { title: `Docker installation — ${server.name}` },
-        ),
-      );
+  // Phase 4d.0 (D2): Docker access through the docker group is root-equivalent and is no longer offered. After the
+  // installation, Docker is managed only through Baron Helper ("Baron: Install Baron Helper…", a separate explicit step).
+  const addGroup = false;
 
   let sudo: SudoMode = { mode: 'root' };
   if (!isRoot) {
@@ -154,7 +146,7 @@ export async function runInstallFlow(deps: InstallFlowDeps, server: ServerRecord
   // New group membership only applies to new logins: drop the shared master connection.
   await deps.connections.disconnect(server.id);
   if (st.state === 'done') {
-    prompter.info(`Docker installed on "${server.name}". Run Preflight again to verify.`);
+    prompter.info(`Docker installed on "${server.name}". Next step (explicit): "Baron: Install Baron Helper…" — until then Baron shows Docker read-only there.`);
   } else {
     prompter.warn(`Docker installation on "${server.name}" failed (exit ${st.exitCode ?? '?'}). See the "Baron Jobs" output.`);
   }

@@ -3,18 +3,18 @@ git server ready: cyc_a.git cyc_b.git demo_app.git erp_upstream.git future_app.g
 1 registry: demo_app:deployKey, erpnext:none, needs_erp:deployKey, wrong_pkg:deployKey
 
 3 key files:
-/opt/baron/secrets/deploy/app-d8d33a7c6a2b5b63 baron 600
-/opt/baron/secrets/deploy/app-d8d33a7c6a2b5b63.pub baron 644
+/opt/baron/secrets/deploy/app-8150e5a41b2e74fb baron 600
+/opt/baron/secrets/deploy/app-8150e5a41b2e74fb.pub baron 644
 /opt/baron/secrets/git_known_hosts baron 644
 
 
 4 before authorisation: [{"code":"access","message":"Access denied: the deploy key of this server is not authorised on the repository (add the public key as a read-only Deploy Key)."}]
 
-5 demo_app OK at 56c7992cf5834147747605ec74a80ff77acf4bae; frappe-dependencies {"frappe":">=16.0.0,<17.0.0"}
+5 demo_app OK at 75f12b70f152316d8ddbdec904f0f849ff875a0c; frappe-dependencies {"frappe":">=16.0.0,<17.0.0"}
 
 6 branch "nope" → branch (lists dev, main); ffff… → commit-not-found; dev-only commit → commit-not-on-branch; main~1 → OK
 
-8 rotated: retired copy kept → /opt/baron/secrets/deploy/.retired-app-d8d33a7c6a2b5b63-20261123171319 600
+8 rotated: retired copy kept → /opt/baron/secrets/deploy/.retired-app-8150e5a41b2e74fb-20261123201144 600
 
 10 tampered known_hosts → hostkey error; changed key re-pinned only via manual fingerprint + typed host
 

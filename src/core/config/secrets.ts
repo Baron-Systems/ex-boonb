@@ -9,9 +9,9 @@ export interface SecretBackend {
 }
 
 /** Kinds of per-server secrets Baron may store. Phase 1 only provides the storage; consumers arrive later. */
-export type ServerSecretKind = 'keyPassphrase' | 'sudoPassword' | 'deployKey' | 'dnsApiToken';
+export type ServerSecretKind = 'keyPassphrase' | 'sudoPassword' | 'deployKey' | 'dnsApiToken' | 'approvalKey';
 
-export const SERVER_SECRET_KINDS: readonly ServerSecretKind[] = ['keyPassphrase', 'sudoPassword', 'deployKey', 'dnsApiToken'];
+export const SERVER_SECRET_KINDS: readonly ServerSecretKind[] = ['keyPassphrase', 'sudoPassword', 'deployKey', 'dnsApiToken', 'approvalKey'];
 
 const PREFIX = 'baron.server';
 const ID_RE = /^[A-Za-z0-9-]{1,64}$/;

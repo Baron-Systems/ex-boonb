@@ -4,7 +4,7 @@ import { ServerStore } from '../core/config/serverStore';
 import { BaronError } from '../core/errors';
 import { Logger } from '../core/logger';
 import { ConnectionManager } from '../transport/ConnectionManager';
-import { OP_PREFLIGHT } from '../ops/catalog';
+import { OP_H_DOCKER_INFO, OP_H_INVENTORY, OP_PREFLIGHT } from '../ops/catalog';
 import { CancelToken } from '../transport/ssh/process';
 import { evaluate, summarise } from './evaluate';
 import { parseProbe } from './parse';
@@ -24,6 +24,8 @@ export class PreflightService {
     private readonly logger: Logger,
     private readonly storageDir: string,
     private readonly thresholds: () => PreflightThresholds,
+    /** Phase 4d.0: where Docker facts come from (helper when verified; otherwise the probe's own docker group reads). */
+    private readonly dockerVia: (serverId: string) => Promise<'helper' | 'group' | 'none'> = async () => 'group',
   ) {}
 
   private get dir(): string {
@@ -69,7 +71,14 @@ export class PreflightService {
     if (r.truncated) {
       throw new BaronError('Remote', 'Preflight output was unexpectedly large and was truncated.');
     }
-    const facts = parseProbe(r.stdout);
+    let stdout = r.stdout;
+    if ((await this.dockerVia(serverId).catch(() => 'group')) === 'helper') {
+      // The account has no direct Docker access: take the Docker facts from the helper (same commands, read-only).
+      const info = await this.connections.run(serverId, OP_H_DOCKER_INFO, [], { token });
+      const inv = await this.connections.run(serverId, OP_H_INVENTORY, [], { token });
+      stdout += '\n' + helperSectionsForProbe(info.stdout + '\n' + inv.stdout);
+    }
+    const facts = parseProbe(stdout);
     if (!facts.probeVersion) {
       throw new BaronError('Remote', 'Preflight probe produced no usable output (is bash available on the server?).', r.stderr.slice(0, 2000));
     }
@@ -94,4 +103,18 @@ export class PreflightService {
     }
     return report;
   }
+}
+
+const HELPER_TO_PROBE: Record<string, string> = {
+  version: 'docker_version',
+  compose: 'compose_version',
+  info: 'docker_info',
+  ps: 'docker_ps',
+  networks: 'docker_networks',
+  volumes: 'docker_volumes',
+};
+
+/** Rename helper sections to the probe's section names (later sections override the probe's failed docker reads). */
+export function helperSectionsForProbe(text: string): string {
+  return text.replace(/^@@BARON@@ (begin|end) (\S+)/gm, (m, kind: string, name: string) => (HELPER_TO_PROBE[name] ? `@@BARON@@ ${kind} ${HELPER_TO_PROBE[name]}` : m));
 }

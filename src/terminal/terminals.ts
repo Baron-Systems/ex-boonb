@@ -10,9 +10,9 @@ export interface TerminalSpec {
   name: string;
   shellArgs: string[];
   scope: string;
+  /** What is written to the audit log instead of the raw remote command (never the one-time ticket). */
+  auditCommand?: string;
 }
-
-const CONTAINER_SHELL = `sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'`;
 
 export function serverTerminal(s: ServerRecord, paths: SshPaths, tuning: SshTuning): TerminalSpec {
   const { args, destination } = connectionArgs(s, paths, tuning);
@@ -23,14 +23,26 @@ export function serverTerminal(s: ServerRecord, paths: SshPaths, tuning: SshTuni
   };
 }
 
-export function containerTerminal(s: ServerRecord, paths: SshPaths, tuning: SshTuning, containerId: string, containerName: string): TerminalSpec {
-  if (!P.containerId.re.test(containerId)) {
-    throw new Error('invalid container id');
+/**
+ * Container shell through baron-helper (Phase 4d.0): `<helper> exec-shell <id> <ticket>`. The ticket comes from a signed
+ * exec-authorize (single use, 30 s, bound to this account, container and user). Direct `docker exec` is never used.
+ */
+export function containerTerminal(
+  s: ServerRecord,
+  paths: SshPaths,
+  tuning: SshTuning,
+  containerId: string,
+  containerName: string,
+  helper: { command: string; ticket: string },
+): TerminalSpec {
+  if (!P.fullId.re.test(containerId) || !/^[0-9a-f]{32}$/.test(helper.ticket)) {
+    throw new Error('invalid container id or ticket');
   }
   const { args, destination } = connectionArgs(s, paths, tuning);
   return {
     name: `Baron: ${containerName} @ ${s.name}${s.environment === 'production' ? ' [PROD]' : ''}`,
-    shellArgs: [...args.map((a) => (a === '-T' ? '-t' : a)), '--', destination, `docker exec -it -- ${containerId} ${CONTAINER_SHELL}`],
-    scope: `an interactive shell inside container ${containerName} on ${s.name} (as the container's default user)`,
+    shellArgs: [...args.map((a) => (a === '-T' ? '-t' : a)), '--', destination, `${helper.command} exec-shell ${containerId} ${helper.ticket}`],
+    scope: `an interactive shell inside container ${containerName} on ${s.name} (as the container's default user, via Baron Helper)`,
+    auditCommand: `${helper.command} exec-shell ${containerId.slice(0, 12)} <one-time ticket>`,
   };
 }

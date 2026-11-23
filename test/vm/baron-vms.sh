@@ -2,6 +2,7 @@
 # Disposable Ubuntu 24.04 test VMs for Baron Frappe Manager (KVM/libvirt, qemu:///system, default NAT network).
 #
 #   test/vm/baron-vms.sh create        download+verify the cloud image, create both VMs, wait for cloud-init, snapshot "clean"
+#   test/vm/baron-vms.sh create-2204   (Phase 4d.0) also create baron-test-2204 (Ubuntu 22.04 + Docker) with snapshot "clean"
 #   test/vm/baron-vms.sh reset [vm]    revert VM(s) to the "clean" snapshot (repeatable tests)
 #   test/vm/baron-vms.sh status        state + IP of each VM
 #   test/vm/baron-vms.sh env           print BARON_VM_* variables for the VM integration tests
@@ -10,6 +11,7 @@
 # VMs (only these names are ever touched):
 #   baron-test-docker  Docker Engine installed from Docker's official apt repository (independent of Baron)
 #   baron-test-clean   no Docker — target for Baron's "Install Docker" flow
+#   baron-test-2204    Ubuntu 22.04 (host Python 3.10) + Docker — OS/Docker compatibility of baron-helper (optional)
 # Both: user "baron" (sudo REQUIRES a password), SSH key login only, 4 GB RAM, 2 vCPU, 30 GB disk.
 # Keys/passwords: ~/.local/share/baron-test-vms (0700). Nothing is written to ~/.ssh.
 # Each VM's ed25519 host key is generated here and injected via cloud-init: its fingerprint is the out-of-band reference.
@@ -21,8 +23,13 @@ STATE="${BARON_VM_STATE:-$HOME/.local/share/baron-test-vms}"
 IMG_URL="https://cloud-images.ubuntu.com/noble/current"
 IMG_NAME="noble-server-cloudimg-amd64.img"
 BASE_VOL="baron-noble-base.qcow2"
-VMS=(baron-test-docker baron-test-clean)
+JAMMY_URL="https://cloud-images.ubuntu.com/jammy/current"
+JAMMY_IMG="jammy-server-cloudimg-amd64.img"
+JAMMY_VOL="baron-jammy-base.qcow2"
 v() { virsh -c "$CONN" "$@"; }
+VMS=(baron-test-docker baron-test-clean)
+# The 22.04 VM joins reset/status/env only once it exists.
+v dominfo baron-test-2204 >/dev/null 2>&1 && VMS+=(baron-test-2204)
 
 ensure_state() {
   install -d -m 0700 "$STATE"
@@ -30,20 +37,21 @@ ensure_state() {
   [ -f "$STATE/sudo_password" ] || (umask 077; openssl rand -base64 18 | tr -d '/+=' > "$STATE/sudo_password")
 }
 
-fetch_image() {
+fetch_image() { # [$1 url, $2 image, $3 base volume] — defaults: Ubuntu 24.04
+  local IMG_URL=${1:-$IMG_URL} IMG_NAME=${2:-$IMG_NAME} BASE_VOL=${3:-$BASE_VOL}
   local d="$STATE/image"; install -d -m 0700 "$d"
   if [ ! -f "$d/$IMG_NAME.verified" ]; then
     echo "== downloading $IMG_NAME + SHA256SUMS(.gpg)"
-    curl -fsSL --proto '=https' -o "$d/SHA256SUMS" "$IMG_URL/SHA256SUMS"
-    curl -fsSL --proto '=https' -o "$d/SHA256SUMS.gpg" "$IMG_URL/SHA256SUMS.gpg"
+    curl -fsSL --proto '=https' -o "$d/SHA256SUMS.$IMG_NAME" "$IMG_URL/SHA256SUMS"
+    curl -fsSL --proto '=https' -o "$d/SHA256SUMS.$IMG_NAME.gpg" "$IMG_URL/SHA256SUMS.gpg"
     if [ -f /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg ]; then
-      gpgv --keyring /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg "$d/SHA256SUMS.gpg" "$d/SHA256SUMS"
+      gpgv --keyring /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg "$d/SHA256SUMS.$IMG_NAME.gpg" "$d/SHA256SUMS.$IMG_NAME"
       echo "== SHA256SUMS signature OK (Ubuntu cloud image key)"
     else
       echo "!! ubuntu-cloudimage-keyring not found; checksum only"
     fi
     curl -fL --proto '=https' -o "$d/$IMG_NAME" "$IMG_URL/$IMG_NAME"
-    (cd "$d" && grep " \*\?$IMG_NAME\$" SHA256SUMS | sha256sum -c -)
+    (cd "$d" && grep " \*\?$IMG_NAME\$" "SHA256SUMS.$IMG_NAME" | sha256sum -c -)
     touch "$d/$IMG_NAME.verified"
   fi
   if ! v vol-info --pool "$POOL" "$BASE_VOL" >/dev/null 2>&1; then
@@ -88,19 +96,19 @@ EOF
   fi
 }
 
-create_vm() { # $1 name, $2 docker flag
-  local name=$1
+create_vm() { # $1 name, $2 docker flag, [$3 base volume, $4 osinfo]
+  local name=$1 base=${3:-$BASE_VOL} osinfo=${4:-ubuntu24.04}
   if v dominfo "$name" >/dev/null 2>&1; then echo "== $name exists"; return; fi
   echo "== creating $name"
   local seed="$STATE/$name-seed"; rm -rf "$seed"; install -d -m 0700 "$seed"
   user_data "$name" "$2" > "$seed/user-data"
   printf 'instance-id: %s\nlocal-hostname: %s\n' "$name-$(date +%s)" "$name" > "$seed/meta-data"
   xorriso -as mkisofs -quiet -output "$seed/seed.iso" -volid cidata -joliet -rock "$seed/user-data" "$seed/meta-data"
-  v vol-create-as "$POOL" "$name.qcow2" 30G --format qcow2 --backing-vol "$BASE_VOL" --backing-vol-format qcow2 >/dev/null
+  v vol-create-as "$POOL" "$name.qcow2" 30G --format qcow2 --backing-vol "$base" --backing-vol-format qcow2 >/dev/null
   v vol-create-as "$POOL" "$name-seed.iso" "$(stat -c %s "$seed/seed.iso")" --format raw >/dev/null
   v vol-upload --pool "$POOL" "$name-seed.iso" "$seed/seed.iso"
   local pooldir; pooldir=$(v pool-dumpxml "$POOL" | sed -n 's:.*<path>\(.*\)</path>.*:\1:p' | head -1)
-  virt-install --connect "$CONN" --name "$name" --memory 4096 --vcpus 2 --osinfo ubuntu24.04 \
+  virt-install --connect "$CONN" --name "$name" --memory 4096 --vcpus 2 --osinfo "$osinfo" \
     --disk "path=$pooldir/$name.qcow2,format=qcow2,bus=virtio" \
     --disk "path=$pooldir/$name-seed.iso,device=cdrom" \
     --network network=default,model=virtio --graphics none --noautoconsole --import >/dev/null
@@ -148,6 +156,14 @@ case "${1:-}" in
     for vm in "${VMS[@]}"; do snapshot_clean "$vm"; done
     for vm in "${VMS[@]}"; do wait_ready "$vm"; done
     ;;
+  create-2204)
+    ensure_state; fetch_image "$JAMMY_URL" "$JAMMY_IMG" "$JAMMY_VOL"
+    create_vm baron-test-2204 1 "$JAMMY_VOL" ubuntu22.04
+    wait_ready baron-test-2204
+    ssh_vm baron-test-2204 'lsb_release -ds; python3 --version; docker version --format "Docker {{.Server.Version}}"; docker compose version'
+    snapshot_clean baron-test-2204
+    wait_ready baron-test-2204
+    ;;
   reset)
     for vm in "${2:-${VMS[@]}}"; do
       [[ " ${VMS[*]} " == *" $vm "* ]] || { echo "refusing: $vm is not a Baron test VM"; exit 2; }
@@ -166,6 +182,10 @@ case "${1:-}" in
     echo "BARON_VM_CLEAN_IP=$(ip_of baron-test-clean)"
     echo "BARON_VM_DOCKER_FP=$(ssh-keygen -lf "$STATE/baron-test-docker-hostkey.pub" | awk '{print $2}')"
     echo "BARON_VM_CLEAN_FP=$(ssh-keygen -lf "$STATE/baron-test-clean-hostkey.pub" | awk '{print $2}')"
+    if [[ " ${VMS[*]} " == *" baron-test-2204 "* ]]; then
+      echo "BARON_VM_2204_IP=$(ip_of baron-test-2204)"
+      echo "BARON_VM_2204_FP=$(ssh-keygen -lf "$STATE/baron-test-2204-hostkey.pub" | awk '{print $2}')"
+    fi
     ;;
   ssh)
     shift; vm=$1; shift; ssh_vm "$vm" "$@"

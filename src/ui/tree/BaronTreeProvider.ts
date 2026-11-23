@@ -22,6 +22,8 @@ import {
   VolumeNode,
 } from './nodes';
 
+import { describeAccess, HelperStatus } from '../../helper/HelperService';
+
 const INFRA_SECTIONS: { kind: SectionKind; label: string; icon: string }[] = [
   { kind: 'infra.containers', label: 'Containers', icon: 'package' },
   { kind: 'infra.images', label: 'Images', icon: 'file-binary' },
@@ -41,6 +43,7 @@ export interface TreeSources {
   dockerLive?: (serverId: string) => boolean;
   baron?: (serverId: string) => InspectResult | undefined;
   profiles?: (serverId: string) => ProfileSummary[] | undefined;
+  helper?: (serverId: string) => HelperStatus | undefined;
 }
 
 const GB = 1024 ** 3;
@@ -121,7 +124,12 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
     }
     const report = this.src.preflight(server.id);
     if (node.kind === 'overview') {
-      return [...overviewNodes(server, this.src.connState(server.id)), ...baronNode(server, this.src.baron?.(server.id)), ...preflightOverview(server, report)];
+      return [
+        ...overviewNodes(server, this.src.connState(server.id)),
+        ...dockerAccessNode(server, this.src.helper?.(server.id)),
+        ...baronNode(server, this.src.baron?.(server.id)),
+        ...preflightOverview(server, report),
+      ];
     }
     if (node.kind === 'profiles') {
       const list = this.src.profiles?.(server.id);
@@ -216,6 +224,30 @@ export function overviewNodes(s: ServerRecord, conn: ConnState = { state: 'disco
       conn.state === 'error' ? 'testing.iconFailed' : undefined),
     ...(s.tags.length ? [new InfoNode(`${p}:tags`, 'Tags', s.tags.join(', '), 'symbol-keyword')] : []),
   ];
+}
+
+/** Persistent Docker access state (Phase 4d.0): verified helper, or a read-only warning. */
+function dockerAccessNode(s: ServerRecord, h: HelperStatus | undefined): BaronNode[] {
+  if (!h) {
+    return [];
+  }
+  const id = `dockeraccess:${s.id}`;
+  const verified = h.state === 'helper-verified' && h.keyOk;
+  const tip = [
+    describeAccess(h),
+    ...(h.installed ? h.problems.map((p) => `✗ ${p}`) : []),
+    ...h.warnings.map((w) => `! ${w}`),
+    h.state === 'legacy-group' ? 'Docker group access is root-equivalent. Baron stays read-only here until Baron Helper is installed.' : '',
+  ].filter(Boolean).join('\n');
+  const cmd = verified
+    ? { title: 'Check Docker Access', command: 'baron.helper.check', arguments: [s.id] }
+    : h.state === 'helper-verified'
+      ? { title: 'Reset Approval Key', command: 'baron.helper.resetKey', arguments: [s.id] }
+      : h.state === 'helper-integrity-failed'
+        ? { title: 'Check Docker Access', command: 'baron.helper.check', arguments: [s.id] }
+        : { title: 'Install Baron Helper', command: 'baron.helper.install', arguments: [s.id] };
+  return [new InfoNode(id, 'Docker access', describeAccess(h) + (h.warnings.length ? ' ⚠' : ''), verified ? 'shield' : h.state === 'helper-integrity-failed' ? 'error' : 'warning', tip, cmd,
+    verified ? 'testing.iconPassed' : h.state === 'helper-integrity-failed' ? 'testing.iconFailed' : 'list.warningForeground')];
 }
 
 function baronNode(s: ServerRecord, b: InspectResult | undefined): BaronNode[] {

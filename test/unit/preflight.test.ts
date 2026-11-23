@@ -63,11 +63,21 @@ suite('Remote operation safety', () => {
     ['eval/exec', /\b(eval|exec|source)\b/],
   ];
 
+  test('read ops may call baron-helper only with read verbs', () => {
+    for (const op of [...CATALOG.values()].filter((o) => o.risk === 'read' && !o.helper)) {
+      for (const m of op.script.matchAll(/sudo -n \S*baron-helper (\S+)/g)) {
+        assert.ok(['version', 'imagetools-inspect'].includes(m[1]), `${op.id}: ${m[0]}`);
+      }
+    }
+  });
+
   for (const op of [...CATALOG.values()].filter((o) => o.risk === 'read')) {
     for (const [what, re] of FORBIDDEN) {
       test(`read op ${op.id} contains no ${what}`, () => {
         // The only permitted removal in a read op: its own mktemp -d scratch directory, in the EXIT trap.
-        const scoped = /mktemp -d \/tmp\/baron-[a-z]+\.XXXXXX/.test(op.script) ? op.script.replace(`rm -rf -- "$tmp"`, '') : op.script;
+        let scoped = /mktemp -d \/tmp\/baron-[a-z]+\.XXXXXX/.test(op.script) ? op.script.replace(`rm -rf -- "$tmp"`, '') : op.script;
+        // Phase 4d.0: the only sudo a read op may use is listing its own rules (no password) and baron-helper READ verbs.
+        scoped = scoped.replace(/sudo -n -l\b/g, '').replace(/sudo -n \$\{?HELPER_PATH\}?|sudo -n \/opt\/baron\/bin\/baron-helper (version|imagetools-inspect)\b/g, '');
         assert.doesNotMatch(scoped, re);
       });
     }

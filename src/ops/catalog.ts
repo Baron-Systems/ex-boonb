@@ -11,7 +11,9 @@ import {
   KEYS_STATUS_SCRIPT,
 } from '../apps/gitScripts';
 import { HTTPS_SOURCE_RE, IMAGE_REGISTRY_RE } from '../core/config/sources';
-import { BUILDER_RESOLVE_SCRIPT, PROFILE_READ_SCRIPT, PROFILE_SAVE_SCRIPT, PROFILES_LIST_SCRIPT } from '../profiles/profileScripts';
+import { BUILDER_RESOLVE_HELPER_SCRIPT, BUILDER_RESOLVE_SCRIPT, PROFILE_READ_SCRIPT, PROFILE_SAVE_SCRIPT, PROFILES_LIST_SCRIPT } from '../profiles/profileScripts';
+import { HELPER_INSTALL_SCRIPT, HELPER_PROBE_SCRIPT, HELPER_REMOVE_SCRIPT } from '../helper/scripts';
+import { HELPER_PATH } from '../helper/protocol';
 
 /**
  * The complete catalog of remote operations. ConnectionManager refuses anything not in this catalog.
@@ -39,6 +41,31 @@ export interface OpSpec {
   readonly timeoutMs: number;
   /** Human-readable equivalent command shown in confirmations and the audit log. */
   readonly display: (args: readonly string[]) => string;
+  /**
+   * baron-helper verb (Phase 4d.0): the operation runs `sudo -n /opt/baron/bin/baron-helper <verb> <pos…> <flags…>`
+   * instead of a script. Change/destructive helper verbs additionally need a signed approval on stdin.
+   */
+  readonly helper?: HelperVerb;
+}
+
+export interface HelperVerb {
+  readonly verb: string;
+  /** Positional arguments and flags for the helper (exactly what is signed). */
+  readonly build: (args: readonly string[]) => { pos: string[]; flags: Record<string, string | true> };
+  readonly stream?: boolean;
+}
+
+/** argv for the helper: positionals, then flags (`--name value` or bare `--name`). */
+export function helperArgv(h: HelperVerb, args: readonly string[]): string[] {
+  const { pos, flags } = h.build(args);
+  const out = [...pos];
+  for (const [k, v] of Object.entries(flags)) {
+    out.push(`--${k}`);
+    if (v !== true) {
+      out.push(v);
+    }
+  }
+  return out;
 }
 
 export const P = {
@@ -73,6 +100,15 @@ export const P = {
   nodeMajor: { name: 'node major', re: /^\d{2}$/ },
   imageRegistry: { name: 'image registry', re: IMAGE_REGISTRY_RE },
   httpsSource: { name: 'source URL', re: HTTPS_SOURCE_RE },
+  fullId: { name: 'full id', re: /^[a-f0-9]{64}$/ },
+  uuid: { name: 'uuid', re: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/ },
+  kid: { name: 'key id', re: /^[0-9a-f]{8}$/ },
+  hex64: { name: 'sha256', re: /^[0-9a-f]{64}$/ },
+  sudoUser: { name: 'user', re: /^[a-z_][a-z0-9_-]{0,31}$/ },
+  auditN: { name: 'count', re: /^[1-9]\d{0,2}$|^1000$/ },
+  execUser: { name: 'exec user', re: /^(frappe)?$/ },
+  helperTail: { name: 'tail', re: /^([1-9]\d{0,4}|100000|all)$/ },
+  helperSince: { name: 'since', re: /^$|^[1-9]\d{0,5}[smh]$|^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?Z?)?$/ },
 } as const;
 
 const op = (o: OpSpec): OpSpec => Object.freeze(o);
@@ -443,6 +479,113 @@ export const OP_VOLUME_RM = op({
   display: (a) => `docker volume rm ${a[0]}`,
 });
 
+
+// ---------- baron-helper (Phase 4d.0) ----------
+// Every Docker operation on a server with a verified helper goes through these. The Baron account has no direct
+// Docker access there. Read verbs need no approval; change/destructive verbs need the UI approval AND a signed,
+// single-use, server-verified approval (see src/helper/protocol.ts).
+
+const hop = (o: Omit<OpSpec, 'sudo' | 'script'> & { helper: HelperVerb }): OpSpec =>
+  op({ ...o, sudo: false, script: '' });
+const H = (verb: string, build: HelperVerb['build'] = (a) => ({ pos: [...a], flags: {} }), stream = false): HelperVerb =>
+  Object.freeze({ verb, build, stream });
+const hdisplay = (verb: string) => (a: readonly string[]) => `sudo -n ${HELPER_PATH} ${verb}${a.length ? ' ' + a.join(' ') : ''}`;
+
+export const OP_H_VERSION = hop({ id: 'helper.version', title: 'Helper version', risk: 'read', params: [], timeoutMs: 30_000, display: hdisplay('version'), helper: H('version') });
+export const OP_H_CHALLENGE = hop({ id: 'helper.challenge', title: 'Approval challenge', risk: 'read', params: [], timeoutMs: 30_000, display: hdisplay('challenge'), helper: H('challenge') });
+export const OP_H_DOCKER_INFO = hop({ id: 'helper.docker-info', title: 'Docker info (helper)', risk: 'read', params: [], timeoutMs: 120_000, display: hdisplay('docker-info'), helper: H('docker-info') });
+export const OP_H_INVENTORY = hop({ id: 'helper.inventory', title: 'Docker inventory (helper)', risk: 'read', params: [], timeoutMs: 120_000, display: hdisplay('inventory'), helper: H('inventory') });
+export const OP_H_EVENTS = hop({ id: 'helper.events', title: 'Docker events (helper)', risk: 'read', params: [], timeoutMs: 0, display: hdisplay('events'), helper: H('events', undefined, true) });
+export const OP_H_LOGS = hop({
+  id: 'helper.logs',
+  title: 'Container logs (helper)',
+  risk: 'read',
+  params: [P.fullId, P.helperTail, P.helperSince, P.flag],
+  timeoutMs: 0,
+  display: (a) => `sudo -n ${HELPER_PATH} logs ${a[0].slice(0, 12)} ${a[1]}${a[2] ? ` --since ${a[2]}` : ''}${a[3] === '1' ? ' --follow' : ''}`,
+  helper: H('logs', (a) => ({ pos: [a[0], a[1]], flags: { ...(a[2] ? { since: a[2] } : {}), ...(a[3] === '1' ? { follow: true as const } : {}) } }), true),
+});
+export const OP_H_AUDIT_TAIL = hop({ id: 'helper.audit-tail', title: 'Server audit log (helper)', risk: 'read', params: [P.auditN], timeoutMs: 30_000, display: hdisplay('audit-tail'), helper: H('audit-tail') });
+
+const hContainer = (verb: 'start' | 'stop' | 'restart' | 'rm', risk: Risk): OpSpec =>
+  hop({
+    id: `helper.container-${verb}`,
+    title: `${verb === 'rm' ? 'Remove' : verb[0].toUpperCase() + verb.slice(1)} container`,
+    risk,
+    params: [P.fullId],
+    timeoutMs: 150_000,
+    display: (a) => `sudo -n ${HELPER_PATH} container-${verb} ${a[0].slice(0, 12)}  (→ docker ${verb === 'rm' ? 'container rm' : verb} -- <id>)`,
+    helper: H(`container-${verb}`),
+  });
+export const OP_H_CONTAINER_START = hContainer('start', 'change');
+export const OP_H_CONTAINER_STOP = hContainer('stop', 'change');
+export const OP_H_CONTAINER_RESTART = hContainer('restart', 'change');
+export const OP_H_CONTAINER_RM = hContainer('rm', 'destructive');
+export const OP_H_IMAGE_RM = hop({ id: 'helper.image-rm', title: 'Remove image', risk: 'destructive', params: [P.imageId], timeoutMs: 150_000, display: (a) => `sudo -n ${HELPER_PATH} image-rm ${a[0].slice(7, 19)}  (→ docker image rm -- <id>, never --force)`, helper: H('image-rm') });
+export const OP_H_NETWORK_RM = hop({ id: 'helper.network-rm', title: 'Remove network', risk: 'destructive', params: [P.fullId], timeoutMs: 150_000, display: (a) => `sudo -n ${HELPER_PATH} network-rm ${a[0].slice(0, 12)}  (→ docker network rm -- <id>)`, helper: H('network-rm') });
+export const OP_H_VOLUME_RM = hop({ id: 'helper.volume-rm', title: 'Remove volume', risk: 'destructive', params: [P.volumeName], timeoutMs: 150_000, display: (a) => `sudo -n ${HELPER_PATH} volume-rm ${a[0]}  (→ docker volume rm -- <name>, never --force)`, helper: H('volume-rm') });
+export const OP_H_EXEC_AUTHORIZE = hop({
+  id: 'helper.exec-authorize',
+  title: 'Open a shell in a container',
+  risk: 'change',
+  params: [P.fullId, P.execUser],
+  timeoutMs: 60_000,
+  display: (a) => `sudo -n ${HELPER_PATH} exec-authorize ${a[0].slice(0, 12)}${a[1] ? ' --user frappe' : ''}  (→ one-time ticket for docker exec -it, exec policy checked)`,
+  helper: H('exec-authorize', (a) => ({ pos: [a[0]], flags: a[1] ? { user: a[1] } : ({} as Record<string, string>) })),
+});
+export const OP_H_APPROVAL_ROTATE = hop({ id: 'helper.approval-rotate', title: 'Rotate approval key', risk: 'change', params: [P.kid, P.hex64], timeoutMs: 30_000, display: (a) => `sudo -n ${HELPER_PATH} approval-rotate ${a[0]} <verifier>`, helper: H('approval-rotate') });
+export const OP_H_APPROVAL_REVOKE = hop({ id: 'helper.approval-revoke', title: 'Revoke approval key', risk: 'destructive', params: [], timeoutMs: 30_000, display: hdisplay('approval-revoke'), helper: H('approval-revoke') });
+
+/** Read-only integrity probe (as the SSH user). */
+export const OP_HELPER_PROBE = op({
+  id: 'helper.probe',
+  title: 'Check Baron Helper',
+  risk: 'read',
+  sudo: false,
+  params: [],
+  script: HELPER_PROBE_SCRIPT,
+  timeoutMs: 60_000,
+  display: () => 'stat/sha256 of /opt/baron/bin/baron-helper and /etc/baron; id -nG; sudo -n -l; baron-helper version',
+});
+
+/** Install/upgrade the helper (root, sudo password). The approval KEY is never sent — only its one-way verifier. */
+export const OP_HELPER_INSTALL = op({
+  id: 'helper.install',
+  title: 'Install Baron Helper',
+  risk: 'change',
+  sudo: true,
+  params: [P.b64, P.hex64, P.uuid, P.sudoUser, P.kid, P.hex64, P.flag],
+  script: HELPER_INSTALL_SCRIPT,
+  timeoutMs: 120_000,
+  display: (a) =>
+    `sudo: install ${HELPER_PATH} (sha256 ${a[1].slice(0, 16)}…, root 0755), /etc/baron/helper.json, approval verifier (kid ${a[4]}), ` +
+    `/etc/sudoers.d/baron-helper (validated with visudo: "${a[3]} ALL=(root) NOPASSWD: ${HELPER_PATH}")${a[6] === '1' ? `; gpasswd -d ${a[3]} docker` : ''}`,
+});
+
+/** Remove the helper (root, sudo password): sudoers rule first, keeps the audit log, never changes groups. */
+export const OP_HELPER_REMOVE = op({
+  id: 'helper.remove',
+  title: 'Remove Baron Helper',
+  risk: 'destructive',
+  sudo: true,
+  params: [P.sudoUser],
+  script: HELPER_REMOVE_SCRIPT,
+  timeoutMs: 60_000,
+  display: () => `sudo: rm /etc/sudoers.d/baron-helper ${HELPER_PATH} /etc/baron/{helper,approval}.json (audit log kept)`,
+});
+
+/** Builder resolution on a server with a verified helper (Docker reached only through the helper). */
+export const OP_BUILDER_RESOLVE_H = op({
+  id: 'builder.resolve.helper',
+  title: 'Resolve base image digest and Node checksum',
+  risk: 'read',
+  sudo: false,
+  params: [P.baseImageRef, P.nodeMajor, P.imageRegistry, P.httpsSource],
+  script: BUILDER_RESOLVE_HELPER_SCRIPT,
+  timeoutMs: 150_000,
+  display: (a) => `sudo -n ${HELPER_PATH} imagetools-inspect ${a[2]} ${a[0]}; ${a[3]}/latest-v${a[1]}.x/SHASUMS256.txt`,
+});
+
 export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
   [
     OP_TEST, OP_PREFLIGHT, OP_DOCKER_INVENTORY, OP_DOCKER_LOGS, OP_DOCKER_EVENTS, OP_INSTALL_CHECK, OP_JOB_STATUS, OP_JOBS_LIST,
@@ -450,13 +593,17 @@ export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
     OP_BARON_INSPECT, OP_KEYS_STATUS, OP_HOSTKEY_SCAN, OP_GIT_CHECK, OP_HOSTKEY_PIN, OP_KEY_CREATE, OP_KEY_ROTATE, OP_KEY_DELETE,
     OP_CONTAINER_START, OP_CONTAINER_STOP, OP_CONTAINER_RESTART, OP_INSTALL_RUN, OP_BARON_PREPARE, OP_STATE_CAS,
     OP_CONTAINER_RM, OP_IMAGE_RM, OP_NETWORK_RM, OP_VOLUME_RM,
+    OP_H_VERSION, OP_H_CHALLENGE, OP_H_DOCKER_INFO, OP_H_INVENTORY, OP_H_EVENTS, OP_H_LOGS, OP_H_AUDIT_TAIL,
+    OP_H_CONTAINER_START, OP_H_CONTAINER_STOP, OP_H_CONTAINER_RESTART, OP_H_CONTAINER_RM, OP_H_IMAGE_RM, OP_H_NETWORK_RM,
+    OP_H_VOLUME_RM, OP_H_EXEC_AUTHORIZE, OP_H_APPROVAL_ROTATE, OP_H_APPROVAL_REVOKE,
+    OP_HELPER_PROBE, OP_HELPER_INSTALL, OP_HELPER_REMOVE, OP_BUILDER_RESOLVE_H,
   ].map((o) => [o.id, o]),
 );
 
 /** True when `o` is the catalog entry itself (same object, unmodified script). */
 export function isCatalogued(o: OpSpec): boolean {
   const known = CATALOG.get(o.id);
-  return !!known && known === o && known.script === o.script;
+  return !!known && known === o && known.script === o.script && known.helper === o.helper;
 }
 
 /** Validate arguments for an operation; returns an error message or undefined. */

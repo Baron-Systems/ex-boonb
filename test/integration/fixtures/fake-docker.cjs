@@ -15,12 +15,12 @@ function initial() {
   return {
     images: [img('1', 'mariadb', '10.11', '400MB'), img('2', 'baron/frappe', 'v16', '1.2GB'), img('3', 'busybox', 'latest', '4MB'), img('4', 'old/unused', '1.0', '90MB')],
     networks: [
-      { id: 'b'.repeat(12), name: 'bridge', driver: 'bridge' },
-      { id: 'c'.repeat(12), name: 'host', driver: 'host' },
-      { id: 'd'.repeat(12), name: 'none', driver: 'null' },
-      { id: 'e'.repeat(12), name: 'shared_db', driver: 'bridge' },
-      { id: 'f'.repeat(12), name: 'site_a', driver: 'bridge' },
-      { id: '9'.repeat(12), name: 'unused_net', driver: 'bridge' },
+      { id: H('b'), name: 'bridge', driver: 'bridge' },
+      { id: H('c'), name: 'host', driver: 'host' },
+      { id: H('d'), name: 'none', driver: 'null' },
+      { id: H('e'), name: 'shared_db', driver: 'bridge' },
+      { id: H('f'), name: 'site_a', driver: 'bridge' },
+      { id: H('9'), name: 'unused_net', driver: 'bridge' },
     ],
     volumes: [{ name: 'dbdata' }, { name: 'orphan_vol' }],
     containers: [
@@ -45,6 +45,16 @@ const argv = process.argv.slice(2);
 const s = load();
 const labelsStr = (o) => Object.entries(o).map(([k, v]) => `${k}=${v}`).join(',');
 const findC = (ref) => s.containers.find((c) => c.id === ref || c.id.startsWith(ref) || c.name === ref);
+function inspectContainers(ids) {
+  out(JSON.stringify(ids.map(findC).filter(Boolean).map((c) => ({
+    Id: c.id, Name: '/' + c.name, Image: c.imageId,
+    State: { Status: c.state, Running: c.state === 'running', StartedAt: '2026-11-23T10:00:00Z', ExitCode: 0 },
+    Config: { Image: c.image, Labels: c.labels, Env: ['DB_PASSWORD=hunter2-env', 'TZ=UTC'] },
+    HostConfig: { RestartPolicy: { Name: c.restart } },
+    NetworkSettings: { Networks: Object.fromEntries(c.networks.map((n) => [n, {}])), Ports: {} },
+    Mounts: c.volumes.map((v) => ({ Type: 'volume', Name: v })),
+  }))) + '\n');
+}
 
 switch (argv[0]) {
   case 'version': out('{"Client":{"Version":"27.3.1"},"Server":{"Version":"27.3.1"}}\n'); break;
@@ -58,18 +68,26 @@ switch (argv[0]) {
     break;
   case 'inspect': {
     const ids = argv.slice(1).filter((a) => !a.startsWith('-'));
-    out(JSON.stringify(ids.map(findC).filter(Boolean).map((c) => ({
-      Id: c.id, Name: '/' + c.name, Image: c.imageId,
-      State: { Status: c.state, StartedAt: '2026-11-23T10:00:00Z', ExitCode: 0 },
-      Config: { Image: c.image, Labels: c.labels },
-      HostConfig: { RestartPolicy: { Name: c.restart } },
-      NetworkSettings: { Networks: Object.fromEntries(c.networks.map((n) => [n, {}])), Ports: {} },
-      Mounts: c.volumes.map((v) => ({ Type: 'volume', Name: v })),
-    }))) + '\n');
+    inspectContainers(ids);
     break;
   }
+  case 'container':
+    if (argv[1] === 'inspect') {
+      const ids = argv.slice(2).filter((a) => !a.startsWith('-'));
+      inspectContainers(ids);
+      if (ids.some((i) => !findC(i))) process.exit(1);
+      break;
+    }
+    if (argv[1] === 'rm') {
+      const c = findC(target(argv)); if (!c) fail('Error: No such container');
+      if (c.state === 'running') fail('Error response from daemon: cannot remove container: container is running');
+      s.containers = s.containers.filter((x) => x !== c); save(s); event('container', 'destroy', c.id); out(c.id.slice(0, 12) + '\n'); break;
+    }
+    fail('unsupported container subcommand');
+    break;
   case 'image':
     if (argv[1] === 'ls') { for (const i of s.images) out(JSON.stringify({ ID: i.id, Repository: i.repo, Tag: i.tag, Size: i.size, CreatedSince: '3 weeks ago' }) + '\n'); break; }
+    if (argv[1] === 'inspect') { const img = s.images.find((i) => i.id === target(argv)); if (!img) fail('Error: No such image'); out(JSON.stringify([{ Id: img.id }]) + '\n'); break; }
     if (argv[1] === 'rm') {
       const ref = target(argv); const img = s.images.find((i) => i.id === ref);
       if (!img) fail(`Error: No such image: ${ref}`);
@@ -80,6 +98,7 @@ switch (argv[0]) {
     break;
   case 'network':
     if (argv[1] === 'ls') { for (const n of s.networks) out(JSON.stringify({ ID: n.id, Name: n.name, Driver: n.driver, Scope: 'local', Internal: 'false', Labels: '' }) + '\n'); break; }
+    if (argv[1] === 'inspect') { const n = s.networks.find((x) => x.id === target(argv)); if (!n) fail('Error: No such network'); out(JSON.stringify([{ Id: n.id, Name: n.name }]) + '\n'); break; }
     if (argv[1] === 'rm') {
       const ref = target(argv); const n = s.networks.find((x) => x.id === ref || x.name === ref);
       if (!n) fail(`Error: No such network: ${ref}`);
@@ -90,6 +109,7 @@ switch (argv[0]) {
     break;
   case 'volume':
     if (argv[1] === 'ls') { for (const v of s.volumes) out(JSON.stringify({ Name: v.name, Driver: 'local', Labels: '' }) + '\n'); break; }
+    if (argv[1] === 'inspect') { const v = s.volumes.find((x) => x.name === target(argv)); if (!v) fail('Error: No such volume'); out(JSON.stringify([{ Name: v.name }]) + '\n'); break; }
     if (argv[1] === 'rm') {
       const ref = target(argv); const v = s.volumes.find((x) => x.name === ref);
       if (!v) fail(`Error: No such volume: ${ref}`);
@@ -105,14 +125,6 @@ switch (argv[0]) {
     const c = findC(target(argv)); if (!c) fail('Error: No such container');
     c.state = argv[0] === 'stop' ? 'exited' : 'running'; save(s); event('container', argv[0], c.id); out(c.id.slice(0, 12) + '\n'); break;
   }
-  case 'container':
-    if (argv[1] === 'rm') {
-      const c = findC(target(argv)); if (!c) fail('Error: No such container');
-      if (c.state === 'running') fail('Error response from daemon: cannot remove container: container is running');
-      s.containers = s.containers.filter((x) => x !== c); save(s); event('container', 'destroy', c.id); out(c.id.slice(0, 12) + '\n'); break;
-    }
-    fail('unsupported container subcommand');
-    break;
   case 'logs': {
     const c = findC(target(argv)); if (!c) fail('Error: No such container');
     const ti = argv.indexOf('--tail'); const tail = ti >= 0 && argv[ti + 1] !== 'all' ? Number(argv[ti + 1]) : 50;

@@ -82,6 +82,14 @@
 | Show / Validate | العرض وفحص السلامة والـ drift، للقراءة فقط |
 | New Profile Revision… | مراجعة جديدة صريحة مع عرض الفرق. المراجعات السابقة لا تتغير أبدًا |
 
+### Phase 4d.0: Baron Helper (وصول Docker بأقل صلاحيات)
+
+- **الوصول إلى Docker عبر الأداة فقط:** حساب Baron لا يملك وصولًا مباشرًا إلى Docker. كل عملية تمر عبر `/opt/baron/bin/baron-helper`، وهي قائمة محددة من العمليات بوسائط مفحوصة.
+- **موافقة موقّعة لكل تغيير:** تُستخدم مرة واحدة خلال دقيقتين، ومفتاحها في SecretStorage فقط.
+- **السيرفر بدون أداة متحققة:** Docker للقراءة فقط، وتظهر حالته في Overview تحت "Docker access".
+- **الأوامر:** `Install / Upgrade Baron Helper…` و `Check Docker Access` و `Rotate / Revoke / Reset Approval Key…` و `Show Server Audit Log` و `Remove Baron Helper…`.
+- المرجع الكامل في [docs/baron-helper.md](docs/baron-helper.md).
+
 ### الأوامر (`Ctrl+Shift+P` ← `Baron:`)
 
 `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`

@@ -5,7 +5,7 @@ import { ServerStore } from '../core/config/serverStore';
 import { BaronError } from '../core/errors';
 import { Logger } from '../core/logger';
 import { Approval } from '../ops/approval';
-import { OP_BUILDER_RESOLVE, OP_PROFILE_READ, OP_PROFILE_SAVE, OP_PROFILES_LIST } from '../ops/catalog';
+import { OP_BUILDER_RESOLVE, OP_BUILDER_RESOLVE_H, OP_PROFILE_READ, OP_PROFILE_SAVE, OP_PROFILES_LIST } from '../ops/catalog';
 import { SafetyGate } from '../ops/safety';
 import { ConnectionManager } from '../transport/ConnectionManager';
 import { BuildSources, DEFAULT_SOURCES } from '../core/config/sources';
@@ -154,6 +154,8 @@ export class ProfileService {
     private readonly logger: Logger,
     private readonly writer: string,
     private readonly sources: () => { sources: BuildSources; errors: string[] } = () => ({ sources: { ...DEFAULT_SOURCES }, errors: [] }),
+    /** Phase 4d.0: Docker reads go through baron-helper when it is verified, else the docker group (read-only). */
+    private readonly dockerVia: (serverId: string) => Promise<'helper' | 'group' | 'none'> = async () => 'group',
   ) {}
 
   onDidChange(l: () => void): { dispose(): void } {
@@ -214,7 +216,8 @@ export class ProfileService {
     if (!fresh && hit && Date.now() - hit.at < ProfileService.BUILDER_CACHE_MS) {
       return hit.value;
     }
-    const r = await this.connections.run(serverId, OP_BUILDER_RESOLVE, [base, nodeMajor, sources.imageRegistry, sources.nodeDistUrl]);
+    const via = await this.dockerVia(serverId);
+    const r = await this.connections.run(serverId, via === 'helper' ? OP_BUILDER_RESOLVE_H : OP_BUILDER_RESOLVE, [base, nodeMajor, sources.imageRegistry, sources.nodeDistUrl]);
     const value = parseBuilderResolve(r.stdout, base, nodeMajor, sources);
     if (!value.errors.length) {
       this.builderCache.set(key, { at: Date.now(), value });

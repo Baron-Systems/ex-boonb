@@ -54,6 +54,36 @@ export class TestSshd {
     );
   }
 
+  /**
+   * Phase 4d.0: install the REAL baron-helper into an unprivileged test root (it honours BARON_HELPER_TEST_ROOT only when
+   * not root) with a fresh approval verifier. Returns the command line the extension uses instead of
+   * `sudo -n /opt/baron/bin/baron-helper` (BARON_TEST_HELPER_COMMAND) and the approval key for SecretStorage.
+   */
+  async installHelperRoot(): Promise<{ command: string; key: { kid: string; key: string }; serverId: string; root: string }> {
+    const { keyVerifier } = await import('../../src/helper/protocol');
+    const { randomBytes, randomUUID } = await import('node:crypto');
+    const root = path.join(this.dir, 'helper-root');
+    for (const d of ['opt/baron/bin', 'etc/baron', 'run']) {
+      await fs.mkdir(path.join(root, d), { recursive: true });
+    }
+    await fs.mkdir(path.join(root, 'etc/baron/docker-config'), { mode: 0o700 });
+    await fs.chmod(path.join(root, 'etc/baron/docker-config'), 0o700);
+    for (const d of [root, 'opt', 'opt/baron', 'opt/baron/bin', 'etc', 'etc/baron', 'run']) {
+      await fs.chmod(d === root ? root : path.join(root, d), 0o755);
+    }
+    const helper = path.join(root, 'opt/baron/bin/baron-helper');
+    await fs.copyFile(path.resolve(__dirname, '../../../helper/baron-helper.py'), helper);
+    await fs.chmod(helper, 0o755);
+    const serverId = randomUUID();
+    const key = { kid: randomBytes(4).toString('hex'), key: randomBytes(32).toString('base64') };
+    await fs.writeFile(path.join(root, 'etc/baron/helper.json'), JSON.stringify({ schema: 1, serverId, user: this.user, uid: os.userInfo().uid, gid: os.userInfo().gid }));
+    await fs.chmod(path.join(root, 'etc/baron/helper.json'), 0o644);
+    await fs.writeFile(path.join(root, 'etc/baron/approval.json'), JSON.stringify({ kid: key.kid, verifier: keyVerifier(serverId, key.key) }), { mode: 0o600 });
+    await fs.chmod(path.join(root, 'etc/baron/approval.json'), 0o600);
+    const command = `env BARON_HELPER_TEST_ROOT='${root}' BARON_HELPER_TEST_DOCKER='${path.join(this.dir, 'bin', 'docker')}' '${helper}'`;
+    return { command, key, serverId, root };
+  }
+
   async fakeDockerState(): Promise<{ containers: { name: string; state: string }[]; volumes: { name: string }[]; images: { id: string }[]; networks: { name: string }[] }> {
     return JSON.parse(await fs.readFile(path.join(this.fakeDockerDir, 'state.json'), 'utf8'));
   }

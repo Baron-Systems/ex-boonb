@@ -6,7 +6,8 @@ import { BaronError } from '../core/errors';
 import { Logger } from '../core/logger';
 import { ServerRecord } from '../core/model/server';
 import { Approval, consumeApproval } from '../ops/approval';
-import { checkArgs, isCatalogued, OP_TEST, OpSpec, shq } from '../ops/catalog';
+import { checkArgs, helperArgv, isCatalogued, OP_TEST, OpSpec, shq } from '../ops/catalog';
+import { HELPER_PATH } from '../helper/protocol';
 import { classifySshFailure } from './ssh/classify';
 import { renderKnownHosts } from './ssh/hostKeys';
 import { CancelToken, ProcessRunner, ProcResult } from './ssh/process';
@@ -30,6 +31,11 @@ export interface ConnectionManagerOptions {
   testMode?: boolean;
   /** Override for the ControlMaster socket directory (tests). */
   controlDir?: string;
+  /**
+   * Test mode only: command line that replaces `sudo -n /opt/baron/bin/baron-helper` (the local test sshd has no root;
+   * the helper then runs in its unprivileged test-root mode). Ignored unless testMode is set.
+   */
+  helperCommand?: () => string | undefined;
 }
 
 const REMOTE_SHELL = 'bash --noprofile --norc -s';
@@ -45,6 +51,8 @@ export interface RunOpts {
   sudo?: SudoMode;
   /** Streaming output (logs, events). */
   onStdout?: (chunk: string) => void;
+  /** Signed approval line for change/destructive baron-helper verbs (stdin only; never logged or put in argv). */
+  helperAuth?: string;
 }
 
 /**
@@ -56,7 +64,10 @@ export interface RunOpts {
  * command line (it is not secret), stdin carries only the password, `-k` forces sudo to always ask (and therefore consume
  * it), and the script detaches from stdin before doing anything.
  */
-export function remoteCommand(op: OpSpec, args: readonly string[], sudo?: SudoMode): string {
+export function remoteCommand(op: OpSpec, args: readonly string[], sudo?: SudoMode, helperCommand = `sudo -n ${HELPER_PATH}`): string {
+  if (op.helper) {
+    return `${helperCommand} ${shq(op.helper.verb)}${helperArgv(op.helper, args).map((a) => ' ' + shq(a)).join('')}`;
+  }
   const quoted = args.map(shq).join(' ');
   if (!op.sudo || !sudo || sudo.mode === 'root') {
     return `${REMOTE_SHELL} --${args.length ? ' ' + quoted : ''}`;
@@ -67,7 +78,10 @@ export function remoteCommand(op: OpSpec, args: readonly string[], sudo?: SudoMo
 }
 
 /** stdin for an operation: the script (bash -s), or for sudo only the password line. */
-export function remoteStdin(op: OpSpec, sudo?: SudoMode): string {
+export function remoteStdin(op: OpSpec, sudo?: SudoMode, helperAuth?: string): string {
+  if (op.helper) {
+    return helperAuth ?? '';
+  }
   if (!op.sudo || !sudo || sudo.mode === 'root') {
     return op.script;
   }
@@ -93,6 +107,12 @@ export class ConnectionManager {
   private paths: SshPaths | undefined;
 
   constructor(private readonly o: ConnectionManagerOptions) {}
+
+  /** How baron-helper is invoked on servers (the test override applies only in test mode). */
+  get helperCommand(): string {
+    const override = this.o.testMode ? this.o.helperCommand?.() : undefined;
+    return override || `sudo -n ${HELPER_PATH}`;
+  }
 
   get knownHostsFile(): string {
     return path.join(this.o.storageDir, 'known_hosts');
@@ -225,12 +245,18 @@ export class ConnectionManager {
     if (op.sudo && !opts.sudo) {
       throw new BaronError('Validation', `"${op.title}" needs root privileges; no sudo method was provided.`);
     }
-    const stdin = remoteStdin(op, opts.sudo);
+    if (op.helper && op.risk !== 'read' && !opts.helperAuth) {
+      throw new BaronError('Validation', `"${op.title}" needs a signed approval for baron-helper.`);
+    }
+    if (!op.helper && opts.helperAuth) {
+      throw new BaronError('Internal', 'helper approval passed to a non-helper operation');
+    }
+    const stdin = remoteStdin(op, opts.sudo, opts.helperAuth);
     if (opts.sudo?.mode === 'password') {
       this.o.logger.redactor.addSecret(opts.sudo.password);
     }
     const { args: sshArgs, destination } = connectionArgs(s, this.paths!, this.o.tuning());
-    const full = [...sshArgs, '--', destination, remoteCommand(op, args, opts.sudo)];
+    const full = [...sshArgs, '--', destination, remoteCommand(op, args, opts.sudo, this.helperCommand)];
     this.o.logger.debug(`run ${op.id} on "${s.name}": ${op.display(args)}`);
     let r: ProcResult;
     try {

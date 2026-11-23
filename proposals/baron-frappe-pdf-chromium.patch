@@ -1,0 +1,239 @@
+From 58ad6167f2a0f077e524935349e4eecfd48f8ead Mon Sep 17 00:00:00 2001
+From: yousef tarda <youseftarda77@gmail.com>
+Date: Mon, 23 Nov 2026 19:41:04 +0200
+Subject: [PATCH] feat(pdf): use Chromium for every PDF path when wkhtmltopdf
+ is not installed; never download Chromium at runtime
+
+- get_pdf_engine(): pdf_engine (site/common config) > requested > Print Settings > upstream default;
+  wkhtmltopdf only when its binary exists, otherwise chrome
+- get_pdf() (email attachments, auto email reports, report_to_pdf, Statement of Accounts, IRS 1099, apps)
+  routes to the Chromium generator with the same options/output contract
+- get_print / download_pdf / printview resolve the effective engine
+- Chromium path: chromium_path > chromium/chromium-browser on PATH > bench dir; runtime download only with
+  allow_chromium_download; a configured but missing chromium_path is an error
+- Chromium path inlines permission-checked private images (as the wkhtmltopdf path does)
+- tests: frappe/tests/test_pdf_engine.py
+---
+ frappe/tests/test_pdf_engine.py | 45 +++++++++++++++++++++++++++++++++
+ frappe/utils/pdf.py             | 41 ++++++++++++++++++++++++++++++
+ frappe/utils/print_format.py    |  4 +--
+ frappe/utils/print_utils.py     | 26 ++++++++++++++-----
+ frappe/www/printview.py         |  4 ++-
+ 5 files changed, 110 insertions(+), 10 deletions(-)
+ create mode 100644 frappe/tests/test_pdf_engine.py
+
+diff --git a/frappe/tests/test_pdf_engine.py b/frappe/tests/test_pdf_engine.py
+new file mode 100644
+index 0000000..59ac8c0
+--- /dev/null
++++ b/frappe/tests/test_pdf_engine.py
+@@ -0,0 +1,45 @@
++# Baron: PDF engine selection and Chromium-only benches (no wkhtmltopdf).
++from unittest.mock import patch
++
++import frappe
++import frappe.utils.pdf as pdfgen
++from frappe.tests import IntegrationTestCase
++
++
++class TestPdfEngine(IntegrationTestCase):
++	def test_engine_resolution(self):
++		with patch.object(pdfgen, "is_wkhtmltopdf_installed", return_value=False):
++			self.assertEqual(pdfgen.get_pdf_engine("wkhtmltopdf"), "chrome")
++			self.assertEqual(pdfgen.get_pdf_engine("chrome"), "chrome")
++			self.assertEqual(pdfgen.get_pdf_engine("bogus"), "chrome")
++		with patch.object(pdfgen, "is_wkhtmltopdf_installed", return_value=True):
++			self.assertEqual(pdfgen.get_pdf_engine("wkhtmltopdf"), "wkhtmltopdf")
++			self.assertEqual(pdfgen.get_pdf_engine("bogus"), "wkhtmltopdf", "upstream behaviour where installed")
++			with patch.dict(frappe.conf, {"pdf_engine": "chrome"}):
++				self.assertEqual(pdfgen.get_pdf_engine("wkhtmltopdf"), "chrome")
++
++	def test_get_pdf_uses_chromium_without_wkhtmltopdf(self):
++		with (
++			patch.object(pdfgen, "is_wkhtmltopdf_installed", return_value=False),
++			patch.object(pdfgen, "get_chrome_pdf", return_value=b"%PDF-chrome") as chrome,
++			patch.object(pdfgen.pdfkit, "from_string", side_effect=AssertionError("wkhtmltopdf must not run")),
++		):
++			self.assertEqual(pdfgen.get_pdf("<p>x</p>", {"orientation": "Landscape", "password": "p"}), b"%PDF-chrome")
++			args = chrome.call_args.args
++			self.assertEqual(args[2], {"orientation": "Landscape", "password": "p"})
++			self.assertEqual(chrome.call_args.kwargs["pdf_generator"], "chrome")
++
++	def test_no_runtime_chromium_download(self):
++		from frappe.utils import print_utils
++
++		with (
++			patch.object(frappe, "get_common_site_config", return_value={}),
++			patch("shutil.which", return_value=None),
++			patch.object(print_utils, "download_chromium", side_effect=AssertionError("must not download")),
++		):
++			self.assertRaises(frappe.ValidationError, print_utils.find_or_download_chromium_executable)
++		with (
++			patch.object(frappe, "get_common_site_config", return_value={"chromium_path": "/nonexistent/chromium"}),
++			patch.object(print_utils, "download_chromium", side_effect=AssertionError("must not download")),
++		):
++			self.assertRaises(frappe.ValidationError, print_utils.find_or_download_chromium_executable)
+diff --git a/frappe/utils/pdf.py b/frappe/utils/pdf.py
+index 630173d..df48823 100644
+--- a/frappe/utils/pdf.py
++++ b/frappe/utils/pdf.py
+@@ -5,6 +5,7 @@ import contextlib
+ import io
+ import mimetypes
+ import os
++import shutil
+ import subprocess
+ from urllib.parse import parse_qs, urlparse
+ 
+@@ -28,6 +29,36 @@ from frappe.utils.jinja_globals import bundled_asset, is_rtl
+ 
+ cssutils.log.setLog(frappe.logger("cssutils"))
+ 
++PDF_ENGINES = ("wkhtmltopdf", "chrome")
++
++
++def is_wkhtmltopdf_installed() -> bool:
++	"""True when a wkhtmltopdf binary is on PATH (Baron images ship Chromium only)."""
++	return shutil.which("wkhtmltopdf") is not None
++
++
++def get_pdf_engine(requested: str | None = None) -> str:
++	"""Return the PDF engine that will actually be used.
++
++	Order: `pdf_engine` in site/common config (forced) > `requested` (caller / Print Format) >
++	Print Settings "PDF Generator" > upstream default ("wkhtmltopdf").
++	"wkhtmltopdf" is used only when its binary is installed; otherwise Chromium ("chrome") is used, so every
++	PDF path (print, email attachments, scheduled reports, report export, app calls to get_pdf) keeps working
++	on benches that do not ship wkhtmltopdf.
++	"""
++	engine = frappe.conf.get("pdf_engine") or requested
++	if not engine:
++		try:
++			engine = frappe.db.get_single_value("Print Settings", "pdf_generator")
++		except Exception:
++			engine = None
++	if engine not in PDF_ENGINES:
++		engine = "wkhtmltopdf"  # upstream default; becomes "chrome" below when the binary is absent
++	if engine == "wkhtmltopdf" and not is_wkhtmltopdf_installed():
++		engine = "chrome"
++	return engine
++
++
+ PDF_CONTENT_ERRORS = [
+ 	"ContentNotFoundError",
+ 	"ContentOperationNotPermittedError",
+@@ -104,6 +135,13 @@ def pdf_footer_html(soup, head, content, styles, html_id, css, path=None):
+ 
+ 
+ def get_pdf(html, options=None, output: PdfWriter | None = None):
++	# Direct callers (email attachments, auto email reports, report export, apps) historically always used
++	# wkhtmltopdf. Keep that where it is installed; use Chromium when it is not, or when pdf_engine forces it.
++	if get_pdf_engine("wkhtmltopdf") == "chrome":
++		# Same contract as the wkhtmltopdf path: bytes, or pages appended to `output`; honours
++		# orientation, page size, margins and password options.
++		return get_chrome_pdf(None, html, dict(options or {}), output, pdf_generator="chrome")
++
+ 	html = scrub_urls(html)
+ 	html, options = prepare_options(html, options)
+ 
+@@ -173,6 +211,9 @@ def get_chrome_pdf(print_format, html, options, output, pdf_generator=None):
+ 	if pdf_generator != "chrome":
+ 		# Use the default pdf generator
+ 		return
++	# private images (e.g. a private letter head) are only reachable through permission-checked inlining,
++	# exactly as in the wkhtmltopdf path.
++	html = inline_private_images(html)
+ 	# scrubbing url to expand url is not required as we have set url.
+ 	# also, planning to remove network requests anyway 🤞
+ 	generator = ChromePDFGenerator()
+diff --git a/frappe/utils/print_format.py b/frappe/utils/print_format.py
+index 0e439c1..77773e5 100644
+--- a/frappe/utils/print_format.py
++++ b/frappe/utils/print_format.py
+@@ -235,9 +235,7 @@ def download_pdf(
+ 	letterhead=None,
+ 	pdf_generator: Literal["wkhtmltopdf", "chrome"] | None = None,
+ ):
+-	if pdf_generator is None:
+-		pdf_generator = "wkhtmltopdf"
+-
++	# None → get_print uses the Print Format setting, resolved by get_pdf_engine (Chromium when wkhtmltopdf is absent)
+ 	doc = doc or frappe.get_doc(doctype, name)
+ 	validate_print_permission(doc)
+ 
+diff --git a/frappe/utils/print_utils.py b/frappe/utils/print_utils.py
+index 1d52550..3c2bd05 100644
+--- a/frappe/utils/print_utils.py
++++ b/frappe/utils/print_utils.py
+@@ -44,17 +44,17 @@ def get_print(
+ 	"""
+ 	import copy
+ 
+-	from frappe.utils.pdf import get_pdf
++	from frappe.utils.pdf import get_pdf, get_pdf_engine
+ 	from frappe.website.serve import get_response_without_exception_handling
+ 
+ 	local = frappe.local
+ 	if "pdf_generator" not in local.form_dict:
+ 		# if arg is passed, use that, else get setting from print format
+ 		if pdf_generator is None:
+-			pdf_generator = (
+-				frappe.get_cached_value("Print Format", print_format, "pdf_generator") or "wkhtmltopdf"
+-			)
+-		local.form_dict.pdf_generator = pdf_generator
++			pdf_generator = frappe.get_cached_value("Print Format", print_format, "pdf_generator")
++		local.form_dict.pdf_generator = get_pdf_engine(pdf_generator)
++	else:
++		local.form_dict.pdf_generator = get_pdf_engine(local.form_dict.pdf_generator)
+ 
+ 	original_form_dict = copy.deepcopy(local.form_dict)
+ 	try:
+@@ -200,8 +200,16 @@ def find_or_download_chromium_executable():
+ 	import shutil
+ 	from pathlib import Path
+ 
+-	if chromium_path := shutil.which(frappe.get_common_site_config().get("chromium_path", "")):
++	conf = frappe.get_common_site_config()
++	configured = conf.get("chromium_path", "")
++	if chromium_path := shutil.which(configured):
+ 		return chromium_path
++	if configured:
++		# An explicit path that does not exist is an installation error: never fall back to downloading.
++		frappe.throw(f"Chromium not found at the configured chromium_path: {configured}")
++	for name in ("chromium", "chromium-browser"):
++		if chromium_path := shutil.which(name):
++			return chromium_path
+ 
+ 	bench_path = frappe.utils.get_bench_path()
+ 	"""Determine the path to the Chromium executable."""
+@@ -217,6 +225,12 @@ def find_or_download_chromium_executable():
+ 	# Construct the full path to the executable
+ 	exec_path = Path(chromium_dir).joinpath(*executable_name)
+ 	if not exec_path.exists():
++		if not conf.get("allow_chromium_download"):
++			frappe.throw(
++				"Chromium is not installed. Install it (e.g. the Debian 'chromium' package) and set chromium_path "
++				"in common_site_config.json. Downloading Chromium at runtime is disabled "
++				"(allow_chromium_download is not set)."
++			)
+ 		click.echo("Chromium is not available. downloading...")
+ 		download_chromium()
+ 	else:
+diff --git a/frappe/www/printview.py b/frappe/www/printview.py
+index ff2b048..30fc3e6 100644
+--- a/frappe/www/printview.py
++++ b/frappe/www/printview.py
+@@ -95,7 +95,9 @@ def get_context(context) -> PrintContext:
+ 
+ 	# Include selected print format name in access log
+ 	print_format_name = getattr(print_format, "name", "Standard")
+-	pdf_generator = getattr(print_format, "pdf_generator", "wkhtmltopdf")
++	from frappe.utils.pdf import get_pdf_engine
++
++	pdf_generator = get_pdf_engine(getattr(print_format, "pdf_generator", None))
+ 
+ 	make_access_log(
+ 		doctype=frappe.form_dict.doctype,
+-- 
+2.43.0
+

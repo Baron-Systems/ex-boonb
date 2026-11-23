@@ -8,11 +8,22 @@ import {
   OP_CONTAINER_STOP,
   OP_DOCKER_EVENTS,
   OP_DOCKER_INVENTORY,
+  OP_H_CONTAINER_RESTART,
+  OP_H_CONTAINER_RM,
+  OP_H_CONTAINER_START,
+  OP_H_CONTAINER_STOP,
+  OP_H_EVENTS,
+  OP_H_IMAGE_RM,
+  OP_H_INVENTORY,
+  OP_H_NETWORK_RM,
+  OP_H_VOLUME_RM,
   OP_IMAGE_RM,
   OP_NETWORK_RM,
   OP_VOLUME_RM,
   OpSpec,
 } from '../ops/catalog';
+import { Approval } from '../ops/approval';
+import { ProcResult } from '../transport/ssh/process';
 import { SafetyGate } from '../ops/safety';
 import { ConnectionManager } from '../transport/ConnectionManager';
 import { CancelToken } from '../transport/ssh/process';
@@ -39,12 +50,30 @@ export class TokenSource implements CancelToken {
 }
 
 export type ContainerAction = 'start' | 'stop' | 'restart' | 'rm';
-const ACTION_OPS: Record<ContainerAction, OpSpec> = {
+/** Legacy (docker group) ops: kept for reference/tests; never used for changes since Phase 4d.0 (D2: read-only). */
+export const LEGACY_ACTION_OPS: Record<ContainerAction, OpSpec> = {
   start: OP_CONTAINER_START,
   stop: OP_CONTAINER_STOP,
   restart: OP_CONTAINER_RESTART,
   rm: OP_CONTAINER_RM,
 };
+export const LEGACY_REMOVE_OPS = { image: OP_IMAGE_RM, network: OP_NETWORK_RM, volume: OP_VOLUME_RM } as const;
+const ACTION_OPS: Record<ContainerAction, OpSpec> = {
+  start: OP_H_CONTAINER_START,
+  stop: OP_H_CONTAINER_STOP,
+  restart: OP_H_CONTAINER_RESTART,
+  rm: OP_H_CONTAINER_RM,
+};
+
+/**
+ * Docker access policy for a server (implemented by HelperService). Reads use the helper when verified, otherwise the
+ * docker group read-only; every change needs a verified helper and a signed approval.
+ */
+export interface DockerAccessPort {
+  readVia(serverId: string): Promise<'helper' | 'group' | 'none'>;
+  assertCanManage(serverId: string): Promise<void>;
+  runSigned(serverId: string, op: OpSpec, args: readonly string[], approval: Approval, opts?: { token?: CancelToken }): Promise<ProcResult>;
+}
 
 interface LiveState {
   source: TokenSource;
@@ -69,6 +98,7 @@ export class DockerService {
     private readonly gate: SafetyGate,
     private readonly logger: Logger,
     private readonly pollIntervalSec: () => number,
+    private readonly access: DockerAccessPort,
     private readonly debounceMs = 1500,
   ) {}
 
@@ -107,7 +137,17 @@ export class DockerService {
       return running;
     }
     const p = (async () => {
-      const r = await this.connections.run(serverId, OP_DOCKER_INVENTORY, [], { token });
+      const via = await this.access.readVia(serverId);
+      if (via === 'none') {
+        const inv: DockerInventory = {
+          collectedAt: new Date().toISOString(), accessible: false, containers: [], images: [], networks: [], volumes: [],
+          error: 'No Docker access for this account. Install Baron Helper ("Baron: Install Baron Helper…").',
+        };
+        this.cache.set(serverId, inv);
+        this.emit(serverId);
+        return inv;
+      }
+      const r = await this.connections.run(serverId, via === 'helper' ? OP_H_INVENTORY : OP_DOCKER_INVENTORY, [], { token });
       const inv = parseInventory(r.stdout);
       this.cache.set(serverId, inv);
       this.emit(serverId);
@@ -136,8 +176,16 @@ export class DockerService {
       if (st.source.isCancellationRequested) {
         return;
       }
-      this.connections
-        .run(serverId, OP_DOCKER_EVENTS, [], { token: st.source, onStdout: (chunk) => (chunk.includes('{') ? schedule() : undefined) })
+      this.access
+        .readVia(serverId)
+        .then((via) =>
+          via === 'none'
+            ? undefined
+            : this.connections.run(serverId, via === 'helper' ? OP_H_EVENTS : OP_DOCKER_EVENTS, [], {
+                token: st.source,
+                onStdout: (chunk) => (chunk.includes('{') ? schedule() : undefined),
+              }),
+        )
         .then(
           () => undefined,
           (e) => this.logger.debug(`docker events stream ended: ${String(e)}`),
@@ -199,17 +247,19 @@ export class DockerService {
   }
 
   async containerAction(serverId: string, id: string, action: ContainerAction, token?: CancelToken): Promise<void> {
+    await this.access.assertCanManage(serverId); // D2: read-only without a verified helper — refuse before any prompt
     const { c, impact } = await this.containerImpact(serverId, id, action);
     const server = this.store.require(serverId);
     const op = ACTION_OPS[action];
     const req = { server, op, args: [c.id], target: `container ${c.name} (${c.image})`, confirmName: c.name, impact };
     const approval = await this.gate.request(req);
-    const r = await this.connections.run(serverId, op, [c.id], { approval, token });
+    const r = await this.access.runSigned(serverId, op, [c.id], approval, { token });
     await this.finish(req, r.code === 0, r.stderr || r.stdout);
     await this.refresh(serverId).catch(() => undefined);
   }
 
   async removeImage(serverId: string, imageId: string): Promise<void> {
+    await this.access.assertCanManage(serverId);
     await this.refresh(serverId);
     const inv = this.inventory(serverId);
     const img = inv.images.find((i) => i.id === imageId);
@@ -217,29 +267,31 @@ export class DockerService {
       throw new BaronError('NotFound', 'Image not found. Refresh and try again.');
     }
     const name = img.repoTags[0] ?? img.id.slice(7, 19);
-    const req = { server: this.store.require(serverId), op: OP_IMAGE_RM, args: [img.id], target: `image ${name} (${img.size})`, confirmName: name, impact: imageRemoveImpact(inv, img) };
+    const req = { server: this.store.require(serverId), op: OP_H_IMAGE_RM, args: [img.id], target: `image ${name} (${img.size})`, confirmName: name, impact: imageRemoveImpact(inv, img) };
     await this.removeWith(serverId, req);
   }
 
   async removeNetwork(serverId: string, networkId: string): Promise<void> {
+    await this.access.assertCanManage(serverId);
     await this.refresh(serverId);
     const inv = this.inventory(serverId);
     const net = inv.networks.find((n) => n.id === networkId);
     if (!net) {
       throw new BaronError('NotFound', 'Network not found. Refresh and try again.');
     }
-    const req = { server: this.store.require(serverId), op: OP_NETWORK_RM, args: [net.id], target: `network ${net.name} (${net.driver})`, confirmName: net.name, impact: networkRemoveImpact(inv, net) };
+    const req = { server: this.store.require(serverId), op: OP_H_NETWORK_RM, args: [net.id], target: `network ${net.name} (${net.driver})`, confirmName: net.name, impact: networkRemoveImpact(inv, net) };
     await this.removeWith(serverId, req);
   }
 
   async removeVolume(serverId: string, name: string): Promise<void> {
+    await this.access.assertCanManage(serverId);
     await this.refresh(serverId);
     const inv = this.inventory(serverId);
     const vol = inv.volumes.find((v) => v.name === name);
     if (!vol) {
       throw new BaronError('NotFound', 'Volume not found. Refresh and try again.');
     }
-    const req = { server: this.store.require(serverId), op: OP_VOLUME_RM, args: [vol.name], target: `volume ${vol.name} (${vol.driver})`, confirmName: vol.name, impact: volumeRemoveImpact(inv, vol) };
+    const req = { server: this.store.require(serverId), op: OP_H_VOLUME_RM, args: [vol.name], target: `volume ${vol.name} (${vol.driver})`, confirmName: vol.name, impact: volumeRemoveImpact(inv, vol) };
     await this.removeWith(serverId, req);
   }
 
@@ -249,7 +301,7 @@ export class DockerService {
 
   private async removeWith(serverId: string, req: Parameters<SafetyGate['request']>[0]): Promise<void> {
     const approval = await this.gate.request(req);
-    const r = await this.connections.run(serverId, req.op, req.args, { approval });
+    const r = await this.access.runSigned(serverId, req.op, req.args, approval);
     await this.finish(req, r.code === 0, r.stderr || r.stdout);
     await this.refresh(serverId).catch(() => undefined);
   }

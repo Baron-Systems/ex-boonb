@@ -9,6 +9,8 @@ import { JobMonitor } from '../jobs/JobMonitor';
 import { LOG_SCHEME, LogManager } from '../logs/LogManager';
 import { AuditLog, SafetyGate } from '../ops/safety';
 import { containerTerminal, serverTerminal, TerminalSpec } from '../terminal/terminals';
+import { HelperService } from '../helper/HelperService';
+import { OP_H_EXEC_AUTHORIZE } from '../ops/catalog';
 import { ConnectionManager } from '../transport/ConnectionManager';
 import { DocProvider } from '../ui/docs';
 import { required } from '../ui/prompter';
@@ -24,6 +26,7 @@ export interface DockerCommandDeps extends ServerCommandDeps {
   docs: DocProvider;
   jobOutput: vscode.OutputChannel;
   sshPath: () => string;
+  helper: HelperService;
 }
 
 /** Accepts a tree node (has serverId + c/img/net/vol) or a plain object for tests/automation. */
@@ -175,9 +178,9 @@ export async function saveLogs(deps: DockerCommandDeps, arg: unknown, dest?: vsc
   return target;
 }
 
-async function openTerminal(deps: DockerCommandDeps, server: ServerRecord, spec: TerminalSpec): Promise<vscode.Terminal> {
+async function openTerminal(deps: DockerCommandDeps, server: ServerRecord, spec: TerminalSpec, preApproved = false): Promise<vscode.Terminal> {
   const production = server.environment === 'production';
-  const ok = await deps.prompter().confirm(
+  const ok = preApproved || await deps.prompter().confirm(
     `Open ${spec.scope}?`,
     [
       `Server: ${server.name} (${server.environment}) — ${server.username}@${server.host}:${server.port}`,
@@ -195,7 +198,7 @@ async function openTerminal(deps: DockerCommandDeps, server: ServerRecord, spec:
   await deps.connections.syncKnownHosts();
   await deps.audit.append({
     ts: new Date().toISOString(), serverId: server.id, server: server.name, environment: server.environment,
-    op: 'terminal.open', risk: 'change', command: `ssh -t … ${spec.shellArgs[spec.shellArgs.length - 1]}`, target: spec.scope, outcome: 'approved',
+    op: 'terminal.open', risk: 'change', command: `ssh -t … ${spec.auditCommand ?? spec.shellArgs[spec.shellArgs.length - 1]}`, target: spec.scope, outcome: 'approved',
   });
   const term = vscode.window.createTerminal({
     name: spec.name,
@@ -224,7 +227,23 @@ export async function containerShell(deps: DockerCommandDeps, arg: unknown): Pro
   if (c.state !== 'running') {
     throw new BaronError('Validation', `${c.name} is not running.`);
   }
-  return openTerminal(deps, server, containerTerminal(server, paths, tuning, c.id, c.name));
+  // Phase 4d.0: a container shell is a management operation → verified helper + UI approval + signed exec-authorize.
+  await deps.helper.assertCanManage(server.id);
+  const args = [c.id, ''];
+  const approval = await deps.gate.request({
+    server,
+    op: OP_H_EXEC_AUTHORIZE,
+    args,
+    target: `container ${c.name} (${c.image})`,
+    confirmName: c.name,
+    details: [
+      'Commands you type in this terminal are NOT checked, previewed or confirmed by Baron.',
+      'They run immediately inside the container and can change or delete its data.',
+      'Baron Helper refuses shells in privileged containers and containers with host sockets, host namespaces or sensitive host mounts.',
+    ],
+  });
+  const ticket = await deps.helper.execTicket(server.id, OP_H_EXEC_AUTHORIZE, args, approval);
+  return openTerminal(deps, server, containerTerminal(server, paths, tuning, c.id, c.name, { command: deps.connections.helperCommand, ticket }), true);
 }
 
 export async function installDocker(deps: DockerCommandDeps, arg: unknown) {

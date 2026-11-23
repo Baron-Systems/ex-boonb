@@ -24,7 +24,7 @@ stat: cannot statx '/opt/baron/state/state.json': No such file or directory
 
 7 as baron: mv jobs / touch / ln -s at /opt/baron all refused by the OS
 
-10 concurrent writers: 1 succeeded, 1 conflict; final revision 2, ports [{"port":18000,"owner":"test:a"},{"port":18002,"owner":"writer:B"}]
+10 concurrent writers: 1 succeeded, 1 conflict; final revision 2, ports [{"port":18000,"owner":"test:a"},{"port":18001,"owner":"writer:A"}]
 
 11 corrupt state: reported by inspect, CAS refused (exit 7), file left as found; restored out-of-band
 
