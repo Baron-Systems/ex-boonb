@@ -1,0 +1,4 @@
+{
+  "baron.apps.viewName": "التطبيقات",
+  "baron.apps.welcome": "لا توجد تطبيقات مسجلة بعد.\n[إضافة تطبيق](command:baron.apps.add)\n[استيراد التطبيقات](command:baron.apps.import)\nإطار Frappe نفسه يُحدد في Framework Profile وليس هنا."
+}

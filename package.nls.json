@@ -1,0 +1,4 @@
+{
+  "baron.apps.viewName": "Applications",
+  "baron.apps.welcome": "No applications registered yet.\n[Add Application](command:baron.apps.add)\n[Import Applications](command:baron.apps.import)\nThe Frappe framework itself is chosen per Framework Profile, not here."
+}

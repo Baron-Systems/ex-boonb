@@ -1,0 +1,29 @@
+git server ready: demo_app.git needs_erp.git wrong_pkg.git
+
+1 registry: demo_app:deployKey, erpnext:none, needs_erp:deployKey, wrong_pkg:deployKey
+
+3 key files:
+/opt/baron/secrets/deploy/app-08210427cf6d214f baron 600
+/opt/baron/secrets/deploy/app-08210427cf6d214f.pub baron 644
+/opt/baron/secrets/git_known_hosts baron 644
+
+
+4 before authorisation: [{"code":"access","message":"Access denied: the deploy key of this server is not authorised on the repository (add the public key as a read-only Deploy Key)."}]
+
+5 demo_app OK at f68446780bd04efdab682f475a3d331d76c17d46; frappe-dependencies {"frappe":">=16.0.0,<17.0.0"}
+
+6 branch "nope" → branch (lists dev, main); ffff… → commit-not-found; dev-only commit → commit-not-on-branch; main~1 → OK
+
+8 rotated: retired copy kept → /opt/baron/secrets/deploy/.retired-app-08210427cf6d214f-20261123143204 600
+
+10 tampered known_hosts → hostkey error; changed key re-pinned only via manual fingerprint + typed host
+
+11 erpnext: ok=true target=886ab6ae187244e7f1b852393384ab6019d56264 requires-python=>=3.14 frappe-deps={"frappe":">=16.60.0,<17.0.0"} required_apps= warnings=
+
+11 Baron-Systems/frappe version-16+: ok=true target=c0d0425d871958beac117dde17f16e5fa6730f83 requires-python=>=3.14,<3.15
+
+12 private key body absent from audit.jsonl, opened documents, apps.json and state.json
+
+13 registry removal: profile.json + deploy keys byte-identical (sha256), no audit entry / server op; export has no key material; import restores the same id
+
+14 leftovers (all must be 0): {"gitTmp":0,"gitProcs":0,"newKeys":0,"khTmp":0,"jobFiles":0,"units":0,"otherSessions":0,"gitServerProcs":0,"gitServerSessions":0,"localDeploy":0,"localGit":0}

@@ -1,0 +1,9 @@
+**
+!dist/extension.js
+!media/**
+!package.json
+!README.md
+!CHANGELOG.md
+!LICENSE.txt
+!package.nls.json
+!package.nls.ar.json

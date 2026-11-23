@@ -1,0 +1,242 @@
+import * as vscode from 'vscode';
+import { ServerRecord } from '../../core/model/server';
+import type { ConnState } from '../../transport/ConnectionManager';
+import type { ContainerInfo, ImageInfo, NetworkInfo, VolumeInfo } from '../../docker/inventory';
+
+/**
+ * Tree node model. Pure data + a toTreeItem() — the provider decides children.
+ * contextValue conventions (used by package.json menus):
+ *   server.<status>.<environment>.<conn>   e.g. server.verified.production.connected
+ *   section.<kind>                    e.g. section.sites
+ *   info / placeholder
+ */
+export type SectionKind =
+  | 'overview'
+  | 'sites'
+  | 'infrastructure'
+  | 'infra.containers'
+  | 'infra.images'
+  | 'infra.databases'
+  | 'infra.redis'
+  | 'infra.networks'
+  | 'infra.volumes'
+  | 'infra.proxy';
+
+export type BaronNode =
+  | ServerNode
+  | SectionNode
+  | InfoNode
+  | PlaceholderNode
+  | ContainerGroupNode
+  | ContainerNode
+  | ImageNode
+  | NetworkNode
+  | VolumeNode;
+
+export class ServerNode {
+  readonly type = 'server' as const;
+  constructor(
+    readonly server: ServerRecord,
+    readonly isActive: boolean,
+    readonly conn: ConnState = { state: 'disconnected' },
+  ) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const s = this.server;
+    const item = new vscode.TreeItem(s.name, vscode.TreeItemCollapsibleState.Collapsed);
+    item.id = `server:${s.id}`;
+    const connText =
+      this.conn.state === 'connected'
+        ? `connected${this.conn.latencyMs !== undefined ? ` ${this.conn.latencyMs}ms` : ''}`
+        : this.conn.state === 'error'
+          ? 'error'
+          : this.conn.state === 'connecting'
+            ? 'connecting…'
+            : s.status === 'verified'
+              ? 'disconnected'
+              : 'host key not verified';
+    item.description = `${s.username}@${s.host}${s.port !== 22 ? `:${s.port}` : ''} · ${connText}${this.isActive ? ' · active' : ''}`;
+    item.contextValue = `server.${s.status}.${s.environment}.${this.conn.state}`;
+    const envColor = s.environment === 'production' ? 'charts.red' : s.environment === 'staging' ? 'charts.yellow' : 'charts.green';
+    item.iconPath =
+      this.conn.state === 'connected'
+        ? new vscode.ThemeIcon('vm-running', new vscode.ThemeColor('testing.iconPassed'))
+        : this.conn.state === 'error'
+          ? new vscode.ThemeIcon('vm-outline', new vscode.ThemeColor('testing.iconFailed'))
+          : this.conn.state === 'connecting'
+            ? new vscode.ThemeIcon('loading~spin')
+            : s.status === 'verified'
+              ? new vscode.ThemeIcon('server', new vscode.ThemeColor(envColor))
+              : new vscode.ThemeIcon('unverified', new vscode.ThemeColor('list.warningForeground'));
+    const md = new vscode.MarkdownString(undefined, true);
+    md.appendMarkdown(`**${escapeMd(s.name)}** — ${s.environment}\n\n`);
+    md.appendMarkdown(`- Endpoint: \`${s.username}@${s.host}:${s.port}\`${s.sshConfigAlias ? ` (alias \`${s.sshConfigAlias}\`)` : ''}\n`);
+    md.appendMarkdown(`- Host key: ${s.hostKey ? `\`${s.hostKey.sha256}\` (${s.hostKey.method})` : '**not verified**'}\n`);
+    md.appendMarkdown(`- Connection: ${connText}${this.conn.state === 'error' ? ` — ${escapeMd(this.conn.message)}` : ''}\n`);
+    item.tooltip = md;
+    return item;
+  }
+}
+
+export class SectionNode {
+  readonly type = 'section' as const;
+  constructor(
+    readonly serverId: string,
+    readonly kind: SectionKind,
+    readonly label: string,
+    readonly icon: string,
+    readonly description?: string,
+  ) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const item = new vscode.TreeItem(this.label, vscode.TreeItemCollapsibleState.Collapsed);
+    item.id = `section:${this.serverId}:${this.kind}`;
+    item.description = this.description;
+    item.contextValue = `section.${this.kind}`;
+    item.iconPath = new vscode.ThemeIcon(this.icon);
+    return item;
+  }
+}
+
+export class InfoNode {
+  readonly type = 'info' as const;
+  constructor(
+    readonly id: string,
+    readonly label: string,
+    readonly value: string,
+    readonly icon: string,
+    readonly tooltip?: string,
+    readonly command?: vscode.Command,
+    readonly iconColor?: string,
+  ) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const item = new vscode.TreeItem(this.label, vscode.TreeItemCollapsibleState.None);
+    item.id = this.id;
+    item.description = this.value;
+    item.contextValue = 'info';
+    item.iconPath = new vscode.ThemeIcon(this.icon, this.iconColor ? new vscode.ThemeColor(this.iconColor) : undefined);
+    item.tooltip = this.tooltip ?? `${this.label}: ${this.value}`;
+    if (this.command) {
+      item.command = this.command;
+    }
+    return item;
+  }
+}
+
+export class PlaceholderNode {
+  readonly type = 'placeholder' as const;
+  constructor(
+    readonly id: string,
+    readonly label: string,
+    readonly tooltip: string,
+    readonly command?: vscode.Command,
+  ) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const item = new vscode.TreeItem(this.label, vscode.TreeItemCollapsibleState.None);
+    item.id = this.id;
+    if (this.command) {
+      item.command = this.command;
+    }
+    item.contextValue = 'placeholder';
+    item.iconPath = new vscode.ThemeIcon('debug-disconnect', new vscode.ThemeColor('disabledForeground'));
+    item.tooltip = this.tooltip;
+    return item;
+  }
+}
+
+function escapeMd(s: string): string {
+  return s.replace(/[\\`*_{}[\]()#+\-.!|<>]/g, '\\$&');
+}
+
+// ---------- Docker (Phase 3) ----------
+
+export class ContainerGroupNode {
+  readonly type = 'containerGroup' as const;
+  constructor(readonly serverId: string, readonly group: string, readonly containers: ContainerInfo[]) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const running = this.containers.filter((c) => c.state === 'running').length;
+    const item = new vscode.TreeItem(this.group, vscode.TreeItemCollapsibleState.Expanded);
+    item.id = `cg:${this.serverId}:${this.group}`;
+    item.description = `${running}/${this.containers.length} running`;
+    item.contextValue = 'containerGroup';
+    item.iconPath = new vscode.ThemeIcon(this.group.startsWith('site:') ? 'globe' : this.group.startsWith('project:') ? 'layers' : 'package');
+    return item;
+  }
+}
+
+export class ContainerNode {
+  readonly type = 'container' as const;
+  constructor(readonly serverId: string, readonly c: ContainerInfo) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const c = this.c;
+    const item = new vscode.TreeItem(c.name, vscode.TreeItemCollapsibleState.None);
+    item.id = `ct:${this.serverId}:${c.id}`;
+    item.description = `${c.image} · ${c.status}${c.stats ? ` · CPU ${c.stats.cpu} · ${c.stats.mem}` : ''}`;
+    item.contextValue = `container.${c.state === 'running' ? 'running' : 'stopped'}.${c.baronManaged ? 'managed' : 'unmanaged'}`;
+    const color = c.state === 'running' ? (c.health === 'unhealthy' ? 'list.warningForeground' : 'testing.iconPassed') : c.state === 'restarting' ? 'list.warningForeground' : 'disabledForeground';
+    item.iconPath = new vscode.ThemeIcon(c.state === 'running' ? 'vm-running' : 'vm-outline', new vscode.ThemeColor(color));
+    const md = new vscode.MarkdownString(undefined, true);
+    md.appendMarkdown(`**${escapeMd(c.name)}** — ${c.status}\n\n`);
+    md.appendMarkdown(`- Image: \`${c.image}\`\n- ID: \`${c.id.slice(0, 12)}\`\n- Restart policy: ${c.restartPolicy}\n`);
+    if (c.composeProject) {
+      md.appendMarkdown(`- Compose: ${escapeMd(c.composeProject)} / ${escapeMd(c.composeService ?? '?')}\n`);
+    }
+    if (c.baronSite) {
+      md.appendMarkdown(`- Baron site: ${escapeMd(c.baronSite)}\n`);
+    }
+    md.appendMarkdown(`- Networks: ${c.networks.join(', ') || '—'}\n- Volumes: ${c.volumes.join(', ') || '—'}\n- Ports: ${c.ports.join(', ') || '—'}\n`);
+    if (c.stats) {
+      md.appendMarkdown(`- CPU ${c.stats.cpu} · Mem ${c.stats.mem} (${c.stats.memPerc}) · Net ${c.stats.net} · Block ${c.stats.block}\n`);
+    }
+    item.tooltip = md;
+    return item;
+  }
+}
+
+export class ImageNode {
+  readonly type = 'image' as const;
+  constructor(readonly serverId: string, readonly img: ImageInfo, readonly usedBy: number) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const item = new vscode.TreeItem(this.img.repoTags[0] ?? `<untagged> ${this.img.id.slice(7, 19)}`, vscode.TreeItemCollapsibleState.None);
+    item.id = `img:${this.serverId}:${this.img.id}`;
+    item.description = `${this.img.size} · ${this.img.created}${this.usedBy ? ` · used by ${this.usedBy}` : ' · unused'}`;
+    item.contextValue = `image.${this.usedBy ? 'inuse' : 'unused'}`;
+    item.iconPath = new vscode.ThemeIcon('file-binary');
+    item.tooltip = `${this.img.repoTags.join(', ') || 'untagged'}\n${this.img.id}`;
+    return item;
+  }
+}
+
+export class NetworkNode {
+  readonly type = 'network' as const;
+  constructor(readonly serverId: string, readonly net: NetworkInfo, readonly attached: number) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const n = this.net;
+    const item = new vscode.TreeItem(n.name, vscode.TreeItemCollapsibleState.None);
+    item.id = `net:${this.serverId}:${n.id}`;
+    item.description = `${n.driver}${n.internal ? ' · internal' : ''} · ${this.attached} container(s)`;
+    item.contextValue = `network.${['bridge', 'host', 'none'].includes(n.name) ? 'default' : this.attached ? 'inuse' : 'unused'}`;
+    item.iconPath = new vscode.ThemeIcon('type-hierarchy');
+    return item;
+  }
+}
+
+export class VolumeNode {
+  readonly type = 'volume' as const;
+  constructor(readonly serverId: string, readonly vol: VolumeInfo, readonly usedBy: string[]) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const item = new vscode.TreeItem(this.vol.name, vscode.TreeItemCollapsibleState.None);
+    item.id = `vol:${this.serverId}:${this.vol.name}`;
+    item.description = `${this.vol.driver}${this.usedBy.length ? ` · used by ${this.usedBy.join(', ')}` : ' · unused'}`;
+    item.contextValue = `volume.${this.usedBy.length ? 'inuse' : 'unused'}`;
+    item.iconPath = new vscode.ThemeIcon('archive');
+    return item;
+  }
+}

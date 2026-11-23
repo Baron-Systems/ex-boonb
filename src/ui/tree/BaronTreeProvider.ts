@@ -1,0 +1,275 @@
+import * as vscode from 'vscode';
+import { ServerStore } from '../../core/config/serverStore';
+import { ServerRecord } from '../../core/model/server';
+import { detectedDatabases, detectedProxies, detectedRedis, diskFor } from '../../preflight/evaluate';
+import { PreflightReport } from '../../preflight/types';
+import type { ConnState } from '../../transport/ConnectionManager';
+import type { InspectResult } from '../../baron/BaronStateService';
+import { DockerInventory, groupOf } from '../../docker/inventory';
+import {
+  BaronNode,
+  ContainerGroupNode,
+  ContainerNode,
+  ImageNode,
+  InfoNode,
+  NetworkNode,
+  PlaceholderNode,
+  SectionKind,
+  SectionNode,
+  ServerNode,
+  VolumeNode,
+} from './nodes';
+
+const INFRA_SECTIONS: { kind: SectionKind; label: string; icon: string }[] = [
+  { kind: 'infra.containers', label: 'Containers', icon: 'package' },
+  { kind: 'infra.images', label: 'Images', icon: 'file-binary' },
+  { kind: 'infra.databases', label: 'Databases', icon: 'database' },
+  { kind: 'infra.redis', label: 'Redis', icon: 'layers' },
+  { kind: 'infra.networks', label: 'Networks', icon: 'type-hierarchy' },
+  { kind: 'infra.volumes', label: 'Volumes', icon: 'archive' },
+  { kind: 'infra.proxy', label: 'Reverse Proxy', icon: 'globe' },
+];
+
+export interface TreeSources {
+  store: ServerStore;
+  activeServerId: () => string | undefined;
+  connState: (serverId: string) => ConnState;
+  preflight: (serverId: string) => PreflightReport | undefined;
+  docker?: (serverId: string) => DockerInventory | undefined;
+  dockerLive?: (serverId: string) => boolean;
+  baron?: (serverId: string) => InspectResult | undefined;
+}
+
+const GB = 1024 ** 3;
+const gb = (b?: number) => (b === undefined ? '?' : `${(b / GB).toFixed(1)} GB`);
+const time = (iso: string) => new Date(iso).toLocaleString();
+
+export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
+  private readonly emitter = new vscode.EventEmitter<BaronNode | undefined | void>();
+  readonly onDidChangeTreeData = this.emitter.event;
+
+  constructor(private readonly src: TreeSources) {}
+
+  refresh(): void {
+    this.emitter.fire();
+  }
+
+  dispose(): void {
+    this.emitter.dispose();
+  }
+
+  getTreeItem(node: BaronNode): vscode.TreeItem {
+    return node.toTreeItem();
+  }
+
+  getChildren(node?: BaronNode): BaronNode[] {
+    if (!node) {
+      const active = this.src.activeServerId();
+      return this.src.store
+        .list()
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((s) => new ServerNode(s, s.id === active, this.src.connState(s.id)));
+    }
+    switch (node.type) {
+      case 'server': {
+        const r = this.src.preflight(node.server.id);
+        const inv = this.src.docker?.(node.server.id);
+        const snap = this.src.dockerLive?.(node.server.id)
+          ? `● live${inv ? ` · ${time(inv.collectedAt)}` : ''}`
+          : inv
+            ? `docker ${time(inv.collectedAt)}`
+            : r
+              ? `preflight ${time(r.collectedAt)}`
+              : undefined;
+        return [
+          new SectionNode(node.server.id, 'overview', 'Overview', 'info'),
+          new SectionNode(node.server.id, 'sites', 'Sites', 'globe'),
+          new SectionNode(node.server.id, 'infrastructure', 'Infrastructure', 'server-environment', snap),
+        ];
+      }
+      case 'section':
+        return this.sectionChildren(node);
+      case 'containerGroup':
+        return node.containers.map((c) => new ContainerNode(node.serverId, c));
+      default:
+        return [];
+    }
+  }
+
+  private sectionChildren(node: SectionNode): BaronNode[] {
+    const server = this.src.store.get(node.serverId);
+    if (!server) {
+      return [];
+    }
+    const report = this.src.preflight(server.id);
+    if (node.kind === 'overview') {
+      return [...overviewNodes(server, this.src.connState(server.id)), ...baronNode(server, this.src.baron?.(server.id)), ...preflightOverview(server, report)];
+    }
+    if (node.kind === 'infrastructure') {
+      return INFRA_SECTIONS.map((s) => new SectionNode(server.id, s.kind, s.label, s.icon));
+    }
+    if (node.kind === 'sites') {
+      const existing = report?.facts.benchConfigs ?? [];
+      return [
+        new PlaceholderNode(`ph:${server.id}:sites`, 'Baron-managed sites arrive in Phase 4',
+          'Creating and managing sites is part of the Deployment Engine (Phase 4).'),
+        ...existing.map((p, i) => new InfoNode(`bench:${server.id}:${i}`, p.replace(/\/sites\/common_site_config\.json$/, ''),
+          'existing bench (not managed by Baron)', 'folder-library')),
+      ];
+    }
+    const inv = this.src.docker?.(server.id);
+    if (inv?.accessible) {
+      const live = liveNodes(server, node.kind, inv);
+      if (live) {
+        return live;
+      }
+    }
+    return infraNodes(server, node.kind, report);
+  }
+}
+
+/** Nodes from the live Docker inventory (Phase 3). Undefined → fall back to the preflight snapshot. */
+function liveNodes(s: ServerRecord, kind: SectionKind, inv: DockerInventory): BaronNode[] | undefined {
+  const p = `live:${s.id}:${kind}`;
+  const empty = (label: string) => [new PlaceholderNode(`${p}:empty`, label, 'Live Docker inventory.')];
+  switch (kind) {
+    case 'infra.containers': {
+      if (!inv.containers.length) {
+        return empty('No containers');
+      }
+      const groups = new Map<string, typeof inv.containers>();
+      for (const c of inv.containers) {
+        const g = groupOf(c);
+        groups.set(g, [...(groups.get(g) ?? []), c]);
+      }
+      return [...groups.entries()]
+        .sort(([a], [b]) => (a === 'standalone' ? 1 : b === 'standalone' ? -1 : a.localeCompare(b)))
+        .map(([g, cs]) => new ContainerGroupNode(s.id, g, cs.sort((a, b) => a.name.localeCompare(b.name))));
+    }
+    case 'infra.images':
+      return inv.images.length
+        ? inv.images.map((i) => new ImageNode(s.id, i, inv.containers.filter((c) => c.imageId === i.id).length))
+        : empty('No images');
+    case 'infra.networks':
+      return inv.networks.map((n) => new NetworkNode(s.id, n, inv.containers.filter((c) => c.networks.includes(n.name)).length));
+    case 'infra.volumes':
+      return inv.volumes.length
+        ? inv.volumes.map((v) => new VolumeNode(s.id, v, inv.containers.filter((c) => c.volumes.includes(v.name)).map((c) => c.name)))
+        : empty('No volumes');
+    default:
+      return undefined;
+  }
+}
+
+const runPreflight = (id: string): vscode.Command => ({ title: 'Run Preflight', command: 'baron.runPreflight', arguments: [id] });
+
+export function overviewNodes(s: ServerRecord, conn: ConnState = { state: 'disconnected' }): InfoNode[] {
+  const p = `info:${s.id}`;
+  const auth = s.sshConfigAlias
+    ? `ssh config alias "${s.sshConfigAlias}"`
+    : [s.useAgent ? 'ssh-agent' : undefined, s.identityFile ? s.identityFile : undefined].filter(Boolean).join(' + ');
+  const connValue =
+    conn.state === 'connected' ? `connected${conn.latencyMs !== undefined ? ` (${conn.latencyMs}ms)` : ''}` :
+    conn.state === 'error' ? `error: ${conn.message}` : conn.state === 'connecting' ? 'connecting…' : 'not connected';
+  return [
+    new InfoNode(`${p}:endpoint`, 'Endpoint', `${s.host}:${s.port}`, 'plug'),
+    new InfoNode(`${p}:user`, 'User', s.username, 'account'),
+    new InfoNode(`${p}:auth`, 'Authentication', auth, 'key'),
+    new InfoNode(`${p}:env`, 'Environment', s.environment + (s.testTarget ? ' (test target)' : ''), 'tag'),
+    new InfoNode(
+      `${p}:hostkey`,
+      'Host key',
+      s.hostKey ? `${s.hostKey.algorithm} ${s.hostKey.sha256} (${s.hostKey.method})` : 'not verified — click to verify',
+      s.hostKey ? 'verified' : 'unverified',
+      s.hostKey ? `Pinned ${time(s.hostKey.verifiedAt)} via ${s.hostKey.method}` : 'Verify and pin the server host key before connecting.',
+      s.hostKey ? undefined : { title: 'Verify Host Key', command: 'baron.verifyHostKey', arguments: [s.id] },
+      s.hostKey ? undefined : 'list.warningForeground',
+    ),
+    new InfoNode(`${p}:status`, 'Connection', connValue, conn.state === 'connected' ? 'vm-running' : 'debug-disconnect', undefined, undefined,
+      conn.state === 'error' ? 'testing.iconFailed' : undefined),
+    ...(s.tags.length ? [new InfoNode(`${p}:tags`, 'Tags', s.tags.join(', '), 'symbol-keyword')] : []),
+  ];
+}
+
+function baronNode(s: ServerRecord, b: InspectResult | undefined): BaronNode[] {
+  const id = `baron:${s.id}`;
+  if (!b) {
+    return [];
+  }
+  if (b.prepared) {
+    return [new InfoNode(id, 'Baron', `prepared · state rev ${b.state!.revision} · MariaDB target ${b.state!.infra.mariadb.targetVersion}`, 'pass',
+      `serverUuid ${b.state!.serverUuid}\nupdated ${b.state!.updatedAt}`, { title: 'Show Baron State', command: 'baron.server.showState', arguments: [s.id] }, 'testing.iconPassed')];
+  }
+  return [new InfoNode(id, 'Baron', b.pristine ? 'not prepared — click to prepare' : `layout issues (${b.issues.length}) — click to review`,
+    'warning', b.issues.join('\n') || 'Not prepared.', { title: 'Prepare Server for Baron', command: 'baron.server.prepare', arguments: [s.id] }, 'list.warningForeground')];
+}
+
+function preflightOverview(s: ServerRecord, r: PreflightReport | undefined): BaronNode[] {
+  const p = `pf:${s.id}`;
+  if (!r) {
+    return s.hostKey
+      ? [new PlaceholderNode(`${p}:none`, 'No preflight yet — click to run', 'Runs a read-only inspection of the server.', runPreflight(s.id))]
+      : [];
+  }
+  const f = r.facts;
+  const disk = diskFor(f, f.docker.rootDir ?? '/var/lib/docker');
+  const d = f.docker;
+  const dockerValue = !d.installed ? 'not installed' : !d.accessible ? `installed, not accessible` : `${d.serverVersion}${d.composeVersion ? ` · compose ${d.composeVersion}` : ''}`;
+  const s2 = r.summary;
+  return [
+    new InfoNode(`${p}:summary`, 'Preflight', `${s2.pass} pass · ${s2.warn} warn · ${s2.fail} fail — ${time(r.collectedAt)}`,
+      s2.fail ? 'error' : s2.warn ? 'warning' : 'pass', 'Open the preflight report',
+      { title: 'Show Preflight Report', command: 'baron.showPreflightReport', arguments: [s.id] },
+      s2.fail ? 'testing.iconFailed' : s2.warn ? 'list.warningForeground' : 'testing.iconPassed'),
+    new InfoNode(`${p}:os`, 'OS', `${f.os.prettyName ?? '?'} · ${f.arch ?? '?'}`, 'terminal-linux'),
+    new InfoNode(`${p}:cpu`, 'CPU', `${f.cpu.cores ?? '?'} cores${f.load ? ` · load ${f.load.join(' ')}` : ''}`, 'chip'),
+    new InfoNode(`${p}:ram`, 'Memory', `${gb(f.mem.totalBytes)} total · ${gb(f.mem.availableBytes)} available`, 'pulse'),
+    new InfoNode(`${p}:disk`, 'Disk', disk ? `${gb(disk.availBytes)} free of ${gb(disk.sizeBytes)} (${disk.mount})` : '?', 'database'),
+    new InfoNode(`${p}:docker`, 'Docker', dockerValue, 'package'),
+  ];
+}
+
+function infraNodes(s: ServerRecord, kind: SectionKind, r: PreflightReport | undefined): BaronNode[] {
+  const p = `inf:${s.id}:${kind}`;
+  if (!r) {
+    return [new PlaceholderNode(`${p}:none`, s.hostKey ? 'Not inspected yet — click to run preflight' : 'Verify the host key first',
+      'Infrastructure is discovered by the read-only preflight.', s.hostKey ? runPreflight(s.id) : { title: 'Verify', command: 'baron.verifyHostKey', arguments: [s.id] })];
+  }
+  const d = r.facts.docker;
+  const dockerNeeded = kind === 'infra.containers' || kind === 'infra.images' || kind === 'infra.networks' || kind === 'infra.volumes';
+  if (dockerNeeded && !d.accessible) {
+    return [new PlaceholderNode(`${p}:nodocker`, d.installed ? 'Docker not accessible to this user' : 'Docker not installed',
+      d.accessError ?? 'Docker Engine is not installed. Installation is offered later, only with your approval.')];
+  }
+  const empty = (label: string) => [new PlaceholderNode(`${p}:empty`, label, 'From the last preflight snapshot.')];
+  switch (kind) {
+    case 'infra.images':
+      return [new PlaceholderNode(`${p}:connect`, 'Connect to see images', 'Images are listed from the live Docker inventory.')];
+    case 'infra.containers':
+      return d.containers.length
+        ? d.containers.map((c, i) => new InfoNode(`${p}:${i}`, c.name, `${c.image} · ${c.status}`, c.state === 'running' ? 'vm-running' : 'vm-outline',
+            `${c.name}\n${c.image}\n${c.status}\n${c.ports}`, undefined, c.state === 'running' ? 'testing.iconPassed' : 'disabledForeground'))
+        : empty('No containers');
+    case 'infra.networks':
+      return d.networks.length ? d.networks.map((n, i) => new InfoNode(`${p}:${i}`, n.name, `${n.driver}${n.internal ? ' · internal' : ''}`, 'type-hierarchy')) : empty('No networks');
+    case 'infra.volumes':
+      return d.volumes.length ? d.volumes.map((v, i) => new InfoNode(`${p}:${i}`, v.name, v.driver, 'archive')) : empty('No volumes');
+    case 'infra.databases': {
+      const dbs = detectedDatabases(r.facts);
+      return dbs.length ? dbs.map((x, i) => new InfoNode(`${p}:${i}`, x, '', 'database')) : empty('No database servers detected');
+    }
+    case 'infra.redis': {
+      const rs = detectedRedis(r.facts);
+      return rs.length ? rs.map((x, i) => new InfoNode(`${p}:${i}`, x, '', 'layers')) : empty('No Redis detected');
+    }
+    case 'infra.proxy': {
+      const px = detectedProxies(r.facts);
+      const ports = r.facts.listeners.filter((l) => l.port === 80 || l.port === 443).map((l) => `${l.address}:${l.port}`);
+      const nodes: BaronNode[] = px.map((x, i) => new InfoNode(`${p}:${i}`, x, '', 'globe'));
+      nodes.push(new InfoNode(`${p}:ports`, 'Ports 80/443', ports.length ? `in use: ${ports.join(', ')}` : 'free', ports.length ? 'warning' : 'pass'));
+      return nodes;
+    }
+    default:
+      return [];
+  }
+}

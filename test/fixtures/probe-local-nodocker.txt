@@ -1,0 +1,213 @@
+@@BARON@@ begin probe
+1
+
+@@BARON@@ end probe 0
+@@BARON@@ begin os
+PRETTY_NAME="Ubuntu 24.04.3 LTS"
+NAME="Ubuntu"
+VERSION_ID="24.04"
+VERSION="24.04.3 LTS (Noble Numbat)"
+VERSION_CODENAME=noble
+ID=ubuntu
+ID_LIKE=debian
+HOME_URL="https://www.ubuntu.com/"
+SUPPORT_URL="https://help.ubuntu.com/"
+BUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/"
+PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy"
+UBUNTU_CODENAME=noble
+LOGO=ubuntu-logo
+
+@@BARON@@ end os 0
+@@BARON@@ begin kernel
+Linux 6.8.0-149-generic x86_64
+
+@@BARON@@ end kernel 0
+@@BARON@@ begin arch
+x86_64
+
+@@BARON@@ end arch 0
+@@BARON@@ begin virt
+none
+
+@@BARON@@ end virt 1
+@@BARON@@ begin hostname
+testhost
+
+@@BARON@@ end hostname 0
+@@BARON@@ begin cpu
+12
+
+@@BARON@@ end cpu 0
+@@BARON@@ begin cpumodel
+model name	: Intel(R) Xeon(R) W-2135 CPU @ 3.70GHz
+
+@@BARON@@ end cpumodel 0
+@@BARON@@ begin meminfo
+MemTotal:       65391736 kB
+MemFree:        36873104 kB
+MemAvailable:   49373316 kB
+Buffers:         1690004 kB
+Cached:          9020216 kB
+SwapCached:            0 kB
+Active:         16309448 kB
+Inactive:        9808632 kB
+Active(anon):   13956008 kB
+Inactive(anon):        0 kB
+Active(file):    2353440 kB
+Inactive(file):  9808632 kB
+Unevictable:         168 kB
+Mlocked:             168 kB
+SwapTotal:       2002940 kB
+SwapFree:        2002940 kB
+Zswap:                 0 kB
+Zswapped:              0 kB
+Dirty:              7328 kB
+Writeback:             0 kB
+AnonPages:      15408200 kB
+Mapped:          1771480 kB
+Shmem:            179444 kB
+KReclaimable:    1066888 kB
+Slab:            1463884 kB
+SReclaimable:    1066888 kB
+SUnreclaim:       396996 kB
+KernelStack:       42272 kB
+PageTables:       179596 kB
+SecPageTables:         0 kB
+NFS_Unstable:          0 kB
+Bounce:                0 kB
+WritebackTmp:          0 kB
+CommitLimit:    34698808 kB
+Committed_AS:   45454328 kB
+VmallocTotal:   34359738367 kB
+VmallocUsed:      237936 kB
+VmallocChunk:          0 kB
+Percpu:            14112 kB
+HardwareCorrupted:     0 kB
+AnonHugePages:         0 kB
+ShmemHugePages:        0 kB
+ShmemPmdMapped:        0 kB
+FileHugePages:         0 kB
+FilePmdMapped:         0 kB
+Unaccepted:            0 kB
+HugePages_Total:       0
+HugePages_Free:        0
+HugePages_Rsvd:        0
+HugePages_Surp:        0
+Hugepagesize:       2048 kB
+Hugetlb:               0 kB
+DirectMap4k:     1516608 kB
+DirectMap2M:    26337280 kB
+DirectMap1G:    40894464 kB
+
+@@BARON@@ end meminfo 0
+@@BARON@@ begin loadavg
+2.00 1.98 2.14 4/2636 146124
+
+@@BARON@@ end loadavg 0
+@@BARON@@ begin uptime
+79374.75 849202.76
+
+@@BARON@@ end uptime 0
+@@BARON@@ begin df
+Filesystem                    1-blocks         Used    Available Capacity Mounted on
+/dev/mapper/vgubuntu-root 500372127744 131735609344 343143751680      28% /
+/dev/nvme1n1p1               535805952      6438912    529367040       2% /boot/efi
+
+@@BARON@@ end df 0
+@@BARON@@ begin id
+uid=1000(tester) gid=1000(tester) groups=1000(tester),4(adm),24(cdrom),27(sudo),30(dip),46(plugdev),109(kvm),122(lpadmin),135(lxd),136(sambashare),143(libvirt)
+
+@@BARON@@ end id 0
+@@BARON@@ begin timesync
+Timezone=Asia/Jerusalem
+NTPSynchronized=yes
+
+@@BARON@@ end timesync 0
+@@BARON@@ begin listen
+LISTEN 0      4096   127.0.0.53%lo:53    0.0.0.0:*
+LISTEN 0      511        127.0.0.1:58956 0.0.0.0:*
+LISTEN 0      511        127.0.0.1:17591 0.0.0.0:*
+LISTEN 0      128        127.0.0.1:22999 0.0.0.0:*
+LISTEN 0      511        127.0.0.1:43739 0.0.0.0:*
+LISTEN 0      511        127.0.0.1:43265 0.0.0.0:*
+LISTEN 0      511        127.0.0.1:42713 0.0.0.0:*
+LISTEN 0      4096      127.0.0.54:53    0.0.0.0:*
+LISTEN 0      128        127.0.0.1:46809 0.0.0.0:*
+LISTEN 0      512        127.0.0.1:46643 0.0.0.0:*
+LISTEN 0      5            0.0.0.0:9993  0.0.0.0:*
+LISTEN 0      512        127.0.0.1:36655 0.0.0.0:*
+LISTEN 0      80         127.0.0.1:3306  0.0.0.0:*
+LISTEN 0      10           0.0.0.0:7070  0.0.0.0:*
+LISTEN 0      512        127.0.0.1:33827 0.0.0.0:*
+LISTEN 0      4096       127.0.0.1:631   0.0.0.0:*
+LISTEN 0      511        127.0.0.1:6379  0.0.0.0:*
+LISTEN 0      511        127.0.0.1:38431 0.0.0.0:*
+LISTEN 0      32     192.0.2.10:53    0.0.0.0:*
+LISTEN 0      200        127.0.0.1:5432  0.0.0.0:*
+LISTEN 0      511        127.0.0.1:37871 0.0.0.0:*
+LISTEN 0      4096         0.0.0.0:22    0.0.0.0:*
+LISTEN 0      511        127.0.0.1:37143 0.0.0.0:*
+LISTEN 0      511        127.0.0.1:37133 0.0.0.0:*
+LISTEN 0      128            [::1]:46809    [::]:*
+LISTEN 0      511            [::1]:6379     [::]:*
+LISTEN 0      4096           [::1]:631      [::]:*
+LISTEN 0      5                  *:9993        *:*
+LISTEN 0      10              [::]:7070     [::]:*
+LISTEN 0      10                 *:3389        *:*
+LISTEN 0      10                 *:3390        *:*
+LISTEN 0      511                *:3000        *:*
+LISTEN 0      4096            [::]:22       [::]:*
+
+@@BARON@@ end listen 0
+@@BARON@@ begin services
+inactive
+inactive
+inactive
+inactive
+inactive
+inactive
+inactive
+active
+active
+active
+active
+
+@@BARON@@ end services 0
+@@BARON@@ begin docker_path
+
+@@BARON@@ end docker_path 127
+@@BARON@@ begin docker_version
+timeout: failed to run command 'docker': No such file or directory
+
+@@BARON@@ end docker_version 127
+@@BARON@@ begin compose_version
+timeout: failed to run command 'docker': No such file or directory
+
+@@BARON@@ end compose_version 127
+@@BARON@@ begin compose_v1
+
+@@BARON@@ end compose_v1 127
+@@BARON@@ begin docker_info
+timeout: failed to run command 'docker': No such file or directory
+
+@@BARON@@ end docker_info 127
+@@BARON@@ begin docker_ps
+timeout: failed to run command 'docker': No such file or directory
+
+@@BARON@@ end docker_ps 127
+@@BARON@@ begin docker_networks
+timeout: failed to run command 'docker': No such file or directory
+
+@@BARON@@ end docker_networks 127
+@@BARON@@ begin docker_volumes
+timeout: failed to run command 'docker': No such file or directory
+
+@@BARON@@ end docker_volumes 127
+@@BARON@@ begin baron_state
+cat: /opt/baron/state.json: No such file or directory
+
+@@BARON@@ end baron_state 1
+@@BARON@@ begin benches
+find: '/home/tester/.anydesk/AnyDesk': Permission denied
+
+@@BARON@@ end benches 1

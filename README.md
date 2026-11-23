@@ -1,0 +1,220 @@
+# Baron Frappe Manager
+
+إضافة VS Code خاصة لإدارة سيرفرات VPS تعمل بـ Docker ونشر مواقع Frappe عليها عبر SSH.
+لا تعتمد على أي خدمة خارجية أو SaaS أو rtCamp، وليست منشورة على Marketplace.
+
+> **الحالة الحالية: Phase 3 (إدارة Docker).** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
+> وتدير الحاويات والموارد. **كل عملية تغيّر السيرفر** تعرض الأمر والهدف ودرجة الخطورة والأثر، ولا تُنفَّذ إلا بموافقتك الصريحة.
+
+## ما يعمل الآن
+
+| الميزة | التفاصيل |
+|---|---|
+| أيقونة Activity Bar | لوحة **Baron Frappe Manager** وفيها عرض **Servers** |
+| Tree View | السيرفر ← Overview / Sites / Infrastructure (Containers, Databases, Redis, Networks, Volumes, Reverse Proxy). الأقسام غير المتاحة بعد تظهر كـ «Not connected» مع المرحلة التي ستعمل فيها |
+| إضافة سيرفر | نموذج من 8 خطوات مع تحقق فوري: الاسم، Host/IP، المنفذ، المستخدم، المصادقة (ssh-agent / ملف مفتاح / alias)، البيئة، علامة test target، tags |
+| تعديل وحذف | من الأيقونات بجانب السيرفر، أو القائمة اليمنى، أو Command Palette. الحذف يطلب تأكيدًا ويحذف أسرار السيرفر من SecretStorage |
+| السيرفر النشط | في Status Bar. النقر عليه يفتح قائمة الاختيار، ويُحفظ لكل workspace |
+| Dashboard | Webview بلا JavaScript مع CSP صارم، ويتبع ثيم VS Code الفاتح والداكن |
+| Logs | قناة Output باسم «Baron Frappe Manager»، وتُخفى الأسرار منها تلقائيًا |
+
+### Phase 2: الاتصال والتحقق والفحص
+
+| الميزة | التفاصيل |
+|---|---|
+| استيراد من `~/.ssh/config` | يعرض كل Host محدد (بدون wildcards)، ويحل قيمه الفعلية عبر `ssh -G` بدون اتصال. يتخطى المدخلات غير الصالحة (مثل `1692.168.1.201`) والمكررة والمسجلة مسبقًا. السيرفرات المستوردة تبدأ `unverified` |
+| التحقق من Host Key | يجلب مفاتيح السيرفر **دون تسجيل دخول** (طريقة المصادقة `none`)، ثم: **(1)** مطابقة بصمة SHA256 تقرؤها من console المزوّد (الموصى به)، أو **(2)** سجلات SSHFP موقّعة بـ DNSSEC (لأسماء النطاقات فقط)، أو **(3)** Trust-on-first-use صريح (يتطلب كتابة اسم السيرفر للإنتاج). لا يُثبَّت أي مفتاح دون قرارك |
+| مفتاح متغيّر | يُحظر كل اتصال، ويظهر تحذير MITM. **TOFU غير متاح** لمفتاح متغيّر؛ التحقق اليدوي فقط. رفض التحذير يُبقي البصمة القديمة |
+| الاتصال | OpenSSH الأصلي مع اتصال مشترك (ControlMaster): Connect، Test Connection، Disconnect. الحالة تظهر في الشجرة وفي Status Bar |
+| Preflight (للقراءة فقط) | النظام، المعالج، الذاكرة، Swap، الأقراص، Docker و Compose (الإصدار والوصول و storage driver و cgroup)، الحاويات والشبكات والـ Volumes، المنافذ المستمعة، تعارض 80/443، Reverse Proxy وقواعد البيانات و Redis الموجودة، Frappe/bench موجود، مزامنة الوقت، صلاحيات المستخدم |
+| تقرير Preflight | Webview بلا scripts: نتيجة كل فحص (pass/warn/fail/info) مع التوضيح، والحقائق المجمعة. أقسام Overview و Infrastructure في الشجرة تُملأ من آخر فحص |
+
+### Phase 3: إدارة Docker
+
+| الميزة | التفاصيل |
+|---|---|
+| عرض حي | Containers (مجمّعة حسب موقع Baron أو مشروع Compose)، و Images، و Networks، و Volumes، مع CPU والذاكرة لكل حاوية. التحديث عبر `docker events` وتحديث دوري (`baron.monitor.intervalSec`)، ويعمل تلقائيًا عند الاتصال (`baron.docker.liveUpdates`) |
+| Start / Stop / Restart | قبل التنفيذ يظهر: السيرفر وبيئته، الهدف، **الأمر الحرفي**، درجة الخطورة، و**الأثر المتوقع**: الحاويات الأخرى في نفس المشروع، والمواقع أو المشاريع الأخرى المتأثرة عبر الشبكات المشتركة، و restart policy |
+| حماية الخدمات المشتركة | إذا كانت الحاوية مستخدمة من مشاريع أو مواقع أخرى (مثل MariaDB مشترك) تُصنَّف **SHARED** وتُعرض أسماء المتأثرين، ويلزم كتابة اسم الحاوية للتأكيد |
+| الحذف | Container، و Image، و Network، و Volume: **ممنوع** إن كان المورد مستخدمًا أو تديره Baron أو كان شبكة افتراضية، أو كانت الحاوية تعمل؛ يظهر سبب المنع دون أي نافذة تأكيد. الموارد غير المستخدمة تتطلب كتابة اسمها. لا يُستخدم `--force` إطلاقًا |
+| Logs | مستند للقراءة فقط مع متابعة حية، واختيار عدد الأسطر والفترة الزمنية. البحث بـ Ctrl+F، والفلترة بنص أو `!نص` للاستبعاد أو `/regex/`، والنسخ، والحفظ في ملف. **الأسرار تُخفى** في العرض والحفظ. إيقاف المتابعة يوقف العملية على السيرفر فورًا |
+| Terminal | Terminal للسيرفر أو للحاوية بنفس خيارات SSH المثبتة. قبل الفتح يظهر نطاق الاتصال، وتحذير بأن ما تكتبه لا تراجعه Baron. سيرفرات الإنتاج تظهر باللون الأحمر ووسم `[PROD]` |
+| تثبيت Docker | فحص متطلبات للقراءة فقط، ثم **خطة كاملة** بالسكربت الحرفي، ثم اختيار مجموعة docker وطريقة sudo (كلمة المرور تُستخدم مرة واحدة ولا تُحفظ)، ثم تأكيد بكتابة اسم السيرفر. التنفيذ كـ Job منفصل على السيرفر يستمر إن انقطع SSH، مع متابعة السجل (`Show Server Jobs`). **لا يعيد تثبيت Docker الموجود، ولا يحذف أي حزم**، ويتحقق من بصمة مفتاح Docker قبل إضافة المستودع |
+| سجل التدقيق | كل قرار يُسجَّل محليًا في `audit.jsonl` (`Show Audit Log`): موافقة، رفض، منع، نجاح، فشل |
+
+### Phase 4a: تهيئة السيرفر لـ Baron
+
+`Prepare Server for Baron…` ينشئ الهيكل التالي بعد عرض الخطة وموافقتك (sudo مرة واحدة):
+
+```
+/opt/baron                 root:root 0755
+/opt/baron/jobs            root:root 0755   Jobs تعمل كـ root (مثل تثبيت Docker)
+/opt/baron/state           user      0750   state.json (+ .lock و .bak)
+/opt/baron/profiles        user      0750
+/opt/baron/sites           user      0750
+/opt/baron/secrets(/deploy) user     0700
+```
+
+- `state.json` هو مرجع الحالة على السيرفر (المعرّف، والـ revision، وهدف MariaDB، وتخصيصات الشبكات والمنافذ).
+- كل تعديل compare-and-swap تحت `flock`، مع رفض الكتابة المتزامنة المتعارضة.
+
+### Phase 4b: Applications (التطبيقات)
+
+عرض مستقل في شريط Baron لتسجيل تطبيقاتك مرة واحدة واستخدامها في أي Profile أو موقع. **إطار Frappe ليس هنا**؛ يُحدد في Framework Profile.
+
+| الإجراء | التفاصيل |
+|---|---|
+| Add / Edit / Remove | الاسم (حزمة Python)، والمستودع، والفرع، و commit مثبّت اختياري، و public أو private. الخاص يتطلب رابط SSH |
+| Set Up Deploy Key on Server | التحقق من مفتاح خادم Git، ثم إنشاء مفتاح ed25519 **على السيرفر**. يظهر المفتاح العام لإضافته كـ Deploy Key **read-only** |
+| Check Access on Server | للقراءة فقط: الوصول، والفرع، والـ commit وانتماؤه للفرع، وهوية التطبيق من بنيته، والبيانات الوصفية للتوافق |
+| Rotate / Delete Deploy Key | تدوير مع الاحتفاظ بنسخة retired، وحذف بـ `shred`، وكلاهما بتأكيد |
+| Export / Import | ملف JSON بلا أسرار، والاستيراد لا يكتب فوق تطبيق موجود |
+
+### الأوامر (`Ctrl+Shift+P` ← `Baron:`)
+
+`Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
+
+أوامر الحاويات والموارد (Start، Stop، Restart، Logs، Shell، Remove) تظهر في القائمة اليمنى لكل عنصر في الشجرة حسب حالته. أوامر الـ Log (Filter، Stop، Save) تظهر في شريط عنوان مستند الـ Log.
+
+### الإعدادات
+
+| المفتاح | الافتراضي | الاستخدام |
+|---|---|---|
+| `baron.localBackupDir` | `~/BaronBackups` | تنزيل النسخ الاحتياطية (Phase 7) |
+| `baron.monitor.intervalSec` | `30` | فترة المراقبة (Phase 8) |
+| `baron.network.subnetPool` | `10.210.0.0/16` | النطاق الذي تُقتطع منه subnets شبكات المواقع (Phase 4)، ويجب أن يكون نطاقًا خاصًا |
+| `baron.log.level` | `info` | `debug` / `info` / `warn` / `error` |
+| `baron.ssh.path` | `ssh` | مسار OpenSSH client (`ssh` أو مسار مطلق لملف اسمه `ssh`) |
+| `baron.ssh.connectTimeoutSec` | `10` | مهلة الاتصال |
+| `baron.ssh.controlPersistSec` | `600` | مدة بقاء الاتصال المشترك بعد آخر استخدام |
+| `baron.preflight.minRamGB` / `recommendedRamGB` | `4` / `8` | حدود الذاكرة: أقل من الأول = fail (يمكن تجاوزه لاحقًا)، وأقل من الثاني = warn. أرقام مبدئية تُعاير بالقياس في Phase 4 |
+| `baron.preflight.minDiskGB` / `recommendedDiskGB` | `20` / `40` | المساحة الحرة على القرص الذي يحمل بيانات Docker |
+| `baron.preflight.minCpuCores` | `2` | أقل من ذلك = warn |
+
+## الأمان والتخزين
+
+- **سجل السيرفرات:** `servers.json` في مجلد globalStorage الخاص بالإضافة.
+  - صلاحياته `0600`، والكتابة ذرّية (ملف مؤقت ثم rename)، ومعه schema version.
+  - يحتوي **بيانات اتصال فقط**. حقل المفتاح **مسار** فقط، والنموذج يرفض لصق محتوى المفتاح.
+  - أي حقول غير معروفة تُحذف عند التحميل.
+  - إذا كان الملف تالفًا يُنقل جانبًا باسم `servers.json.corrupt-<time>` ولا يُحذف.
+- **الأسرار:** VS Code SecretStorage (keychain نظام التشغيل) بمفاتيح `baron.server.<id>.<kind>`. كل سر يُقرأ أو يُكتب يُضاف إلى قائمة الإخفاء في السجلات.
+- **مفتاح السيرفر (host key):**
+  - كل سيرفر يبدأ بحالة `unverified`، ولا يمكن الاتصال به قبل التحقق.
+  - البصمة المعتمدة تُحفظ مع المفتاح العام، ويُعاد حساب البصمة من المفتاح عند كل تحميل.
+  - الاتصالات تثق **فقط** بملف `known_hosts` خاص بـ Baron (`StrictHostKeyChecking=yes`، `GlobalKnownHostsFile=/dev/null`، `HostKeyAlias=baron-<id>`).
+  - تغيير Host أو Port أو alias يلغي البصمة المثبتة.
+- **خيارات SSH المفروضة من سطر الأوامر** (تتقدم على `~/.ssh/config`): `BatchMode`، لا كلمات مرور، `ForwardAgent=no`، `ClearAllForwardings=yes`، `PermitLocalCommand=no`، `UpdateHostKeys=no`. ومقبس الاتصال المشترك في مجلد `0700` يملكه المستخدم، وإلا يُعطَّل الاتصال المشترك.
+- **كتالوج العمليات:** كل أمر بعيد جزء من كتالوج ثابت (`src/ops/catalog.ts`)، ولكل عملية درجة خطورة `read` أو `change` أو `destructive`.
+  - السكربتات ثابتة. المعاملات **لا تُدمج في نص السكربت**، بل تُمرَّر كوسائط مفحوصة بأنماط صارمة ومقتبسة (`bash -s -- '…'`)، ويوضع `--` قبل الهدف في كل أوامر docker.
+  - أي سكربت معدّل أو غير مسجل يُرفض.
+  - اختبار وحدة يفشل إن احتوت عملية `read` على أمر مغيّر.
+- **الموافقة:** العمليات `change` و `destructive` لا تُنفَّذ إلا بـ **Approval**.
+  - يصدرها فقط الـ SafetyGate بعد نافذة التأكيد.
+  - صالحة لمرة واحدة، لعملية وسيرفر ووسائط محددة بالضبط، وتنتهي خلال 10 دقائق.
+  - الكتابة اليدوية لاسم الهدف مطلوبة للعمليات المدمّرة، والأثر المشترك، وأي تغيير على سيرفر production.
+- **العمليات الطويلة:** تُنفَّذ كـ Job في `/opt/baron/jobs/<id>/`.
+  - المجلد يملكه root، فلا يستطيع مستخدم SSH تبديل السكربت قبل تنفيذه كـ root.
+  - ملفات الحالة والمخرجات قابلة للقراءة للمتابعة دون sudo.
+- **البث الحي** (logs و events): watchdog على السيرفر يوقف العملية عند انقطاع الاتصال أو الإيقاف، فلا تبقى عمليات يتيمة.
+- **Passphrase:** المفاتيح المحمية بكلمة مرور تُضاف إلى ssh-agent (`ssh-add`)؛ Baron لا يطلب كلمات مرور.
+- **سيرفرات الإنتاج:** لا يمكن تعليم سيرفر `production` كـ test target.
+
+## البناء والتثبيت
+
+المتطلبات: Node.js 20 أو أحدث (مجرَّب على 22).
+
+```bash
+npm install
+npm run package                      # typecheck + production bundle + VSIX
+code --install-extension baron-frappe-manager-0.4.0-4b.vsix
+```
+
+## التطوير والاختبار
+
+```bash
+npm run build          # bundle إلى dist/
+npm run watch
+npm run typecheck
+npm run lint
+npm run test:unit      # Mocha، بدون VS Code
+npm run test:integration
+npm test               # الاثنان
+```
+
+اختبارات التكامل تشغّل نسخة VS Code معزولة:
+- تُنزَّل مرة واحدة إلى `.vscode-test/`.
+- `user-data-dir` و `extensions-dir` مؤقتان.
+- `--password-store=basic`.
+
+بهذا لا تلمس الاختبارات ملفك الشخصي ولا الـ keychain ولا سجل سيرفراتك الحقيقي.
+لاستخدام نسخة VS Code مثبتة بدل التنزيل: `BARON_VSCODE_PATH=/path/to/code npm run test:integration`.
+
+**قاعدة ثابتة:** اختبارات التكامل تشغّل الإضافة بـ `BARON_TEST_MODE=1`، فترفض أي سيرفر غير معلَّم `testTarget`.
+
+اختبارات Phase 2 و 3 تعمل ضد `sshd` مؤقت وغير مميز على `127.0.0.1` بمنفذ عشوائي ومفاتيح تُولَّد وتُحذف تلقائيًا. اختبارات Phase 3 تضع **`docker` وهميًا** (`test/integration/fixtures/fake-docker.cjs`) في PATH لهذا الـ sshd فقط. هذا الـ docker يحاكي MariaDB مشتركًا بين موقعين، وحاوية متوقفة، وموارد غير مستخدمة، و `events` و `logs -f` و `stats`. لا يُلمس Docker حقيقي ولا سيرفر حقيقي.
+
+### اختبارات VM حقيقية (Docker حقيقي)
+
+```bash
+test/vm/baron-vms.sh create     # مرة واحدة: آلتا Ubuntu 24.04 (Docker / نظيفة) مع لقطة clean
+test/vm/baron-vms.sh reset      # إعادة الآلتين إلى الحالة النظيفة
+npm run test:vm                 # 17 اختبارًا: Docker حقيقي، وتثبيت Docker، والأمان
+npm run test:vm4a               # 13 اختبارًا: تهيئة السيرفر وحالة Baron (الآلة النظيفة)
+npm run test:vm4b               # 14 اختبارًا: Deploy Keys و git.check (خادم Git خاص على الآلة الأولى)
+test/vm/baron-vms.sh destroy    # حذف الآلتين (يطلب تأكيدًا)
+```
+
+- السكربت لا يلمس إلا الآلتين `baron-test-docker` و `baron-test-clean`.
+- المفاتيح وكلمة sudo في `~/.local/share/baron-test-vms`.
+- بصمة host key لكل آلة تُولَّد مسبقًا وتُحقن عبر cloud-init، فتكون مرجعًا مستقلًا للتحقق.
+- ملاحظات آخر تشغيل في `test/vm/last-run-notes.txt`.
+
+## هيكل المشروع
+
+```
+src/
+  extension.ts                 تفعيل الإضافة وربط المكونات وتسجيل الأوامر
+  commands/serverCommands.ts   إضافة/تعديل/حذف/اختيار السيرفر
+  commands/connectionCommands.ts  استيراد، تحقق، اتصال، اختبار، فصل، Preflight
+  transport/
+    ssh/sshArgs.ts             بناء وسائط OpenSSH (pinned / capture / SSHFP / control)
+    ssh/hostKeys.ts            البصمات، known_hosts الخاص، تحليل SSHFP
+    ssh/sshConfig.ts           قراءة ~/.ssh/config وتحليل ssh -G
+    ssh/process.ts             تشغيل العمليات (بدون shell، مهلة، إلغاء، بث، حد للمخرجات)
+    ssh/classify.ts            تصنيف أخطاء SSH لرسائل مفهومة
+    ConnectionManager.ts       الاتصالات وحالتها وقائمة العمليات المسموحة
+    HostKeyService.ts          جلب المفاتيح والتحقق منها وتثبيتها
+  preflight/                   سكربت الفحص، التحليل، التقييم، التخزين المؤقت
+  apps/                        سجل التطبيقات، وDeploy Keys، ومفاتيح خوادم Git، وgit.check
+  baron/                       هيكل /opt/baron، وحالة السيرفر، والتهيئة، والتحديث الذري
+  ops/catalog.ts               كتالوج العمليات البعيدة (read / change / destructive)
+  ops/approval.ts  ops/safety.ts  الموافقات أحادية الاستخدام، SafetyGate، سجل التدقيق
+  docker/                      المخزون الحي، تحليل الأثر، التحكم، فحص وتثبيت Docker
+  logs/                        مستندات Logs الحية (متابعة، فلترة، حفظ)
+  terminal/terminals.ts        Terminal للسيرفر أو الحاوية
+  jobs/JobMonitor.ts           متابعة الـ Jobs على السيرفر
+  core/
+    errors.ts                  BaronError بأنواع (Validation, Storage, NotFound, Connection, HostKey, …)
+    redactor.ts  logger.ts     إخفاء الأسرار والسجل
+    validation.ts              التحقق من المدخلات (host, port, user, key path, tags)
+    model/server.ts            نموذج السيرفر (schema v1)
+    config/serverStore.ts      سجل السيرفرات (ذرّي، 0600، migrations)
+    config/secrets.ts          غلاف SecretStorage
+    config/settings.ts         إعدادات baron.*
+    commands/registry.ts       تغليف موحد للأوامر (أخطاء، سجل، إلغاء)
+  ui/
+    prompter.ts                طبقة التفاعل (قابلة للاستبدال في الاختبارات)
+    serverForm.ts              نموذج السيرفر متعدد الخطوات
+    statusBar.ts               السيرفر النشط وحالة اتصاله
+    hostKeyFlow.ts  importFlow.ts  تدفقات التحقق والاستيراد
+    tree/                      Tree View
+    webview/                   Dashboard وتقرير Preflight
+media/                         الأيقونة و CSS الـ Dashboard
+test/unit/                     اختبارات الوحدة
+test/integration/              اختبارات التكامل داخل VS Code
+```
+
+## المراحل
+
+انظر ملف `CHANGELOG.md` لما تم تنفيذه وما تبقى.

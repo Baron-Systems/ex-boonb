@@ -1,0 +1,31 @@
+1 inspect: prepared=false pristine=true
+
+2 symlink attack:
+/opt/baron root:root 755 directory
+/opt/baron/state root:root 777 symbolic link
+stat: cannot statx '/opt/baron/secrets/deploy': No such file or directory
+stat: cannot statx '/opt/baron/state/state.json': No such file or directory
+
+
+2b direct prepare with planted symlink: exit 21, @@BARON@@ error refusing symlink at /opt/baron/secrets
+
+4 layout after prepare:
+/opt/baron root:root 755 directory
+/opt/baron/jobs root:root 755 directory
+/opt/baron/profiles baron:baron 750 directory
+/opt/baron/secrets baron:baron 700 directory
+/opt/baron/sites baron:baron 750 directory
+/opt/baron/state baron:baron 750 directory
+/opt/baron/secrets/deploy baron:baron 700 directory
+/opt/baron/state/state.json baron:baron 640 regular file
+
+
+6 drift (secrets 755) detected and repaired; state.json hash unchanged
+
+7 as baron: mv jobs / touch / ln -s at /opt/baron all refused by the OS
+
+10 concurrent writers: 1 succeeded, 1 conflict; final revision 2, ports [{"port":18000,"owner":"test:a"},{"port":18001,"owner":"writer:A"}]
+
+11 corrupt state: reported by inspect, CAS refused (exit 7), file left as found; restored out-of-band
+
+12 prepare audit trail: blocked, approved, failed, approved, succeeded, approved, succeeded

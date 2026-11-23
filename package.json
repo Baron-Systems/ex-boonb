@@ -1,0 +1,779 @@
+{
+  "name": "baron-frappe-manager",
+  "displayName": "Baron Frappe Manager",
+  "description": "Private tool to manage Frappe sites on remote Docker VPS servers over SSH.",
+  "version": "0.4.0",
+  "publisher": "baron-systems",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE.txt",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "baron",
+          "title": "Baron Frappe Manager",
+          "icon": "media/baron.svg"
+        }
+      ]
+    },
+    "views": {
+      "baron": [
+        {
+          "id": "baron.servers",
+          "name": "Servers"
+        },
+        {
+          "id": "baron.apps",
+          "name": "%baron.apps.viewName%"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "baron.servers",
+        "contents": "No servers registered yet.\n[Add Server](command:baron.addServer)\n[Import from SSH Config](command:baron.importSshConfig)\nBaron connects only after you verify each server's host key, and Phase 2 only reads — it never changes a server."
+      },
+      {
+        "view": "baron.apps",
+        "contents": "%baron.apps.welcome%"
+      }
+    ],
+    "commands": [
+      {
+        "command": "baron.addServer",
+        "title": "Add Server",
+        "category": "Baron",
+        "icon": "$(add)"
+      },
+      {
+        "command": "baron.editServer",
+        "title": "Edit Server",
+        "category": "Baron",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "baron.removeServer",
+        "title": "Remove Server",
+        "category": "Baron",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "baron.refresh",
+        "title": "Refresh",
+        "category": "Baron",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "baron.showLogs",
+        "title": "Show Logs",
+        "category": "Baron",
+        "icon": "$(output)"
+      },
+      {
+        "command": "baron.openDashboard",
+        "title": "Open Dashboard",
+        "category": "Baron",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "baron.selectActiveServer",
+        "title": "Select Active Server",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.importSshConfig",
+        "title": "Import Servers from SSH Config",
+        "category": "Baron",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "baron.verifyHostKey",
+        "title": "Verify Host Key",
+        "category": "Baron",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "baron.connect",
+        "title": "Connect",
+        "category": "Baron",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "baron.testConnection",
+        "title": "Test Connection",
+        "category": "Baron",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "baron.disconnect",
+        "title": "Disconnect",
+        "category": "Baron",
+        "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "baron.runPreflight",
+        "title": "Run Preflight (read-only)",
+        "category": "Baron",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "baron.showPreflightReport",
+        "title": "Show Preflight Report",
+        "category": "Baron",
+        "icon": "$(preview)"
+      },
+      {
+        "command": "baron.docker.refresh",
+        "title": "Refresh Docker",
+        "category": "Baron",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "baron.docker.toggleLive",
+        "title": "Toggle Live Docker Updates",
+        "category": "Baron",
+        "icon": "$(broadcast)"
+      },
+      {
+        "command": "baron.container.start",
+        "title": "Start Container",
+        "category": "Baron",
+        "icon": "$(debug-start)"
+      },
+      {
+        "command": "baron.container.stop",
+        "title": "Stop Container",
+        "category": "Baron",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "baron.container.restart",
+        "title": "Restart Container",
+        "category": "Baron",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "baron.container.remove",
+        "title": "Remove Container…",
+        "category": "Baron",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "baron.container.logs",
+        "title": "Container Logs",
+        "category": "Baron",
+        "icon": "$(output)"
+      },
+      {
+        "command": "baron.container.shell",
+        "title": "Open Container Shell…",
+        "category": "Baron",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "baron.image.remove",
+        "title": "Remove Image…",
+        "category": "Baron",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "baron.network.remove",
+        "title": "Remove Network…",
+        "category": "Baron",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "baron.volume.remove",
+        "title": "Remove Volume…",
+        "category": "Baron",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "baron.logs.filter",
+        "title": "Filter Log",
+        "category": "Baron",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "baron.logs.stop",
+        "title": "Stop Following Log",
+        "category": "Baron",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "baron.logs.save",
+        "title": "Save Log As…",
+        "category": "Baron",
+        "icon": "$(save)"
+      },
+      {
+        "command": "baron.server.terminal",
+        "title": "Open Server Terminal…",
+        "category": "Baron",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "baron.docker.install",
+        "title": "Install Docker…",
+        "category": "Baron",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "baron.jobs.show",
+        "title": "Show Server Jobs",
+        "category": "Baron",
+        "icon": "$(history)"
+      },
+      {
+        "command": "baron.audit.show",
+        "title": "Show Audit Log",
+        "category": "Baron",
+        "icon": "$(book)"
+      },
+      {
+        "command": "baron.server.prepare",
+        "title": "Prepare Server for Baron…",
+        "category": "Baron",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "baron.server.showState",
+        "title": "Show Baron State",
+        "category": "Baron",
+        "icon": "$(json)"
+      },
+      {
+        "command": "baron.apps.add",
+        "title": "Add Application…",
+        "category": "Baron",
+        "icon": "$(add)"
+      },
+      {
+        "command": "baron.apps.edit",
+        "title": "Edit Application…",
+        "category": "Baron",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "baron.apps.remove",
+        "title": "Remove from Registry…",
+        "category": "Baron",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "baron.apps.export",
+        "title": "Export Applications…",
+        "category": "Baron",
+        "icon": "$(export)"
+      },
+      {
+        "command": "baron.apps.import",
+        "title": "Import Applications…",
+        "category": "Baron",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "baron.apps.check",
+        "title": "Check Access on Server…",
+        "category": "Baron",
+        "icon": "$(pass)"
+      },
+      {
+        "command": "baron.apps.setupKey",
+        "title": "Set Up Deploy Key on Server…",
+        "category": "Baron",
+        "icon": "$(key)"
+      },
+      {
+        "command": "baron.apps.rotateKey",
+        "title": "Rotate Deploy Key…",
+        "category": "Baron",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "baron.apps.deleteKey",
+        "title": "Delete Deploy Key…",
+        "category": "Baron",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "baron.apps.copyPublicKey",
+        "title": "Copy Public Key",
+        "category": "Baron",
+        "icon": "$(copy)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "baron.addServer",
+          "when": "view == baron.servers",
+          "group": "navigation@1"
+        },
+        {
+          "command": "baron.importSshConfig",
+          "when": "view == baron.servers",
+          "group": "navigation@2"
+        },
+        {
+          "command": "baron.refresh",
+          "when": "view == baron.servers",
+          "group": "navigation@3"
+        },
+        {
+          "command": "baron.openDashboard",
+          "when": "view == baron.servers",
+          "group": "navigation@4"
+        },
+        {
+          "command": "baron.showLogs",
+          "when": "view == baron.servers",
+          "group": "more@1"
+        },
+        {
+          "command": "baron.apps.add",
+          "when": "view == baron.apps",
+          "group": "navigation@1"
+        },
+        {
+          "command": "baron.apps.import",
+          "when": "view == baron.apps",
+          "group": "navigation@2"
+        },
+        {
+          "command": "baron.apps.export",
+          "when": "view == baron.apps",
+          "group": "navigation@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "baron.verifyHostKey",
+          "when": "view == baron.servers && viewItem =~ /^server\\.unverified\\./",
+          "group": "inline@1"
+        },
+        {
+          "command": "baron.connect",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.(disconnected|error)$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "baron.disconnect",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "baron.runPreflight",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "inline@2"
+        },
+        {
+          "command": "baron.editServer",
+          "when": "view == baron.servers && viewItem =~ /^server\\./",
+          "group": "inline@3"
+        },
+        {
+          "command": "baron.verifyHostKey",
+          "when": "view == baron.servers && viewItem =~ /^server\\./",
+          "group": "0_connection@1"
+        },
+        {
+          "command": "baron.connect",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.(disconnected|error)$/",
+          "group": "0_connection@2"
+        },
+        {
+          "command": "baron.testConnection",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "0_connection@3"
+        },
+        {
+          "command": "baron.disconnect",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
+          "group": "0_connection@4"
+        },
+        {
+          "command": "baron.runPreflight",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "1_inspect@1"
+        },
+        {
+          "command": "baron.showPreflightReport",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "1_inspect@2"
+        },
+        {
+          "command": "baron.openDashboard",
+          "when": "view == baron.servers && viewItem =~ /^server\\./",
+          "group": "1_inspect@3"
+        },
+        {
+          "command": "baron.editServer",
+          "when": "view == baron.servers && viewItem =~ /^server\\./",
+          "group": "2_manage@1"
+        },
+        {
+          "command": "baron.removeServer",
+          "when": "view == baron.servers && viewItem =~ /^server\\./",
+          "group": "2_manage@2"
+        },
+        {
+          "command": "baron.server.terminal",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "3_tools@1"
+        },
+        {
+          "command": "baron.docker.install",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "3_tools@2"
+        },
+        {
+          "command": "baron.jobs.show",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "3_tools@3"
+        },
+        {
+          "command": "baron.audit.show",
+          "when": "view == baron.servers && viewItem =~ /^server\\./",
+          "group": "3_tools@4"
+        },
+        {
+          "command": "baron.docker.refresh",
+          "when": "view == baron.servers && viewItem == section.infrastructure",
+          "group": "inline@1"
+        },
+        {
+          "command": "baron.docker.toggleLive",
+          "when": "view == baron.servers && viewItem == section.infrastructure",
+          "group": "inline@2"
+        },
+        {
+          "command": "baron.docker.install",
+          "when": "view == baron.servers && viewItem == section.infrastructure",
+          "group": "1_docker@1"
+        },
+        {
+          "command": "baron.jobs.show",
+          "when": "view == baron.servers && viewItem == section.infrastructure",
+          "group": "1_docker@2"
+        },
+        {
+          "command": "baron.container.logs",
+          "when": "view == baron.servers && viewItem =~ /^container\\./",
+          "group": "inline@1"
+        },
+        {
+          "command": "baron.container.shell",
+          "when": "view == baron.servers && viewItem =~ /^container\\.running/",
+          "group": "inline@2"
+        },
+        {
+          "command": "baron.container.restart",
+          "when": "view == baron.servers && viewItem =~ /^container\\.running/",
+          "group": "inline@3"
+        },
+        {
+          "command": "baron.container.start",
+          "when": "view == baron.servers && viewItem =~ /^container\\.stopped/",
+          "group": "inline@3"
+        },
+        {
+          "command": "baron.container.start",
+          "when": "view == baron.servers && viewItem =~ /^container\\.stopped/",
+          "group": "1_lifecycle@1"
+        },
+        {
+          "command": "baron.container.restart",
+          "when": "view == baron.servers && viewItem =~ /^container\\.running/",
+          "group": "1_lifecycle@2"
+        },
+        {
+          "command": "baron.container.stop",
+          "when": "view == baron.servers && viewItem =~ /^container\\.running/",
+          "group": "1_lifecycle@3"
+        },
+        {
+          "command": "baron.container.logs",
+          "when": "view == baron.servers && viewItem =~ /^container\\./",
+          "group": "2_inspect@1"
+        },
+        {
+          "command": "baron.container.shell",
+          "when": "view == baron.servers && viewItem =~ /^container\\.running/",
+          "group": "2_inspect@2"
+        },
+        {
+          "command": "baron.container.remove",
+          "when": "view == baron.servers && viewItem == container.stopped.unmanaged",
+          "group": "9_danger@1"
+        },
+        {
+          "command": "baron.image.remove",
+          "when": "view == baron.servers && viewItem == image.unused",
+          "group": "9_danger@1"
+        },
+        {
+          "command": "baron.network.remove",
+          "when": "view == baron.servers && viewItem == network.unused",
+          "group": "9_danger@1"
+        },
+        {
+          "command": "baron.volume.remove",
+          "when": "view == baron.servers && viewItem == volume.unused",
+          "group": "9_danger@1"
+        },
+        {
+          "command": "baron.server.prepare",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "3_tools@0"
+        },
+        {
+          "command": "baron.server.showState",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "3_tools@0"
+        },
+        {
+          "command": "baron.apps.check",
+          "when": "view == baron.apps && viewItem =~ /^app\\./",
+          "group": "1_check@1"
+        },
+        {
+          "command": "baron.apps.setupKey",
+          "when": "view == baron.apps && viewItem == app.private",
+          "group": "1_check@2"
+        },
+        {
+          "command": "baron.apps.edit",
+          "when": "view == baron.apps && viewItem =~ /^app\\./",
+          "group": "inline@1"
+        },
+        {
+          "command": "baron.apps.edit",
+          "when": "view == baron.apps && viewItem =~ /^app\\./",
+          "group": "2_manage@1"
+        },
+        {
+          "command": "baron.apps.remove",
+          "when": "view == baron.apps && viewItem =~ /^app\\./",
+          "group": "9_danger@1"
+        },
+        {
+          "command": "baron.apps.check",
+          "when": "view == baron.apps && viewItem =~ /^appAccess\\.(keyed|public)$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "baron.apps.setupKey",
+          "when": "view == baron.apps && viewItem == appAccess.nokey",
+          "group": "inline@1"
+        },
+        {
+          "command": "baron.apps.copyPublicKey",
+          "when": "view == baron.apps && viewItem == appAccess.keyed",
+          "group": "1_key@1"
+        },
+        {
+          "command": "baron.apps.rotateKey",
+          "when": "view == baron.apps && viewItem == appAccess.keyed",
+          "group": "1_key@2"
+        },
+        {
+          "command": "baron.apps.deleteKey",
+          "when": "view == baron.apps && viewItem == appAccess.keyed",
+          "group": "9_danger@1"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "baron.logs.filter",
+          "when": "resourceScheme == baron-log",
+          "group": "navigation@1"
+        },
+        {
+          "command": "baron.logs.stop",
+          "when": "resourceScheme == baron-log",
+          "group": "navigation@2"
+        },
+        {
+          "command": "baron.logs.save",
+          "when": "resourceScheme == baron-log",
+          "group": "navigation@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "baron.container.start",
+          "when": "false"
+        },
+        {
+          "command": "baron.container.stop",
+          "when": "false"
+        },
+        {
+          "command": "baron.container.restart",
+          "when": "false"
+        },
+        {
+          "command": "baron.container.remove",
+          "when": "false"
+        },
+        {
+          "command": "baron.container.logs",
+          "when": "false"
+        },
+        {
+          "command": "baron.container.shell",
+          "when": "false"
+        },
+        {
+          "command": "baron.image.remove",
+          "when": "false"
+        },
+        {
+          "command": "baron.network.remove",
+          "when": "false"
+        },
+        {
+          "command": "baron.volume.remove",
+          "when": "false"
+        },
+        {
+          "command": "baron.logs.filter",
+          "when": "resourceScheme == baron-log"
+        },
+        {
+          "command": "baron.logs.stop",
+          "when": "resourceScheme == baron-log"
+        },
+        {
+          "command": "baron.logs.save",
+          "when": "resourceScheme == baron-log"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Baron Frappe Manager",
+      "properties": {
+        "baron.localBackupDir": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Local folder for downloaded backups. Empty = `~/BaronBackups`."
+        },
+        "baron.monitor.intervalSec": {
+          "type": "number",
+          "default": 30,
+          "minimum": 5,
+          "maximum": 3600,
+          "description": "Monitoring refresh interval in seconds (used from Phase 8)."
+        },
+        "baron.network.subnetPool": {
+          "type": "string",
+          "default": "10.210.0.0/16",
+          "pattern": "^\\d{1,3}(\\.\\d{1,3}){3}/\\d{1,2}$",
+          "description": "IPv4 pool Baron allocates per-site Docker network subnets from (used from Phase 4)."
+        },
+        "baron.log.level": {
+          "type": "string",
+          "enum": [
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ],
+          "default": "info",
+          "description": "Minimum level written to the Baron output channel."
+        },
+        "baron.ssh.path": {
+          "type": "string",
+          "default": "ssh",
+          "markdownDescription": "OpenSSH client executable: `ssh` (from PATH) or an absolute path to `ssh`."
+        },
+        "baron.ssh.connectTimeoutSec": {
+          "type": "number",
+          "default": 10,
+          "minimum": 3,
+          "maximum": 120,
+          "description": "SSH connect timeout in seconds."
+        },
+        "baron.ssh.controlPersistSec": {
+          "type": "number",
+          "default": 600,
+          "minimum": 0,
+          "maximum": 86400,
+          "description": "How long a shared SSH master connection stays open after last use (seconds)."
+        },
+        "baron.preflight.minRamGB": {
+          "type": "number",
+          "default": 4,
+          "description": "Below this RAM (GB) preflight reports a failure (overridable later). Starting estimate, not a guarantee."
+        },
+        "baron.preflight.recommendedRamGB": {
+          "type": "number",
+          "default": 8,
+          "description": "Below this RAM (GB) preflight warns (minimum suggested for a small production site)."
+        },
+        "baron.preflight.minDiskGB": {
+          "type": "number",
+          "default": 20,
+          "description": "Below this free disk (GB) where Docker stores data, preflight reports a failure."
+        },
+        "baron.preflight.recommendedDiskGB": {
+          "type": "number",
+          "default": 40,
+          "description": "Below this free disk (GB) preflight warns."
+        },
+        "baron.preflight.minCpuCores": {
+          "type": "number",
+          "default": 2,
+          "description": "Below this CPU core count preflight warns."
+        },
+        "baron.docker.liveUpdates": {
+          "type": "boolean",
+          "default": true,
+          "description": "Keep the Docker inventory live (docker events + periodic refresh) while a server is connected."
+        },
+        "baron.infra.mariadbVersion": {
+          "type": "string",
+          "default": "11.8",
+          "pattern": "^\\d{1,2}\\.\\d{1,2}(\\.\\d{1,3})?$",
+          "description": "Target MariaDB version recorded for newly prepared servers (verified per server; servers may differ)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "compile-tests": "tsc -p tsconfig.test.json",
+    "lint": "eslint src test",
+    "test:unit": "npm run compile-tests && mocha --ui tdd \"out/test/unit/**/*.test.js\"",
+    "test:integration": "npm run build && npm run compile-tests && node out/test/integration/runTests.js",
+    "test": "npm run test:unit && npm run test:integration",
+    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-frappe-manager-0.4.0-4b.vsix",
+    "test:vm": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm. node out/test/integration/runTests.js",
+    "test:vm4a": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4a node out/test/integration/runTests.js",
+    "test:vm4b": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4b node out/test/integration/runTests.js"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.14.0",
+    "@types/mocha": "10.0.9",
+    "@types/node": "20.17.6",
+    "@types/vscode": "1.90.0",
+    "@vscode/test-electron": "2.4.1",
+    "@vscode/vsce": "3.2.1",
+    "esbuild": "0.24.0",
+    "eslint": "9.14.0",
+    "mocha": "10.8.2",
+    "typescript": "5.6.3",
+    "typescript-eslint": "8.13.0"
+  }
+}

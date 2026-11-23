@@ -1,0 +1,3 @@
+Copyright (c) 2026 Baron Systems. All rights reserved.
+
+Private software for internal use only. Not licensed for redistribution.
