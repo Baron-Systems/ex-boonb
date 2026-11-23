@@ -24,7 +24,7 @@ const NODE = '4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb';
 function rev(over: Partial<ProfileRevision> = {}): ProfileRevision {
   const body = {
     framework: { repoUrl: 'https://github.com/Baron-Systems/frappe', branch: 'version-16+', commit: C1, version: '16.60.0', requiresPython: '>=3.14,<3.15', nodeEngine: '>=24' },
-    apps: [{ appId: 'app-0123456789abcdef', name: 'erpnext', repoUrl: 'https://github.com/frappe/erpnext', branch: 'version-16', commit: C2, auth: 'none' as const, version: '16.0.0', requiresPython: '>=3.14', frappeDependencies: { frappe: '>=16.60.0,<17.0.0' }, requiredApps: [] }],
+    apps: [{ appId: 'app-0123456789abcdef', name: 'erpnext', repoUrl: 'https://github.com/Baron-Systems/erp', branch: 'trade', commit: C2, auth: 'none' as const, version: '16.0.0', requiresPython: '>=3.14', frappeDependencies: { frappe: '>=16.60.0,<17.0.0' }, requiredApps: [] }],
     runtime: { python: '3.14', node: '24.22.3' },
     builder: { version: BUILDER_VERSION, arch: 'amd64', baseImage: 'python:3.14-slim-trixie', baseImageDigest: DIG, nodeTarball: { file: 'node-v24.22.3-linux-x64.tar.xz', sha256: NODE } },
     ...over,
@@ -68,7 +68,7 @@ suite('4c: compatibility evaluation', () => {
   const rt = { python: '3.14', node: '24.22.3' };
   const erp = { name: 'erpnext', version: '16.0.0', requiresPython: '>=3.14', frappeDependencies: { frappe: '>=16.60.0,<17.0.0' }, requiredApps: [] };
 
-  test('Baron frappe 16.60.0 + ERPNext version-16 (real declared ranges) is compatible', () => {
+  test('framework 16.60.0 + an ERP app requiring frappe >=16.60.0 is compatible', () => {
     const r = evaluateCompat(fw, [erp], rt);
     assert.equal(r.ok, true, JSON.stringify(r.errors));
     assert.deepEqual(r.order, ['erpnext']);
@@ -107,6 +107,12 @@ suite('4c: compatibility evaluation', () => {
     assert.ok(cyc.errors.some((e) => /Circular dependency between: cyc_a, cyc_b/.test(e.message)));
     assert.ok(evaluateCompat(fw, [erp, erp], rt).errors.some((e) => /more than once/.test(e.message)));
     assert.ok(evaluateCompat(fw, [{ ...erp, name: 'frappe' }], rt).errors.some((e) => /framework cannot be added/.test(e.message)));
+  });
+
+  test('two variants of the same application in one profile are a named conflict', () => {
+    const r = evaluateCompat(fw, [{ ...erp, variant: 'Upstream' }, { ...erp, variant: 'Trade', version: '16.20.1', frappeDependencies: { frappe: '>=16.0.0,<17.0.0' } }], rt);
+    assert.equal(r.ok, false);
+    assert.match(r.errors.find((e) => e.app === 'erpnext')!.message, /Conflicting variants of the same application "erpnext" are selected: "Upstream" and "Trade"/);
   });
 
   test('missing metadata gives warnings (never silent success); framework/node mismatches are errors', () => {
@@ -176,7 +182,7 @@ suite('4c: profile model, hash and integrity', () => {
   test('revision diff', () => {
     const a = rev();
     const b = rev({ apps: [{ ...a.apps[0], branch: 'develop', commit: 'd'.repeat(40) }] });
-    assert.deepEqual(diffRevisions(a, b), [`erpnext: version-16@${C2.slice(0, 12)} → develop@dddddddddddd`]);
+    assert.deepEqual(diffRevisions(a, b), [`erpnext: trade@${C2.slice(0, 12)} → develop@dddddddddddd`]);
     assert.deepEqual(diffRevisions(a, a), []);
   });
 });
@@ -191,7 +197,8 @@ suite('4c: server scripts, parsing, operations', () => {
     assert.match(noDocker.errors[0], /Docker is not installed/);
     // Regression (seen on a real VM): Docker Hub anonymous rate limit
     const limited = parseBuilderResolve('@@BARON@@ arch amd64\n@@BARON@@ image ERROR: unexpected status from HEAD request to https://registry-1.docker.io/v2/library/python/manifests/3.14-slim-trixie: 429 Too Many Requests\n', 'python:3.14-slim-trixie');
-    assert.match(limited.errors[0], /Docker Hub rate limit reached .*docker login/);
+    assert.match(limited.errors[0], /Docker Hub rate limit reached .*baron\.sources\.imageRegistry/);
+    assert.deepEqual(ok.resolvedFrom, { imageRegistry: 'docker.io/library', nodeDistUrl: 'https://nodejs.org/dist' });
   });
 
   test('profiles list parsing re-verifies integrity in the extension', () => {
@@ -218,8 +225,13 @@ suite('4c: server scripts, parsing, operations', () => {
     assert.equal(checkArgs(OP_PROFILE_SAVE, ['p-v16-standard', '1', b64]), undefined);
     assert.ok(checkArgs(OP_PROFILE_SAVE, ['../x', '1', b64]));
     assert.ok(checkArgs(OP_PROFILE_SAVE, ['p-v16-standard', '1;id', b64]));
-    assert.equal(checkArgs(OP_BUILDER_RESOLVE, ['python:3.14-slim-trixie', '24']), undefined);
-    assert.ok(checkArgs(OP_BUILDER_RESOLVE, ['python:latest', '24']));
-    assert.ok(checkArgs(OP_BUILDER_RESOLVE, ['python:3.14-slim-trixie', '24.x']));
+    const src = ['docker.io/library', 'https://nodejs.org/dist'];
+    assert.equal(checkArgs(OP_BUILDER_RESOLVE, ['python:3.14-slim-trixie', '24', ...src]), undefined);
+    assert.equal(checkArgs(OP_BUILDER_RESOLVE, ['python:3.14-slim-trixie', '24', 'registry.example.com:5000/mirror', 'https://mirror.example.com/node']), undefined);
+    assert.ok(checkArgs(OP_BUILDER_RESOLVE, ['python:latest', '24', ...src]));
+    assert.ok(checkArgs(OP_BUILDER_RESOLVE, ['python:3.14-slim-trixie', '24.x', ...src]));
+    assert.ok(checkArgs(OP_BUILDER_RESOLVE, ['python:3.14-slim-trixie', '24', 'docker.io/library;id', src[1]]));
+    assert.ok(checkArgs(OP_BUILDER_RESOLVE, ['python:3.14-slim-trixie', '24', src[0], 'http://nodejs.org/dist']));
+    assert.ok(checkArgs(OP_BUILDER_RESOLVE, ['python:3.14-slim-trixie', '24', src[0], 'https://u:p@mirror.example.com/node']));
   });
 });

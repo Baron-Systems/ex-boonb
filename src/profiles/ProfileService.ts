@@ -8,6 +8,7 @@ import { Approval } from '../ops/approval';
 import { OP_BUILDER_RESOLVE, OP_PROFILE_READ, OP_PROFILE_SAVE, OP_PROFILES_LIST } from '../ops/catalog';
 import { SafetyGate } from '../ops/safety';
 import { ConnectionManager } from '../transport/ConnectionManager';
+import { BuildSources, DEFAULT_SOURCES } from '../core/config/sources';
 import { baseImageFor, BuilderResolution, parseBuilderResolve } from './builder';
 import { CompatResult, evaluateCompat } from './compat';
 import {
@@ -71,6 +72,7 @@ export function frameworkAsApp(fw: FrameworkSpec): AppDefinition {
   return {
     id: 'app-framework00000000',
     name: 'frappe',
+    variant: 'Framework',
     title: 'Frappe framework',
     repoUrl: fw.repoUrl,
     defaultBranch: fw.branch,
@@ -151,6 +153,7 @@ export class ProfileService {
     private readonly gate: SafetyGate,
     private readonly logger: Logger,
     private readonly writer: string,
+    private readonly sources: () => { sources: BuildSources; errors: string[] } = () => ({ sources: { ...DEFAULT_SOURCES }, errors: [] }),
   ) {}
 
   onDidChange(l: () => void): { dispose(): void } {
@@ -201,14 +204,18 @@ export class ProfileService {
    * rate-limits anonymous clients); failures are never cached. `fresh` bypasses the cache.
    */
   async resolveBuilder(serverId: string, python = DEFAULT_PYTHON, nodeMajor = DEFAULT_NODE_MAJOR, fresh = false): Promise<BuilderResolution> {
+    const { sources, errors } = this.sources();
+    if (errors.length) {
+      throw new BaronError('Validation', `Invalid build sources in settings — nothing was resolved:\n${errors.join('\n')}`);
+    }
     const base = baseImageFor(python);
-    const key = `${serverId}|${base}|${nodeMajor}`;
+    const key = `${serverId}|${base}|${nodeMajor}|${sources.imageRegistry}|${sources.nodeDistUrl}`;
     const hit = this.builderCache.get(key);
     if (!fresh && hit && Date.now() - hit.at < ProfileService.BUILDER_CACHE_MS) {
       return hit.value;
     }
-    const r = await this.connections.run(serverId, OP_BUILDER_RESOLVE, [base, nodeMajor]);
-    const value = parseBuilderResolve(r.stdout, base, nodeMajor);
+    const r = await this.connections.run(serverId, OP_BUILDER_RESOLVE, [base, nodeMajor, sources.imageRegistry, sources.nodeDistUrl]);
+    const value = parseBuilderResolve(r.stdout, base, nodeMajor, sources);
     if (!value.errors.length) {
       this.builderCache.set(key, { at: Date.now(), value });
     }
@@ -266,6 +273,7 @@ export class ProfileService {
       return {
         appId: def.id,
         name: def.name,
+        variant: def.variant,
         repoUrl: def.repoUrl,
         branch: s.branch ?? def.defaultBranch,
         commit: c.target!,
@@ -303,6 +311,7 @@ export class ProfileService {
         baseImage: builder.baseImage,
         baseImageDigest: builder.baseImageDigest,
         nodeTarball: { file: builder.nodeFile!, sha256: builder.nodeSha256 },
+        resolvedFrom: builder.resolvedFrom,
       },
     };
     const draft: ProfileRevision = {
@@ -375,7 +384,7 @@ export class ProfileService {
       } else if (def.repoUrl !== a.repoUrl || def.defaultBranch !== a.branch || (def.pinnedCommit && def.pinnedCommit !== a.commit)) {
         items.push({ app: a.name, kind: 'registry-changed', message: `registry now: ${def.repoUrl} ${def.defaultBranch}${def.pinnedCommit ? `@${def.pinnedCommit.slice(0, 12)}` : ''}; profile keeps ${a.branch}@${a.commit.slice(0, 12)}. Create a new revision to adopt it.` });
       }
-      const probe: AppDefinition = def ?? { id: a.appId, name: a.name, title: a.name, repoUrl: a.repoUrl, defaultBranch: a.branch, visibility: a.auth === 'deployKey' ? 'private' : 'public', auth: a.auth, createdAt: '', updatedAt: '' };
+      const probe: AppDefinition = def ?? { id: a.appId, name: a.name, variant: a.variant ?? 'Default', title: a.name, repoUrl: a.repoUrl, defaultBranch: a.branch, visibility: a.auth === 'deployKey' ? 'private' : 'public', auth: a.auth, createdAt: '', updatedAt: '' };
       const c = await this.access.check(serverId, { ...probe, repoUrl: a.repoUrl }, { branch: a.branch, commit: a.commit });
       items.push(c.ok ? { app: a.name, kind: 'ok', message: `pinned ${a.commit.slice(0, 12)} reachable on ${a.branch}` } : { app: a.name, kind: 'unreachable', message: c.errors.map((e) => e.message).join(' ') });
     }

@@ -10,6 +10,7 @@ import {
   KEY_ROTATE_SCRIPT,
   KEYS_STATUS_SCRIPT,
 } from '../apps/gitScripts';
+import { HTTPS_SOURCE_RE, IMAGE_REGISTRY_RE } from '../core/config/sources';
 import { BUILDER_RESOLVE_SCRIPT, PROFILE_READ_SCRIPT, PROFILE_SAVE_SCRIPT, PROFILES_LIST_SCRIPT } from '../profiles/profileScripts';
 
 /**
@@ -70,6 +71,8 @@ export const P = {
   profileId: { name: 'profile id', re: /^p-[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/ },
   baseImageRef: { name: 'base image', re: /^python:\d{1,2}\.\d{1,2}-slim-trixie$/ },
   nodeMajor: { name: 'node major', re: /^\d{2}$/ },
+  imageRegistry: { name: 'image registry', re: IMAGE_REGISTRY_RE },
+  httpsSource: { name: 'source URL', re: HTTPS_SOURCE_RE },
 } as const;
 
 const op = (o: OpSpec): OpSpec => Object.freeze(o);
@@ -278,10 +281,10 @@ export const OP_BUILDER_RESOLVE = op({
   title: 'Resolve base image digest and Node checksum',
   risk: 'read',
   sudo: false,
-  params: [P.baseImageRef, P.nodeMajor],
+  params: [P.baseImageRef, P.nodeMajor, P.imageRegistry, P.httpsSource],
   script: BUILDER_RESOLVE_SCRIPT,
   timeoutMs: 150_000,
-  display: (a) => `docker buildx imagetools inspect ${a[0]} (no pull); nodejs.org SHASUMS256 for node ${a[1]}.x`,
+  display: (a) => `docker buildx imagetools inspect ${a[2]}/${a[0]} (no pull); ${a[3]}/latest-v${a[1]}.x/SHASUMS256.txt`,
 });
 
 // ---------- change ----------

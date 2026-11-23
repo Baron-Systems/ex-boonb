@@ -106,16 +106,17 @@ if [ -f "$f" ] && [ ! -L "$f" ]; then head -c 1048576 "$f"; else echo "@@BARON@@
 
 /**
  * Read-only builder resolution: CPU architecture, the base image INDEX digest (docker buildx imagetools — no pull) and the
- * latest Node "$2".x linux tarball from nodejs.org SHASUMS256 (printed to stdout, nothing written).
+ * latest Node "$2".x linux tarball from the Node distribution's SHASUMS256 (printed to stdout, nothing written).
+ * "$1" logical image (python:3.14-slim-trixie), "$2" node major, "$3" image registry prefix, "$4" Node distribution URL.
  */
 export const BUILDER_RESOLVE_SCRIPT = String.raw`set -u
 arch="$(dpkg --print-architecture 2>/dev/null || uname -m)"
 printf '@@BARON@@ arch %s\n' "$arch"
 case "$arch" in amd64|x86_64) na=x64;; arm64|aarch64) na=arm64;; *) na=unsupported;; esac
 if command -v docker >/dev/null 2>&1; then
-  printf '@@BARON@@ image %s\n' "$(timeout 90 docker buildx imagetools inspect "docker.io/library/$1" --format '{{.Manifest.Digest}}' 2>&1 | tr '\r\n' '  ' | head -c 400)"
+  printf '@@BARON@@ image %s\n' "$(timeout 90 docker buildx imagetools inspect "$3/$1" --format '{{.Manifest.Digest}}' 2>&1 | tr '\r\n' '  ' | head -c 400)"
 else
   echo "@@BARON@@ image no-docker"
 fi
-printf '@@BARON@@ node %s\n' "$(timeout 30 curl -fsS --proto =https "https://nodejs.org/dist/latest-v$2.x/SHASUMS256.txt" 2>&1 | grep -E "node-v[0-9.]+-linux-$na\.tar\.xz$" | head -1)"
+printf '@@BARON@@ node %s\n' "$(timeout 30 curl -fsS --proto =https "$4/latest-v$2.x/SHASUMS256.txt" 2>&1 | grep -E "node-v[0-9.]+-linux-$na\.tar\.xz$" | head -1)"
 `;

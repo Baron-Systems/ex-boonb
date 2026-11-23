@@ -37,40 +37,50 @@ suite('Phase 4b: Applications registry (local)', () => {
     await vscode.commands.executeCommand('baron.apps.focus');
   });
 
-  test('add a private app (SSH) and ERPNext from its template', async () => {
-    api.setPrompter(new ScriptedPrompter([{ pick: -1 }, 'my_private', 'My Private', 'git@git.example.com:team/my_private.git', { pick: 'private' }, 'main', '']));
+  test('add a private app (SSH) and Baron ERP from its template (pre-filled, unchanged)', async () => {
+    api.setPrompter(new ScriptedPrompter([{ pick: -1 }, 'my_private', 'Default', 'My Private', 'git@git.example.com:team/my_private.git', { pick: 'private' }, 'main', '']));
     await vscode.commands.executeCommand('baron.apps.add');
-    api.setPrompter(new ScriptedPrompter([{ pick: 0 }, 'erpnext', 'ERPNext', 'https://github.com/frappe/erpnext', { pick: 'public' }, 'version-16', '']));
+    const keep = { keep: true } as const;
+    const p = new ScriptedPrompter([{ pick: 0 }, keep, keep, keep, keep, { pick: 'public' }, keep, keep]);
+    api.setPrompter(p);
     await vscode.commands.executeCommand('baron.apps.add');
-    assert.deepEqual(api.apps.list().map((a) => [a.name, a.auth, a.visibility]), [['erpnext', 'none', 'public'], ['my_private', 'deployKey', 'private']]);
+    assert.deepEqual(p.offered[0], ['-1', '0'], 'templates offered: Blank + Baron ERP only');
+    const erp = api.apps.list().find((a) => a.name === 'erpnext')!;
+    assert.deepEqual([erp.variant, erp.title, erp.repoUrl, erp.defaultBranch, erp.auth, erp.visibility], ['Trade', 'Baron ERP', 'https://github.com/Baron-Systems/erp', 'trade', 'none', 'public']);
+    // another variant of the same package, added manually (any repository can still be added by hand)
+    api.setPrompter(new ScriptedPrompter([{ pick: -1 }, 'erpnext', 'Upstream', 'ERP (local copy)', 'git@git.example.com:team/erp.git', { pick: 'private' }, 'main', '']));
+    await vscode.commands.executeCommand('baron.apps.add');
+    assert.deepEqual(api.apps.list().filter((a) => a.name === 'erpnext').map((a) => a.variant), ['Trade', 'Upstream']);
+    assert.deepEqual(api.appsTree.getChildren().map(label), ['erpnext — Trade', 'erpnext — Upstream', 'my_private — Default']);
   });
 
   test('form validators reject the framework name, credentials in URLs and short commits', async () => {
     for (const script of [
       [{ pick: -1 }, 'frappe'],
-      [{ pick: -1 }, 'ok_name', '', 'https://user:token@github.com/x/y'],
-      [{ pick: -1 }, 'ok_name', '', 'https://github.com/x/y', { pick: 'public' }, 'main', 'abc123'],
+      [{ pick: -1 }, 'ok_name', 'Default', '', 'https://user:token@github.com/x/y'],
+      [{ pick: -1 }, 'ok_name', 'Default', '', 'https://github.com/x/y', { pick: 'public' }, 'main', 'abc123'],
+      [{ pick: 0 }, 'erpnext', 'upstream'],
     ]) {
       api.setPrompter(new ScriptedPrompter(script));
       await vscode.commands.executeCommand('baron.apps.add'); // validator failure → error message, nothing added
     }
-    assert.equal(api.apps.list().length, 2);
+    assert.equal(api.apps.list().length, 3, 'duplicate variant (case-insensitive) refused');
   });
 
   test('a private app over https is refused by the store (tokens are never stored)', async () => {
-    api.setPrompter(new ScriptedPrompter([{ pick: -1 }, 'https_priv', '', 'https://github.com/x/https_priv', { pick: 'private' }, 'main', '']));
+    api.setPrompter(new ScriptedPrompter([{ pick: -1 }, 'https_priv', 'Default', '', 'https://github.com/x/https_priv', { pick: 'private' }, 'main', '']));
     await vscode.commands.executeCommand('baron.apps.add');
     assert.ok(!api.apps.list().some((a) => a.name === 'https_priv'));
   });
 
   test('edit: pin a commit; tree shows repository, branch, pinned commit and access', async () => {
     const id = api.apps.list().find((a) => a.name === 'my_private')!.id;
-    api.setPrompter(new ScriptedPrompter(['my_private', 'My Private', 'git@git.example.com:team/my_private.git', { pick: 'private' }, 'release', 'b'.repeat(40)]));
+    api.setPrompter(new ScriptedPrompter(['my_private', 'Default', 'My Private', 'git@git.example.com:team/my_private.git', { pick: 'private' }, 'release', 'b'.repeat(40)]));
     await vscode.commands.executeCommand('baron.apps.edit', { appId: id });
     const a = api.apps.require(id);
     assert.equal(a.defaultBranch, 'release');
     assert.equal(a.pinnedCommit, 'b'.repeat(40));
-    const node = api.appsTree.getChildren().find((n) => label(n) === 'my_private')!;
+    const node = api.appsTree.getChildren().find((n) => label(n) === 'my_private — Default')!;
     assert.match(String(node.toTreeItem().description), /private · release · pinned bbbbbbb/);
     assert.equal(node.toTreeItem().contextValue, 'app.private');
     const kids = api.appsTree.getChildren(node).map((n) => [label(n), String(n.toTreeItem().description)]);

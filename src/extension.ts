@@ -57,6 +57,7 @@ import { CommandRegistry } from './core/commands/registry';
 import { Secrets } from './core/config/secrets';
 import { ServerStore } from './core/config/serverStore';
 import { readSettings } from './core/config/settings';
+import { readSources } from './core/config/sources';
 import { Logger } from './core/logger';
 import { Redactor } from './core/redactor';
 import { PreflightService } from './preflight/PreflightService';
@@ -170,7 +171,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     logger.error(`applications registry was unreadable and was moved to ${appLoad.recoveredFrom}; starting empty`);
   }
   const access = new AppAccessService(store, connections, gate, logger);
-  const profiles = new ProfileService(store, appStore, access, connections, gate, logger, `baron-frappe-manager/${version}`);
+  const profiles = new ProfileService(store, appStore, access, connections, gate, logger, `baron-frappe-manager/${version}`, () =>
+    readSources((key) => vscode.workspace.getConfiguration('baron').get(key)),
+  );
   const docker = new DockerService(store, connections, gate, logger, () => settings().monitorIntervalSec);
   dockerRef = docker;
   const logs = new LogManager(connections, logger);

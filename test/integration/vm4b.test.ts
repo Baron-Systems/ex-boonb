@@ -11,7 +11,7 @@ import { ScriptedPrompter } from './scripted';
  * Phase 4b on REAL VMs (opt-in: npm run test:vm4b; reset both VMs first).
  *   baron-test-docker = private Git server over SSH (user "git", git-shell), built by fixtures/git-server.sh
  *   baron-test-clean  = deployment server (prepared by 4a); deploy keys are generated here
- * Out-of-band checks use the admin helper. Also checks public GitHub repos (ERPNext, Baron-Systems/frappe).
+ * Out-of-band checks use the admin helper. Also checks Baron Systems' public repositories (Baron-Systems/erp, Baron-Systems/frappe); no external application repository.
  */
 const VM = process.env.BARON_VM_TESTS === '1';
 const EXT_ID = 'baron-systems.baron-frappe-manager';
@@ -42,7 +42,7 @@ function vmsh(vm: Vm, cmd: string, input?: string): string {
     return api.access.lastCheck(sid, ids[name])!;
   };
   const addPrivate = async (name: string) => {
-    api.setPrompter(new ScriptedPrompter([{ pick: -1 }, name, '', `git@${GIT}:/srv/git/${name}.git`, { pick: 'private' }, 'main', '']));
+    api.setPrompter(new ScriptedPrompter([{ pick: -1 }, name, 'Default', '', `git@${GIT}:/srv/git/${name}.git`, { pick: 'private' }, 'main', '']));
     await vscode.commands.executeCommand('baron.apps.add');
     ids[name] = api.apps.list().find((a) => a.name === name)!.id;
   };
@@ -78,14 +78,16 @@ function vmsh(vm: Vm, cmd: string, input?: string): string {
     await fs.writeFile(path.resolve(__dirname, '../../../test/vm/last-run-notes-4b.txt'), notes.join('\n\n') + '\n');
   });
 
-  test('1 register applications from the UI (private SSH apps + official ERPNext template); frappe is refused', async () => {
+  test('1 register applications from the UI (private SSH apps + the default Baron ERP template); frappe is refused', async () => {
     await addPrivate('demo_app');
     await addPrivate('wrong_pkg');
     await addPrivate('needs_erp');
-    api.setPrompter(new ScriptedPrompter([{ pick: 0 }, 'erpnext', 'ERPNext', 'https://github.com/frappe/erpnext', { pick: 'public' }, 'version-16', '']));
+    const keep = { keep: true } as const;
+    api.setPrompter(new ScriptedPrompter([{ pick: 0 }, keep, keep, keep, keep, { pick: 'public' }, keep, keep]));
     await vscode.commands.executeCommand('baron.apps.add');
-    ids.erpnext = api.apps.list().find((a) => a.name === 'erpnext')!.id;
-    await assert.rejects(api.apps.add({ name: 'frappe', title: 'x', repoUrl: 'https://github.com/Baron-Systems/frappe', defaultBranch: 'version-16+', visibility: 'public', auth: 'none' }), /Framework Profile/);
+    ids.erpnext = api.apps.list().find((a) => a.name === 'erpnext' && a.variant === 'Trade')!.id;
+    assert.equal(api.apps.require(ids.erpnext).repoUrl, 'https://github.com/Baron-Systems/erp');
+    await assert.rejects(api.apps.add({ name: 'frappe', variant: 'Default', title: 'x', repoUrl: 'https://github.com/Baron-Systems/frappe', defaultBranch: 'version-16+', visibility: 'public', auth: 'none' }), /Framework Profile/);
     const list = api.apps.list().map((a) => `${a.name}:${a.auth}`);
     notes.push(`1 registry: ${list.join(', ')}`);
     assert.deepEqual(list, ['demo_app:deployKey', 'erpnext:none', 'needs_erp:deployKey', 'wrong_pkg:deployKey']);
@@ -199,12 +201,12 @@ function vmsh(vm: Vm, cmd: string, input?: string): string {
     notes.push('10 tampered known_hosts → hostkey error; changed key re-pinned only via manual fingerprint + typed host');
   });
 
-  test('11 public GitHub: official ERPNext version-16 and the Baron framework repository are reachable and structurally valid', async () => {
+  test('11 public GitHub: Baron ERP (trade) and the Baron framework repository are reachable and structurally valid', async () => {
     const e = await check('erpnext');
-    notes.push(`11 erpnext: ok=${e.ok} target=${e.target} requires-python=${e.metadata?.requiresPython} frappe-deps=${JSON.stringify(e.metadata?.frappeDependencies)} required_apps=${e.metadata?.requiredApps.join(',')} warnings=${e.warnings.join(' | ')}`);
+    notes.push(`11 Baron ERP (erpnext — Trade): ok=${e.ok} target=${e.target} requires-python=${e.metadata?.requiresPython} frappe-deps=${JSON.stringify(e.metadata?.frappeDependencies)} required_apps=${e.metadata?.requiredApps.join(',')} warnings=${e.warnings.join(' | ')}`);
     assert.equal(e.ok, true, JSON.stringify(e.errors));
     const fw = await api.access.check(sid, {
-      id: 'app-framework00000000', name: 'frappe', title: 'Frappe (framework)', repoUrl: 'https://github.com/Baron-Systems/frappe', defaultBranch: 'version-16+',
+      id: 'app-framework00000000', name: 'frappe', variant: 'Framework', title: 'Frappe (framework)', repoUrl: 'https://github.com/Baron-Systems/frappe', defaultBranch: 'version-16+',
       visibility: 'public', auth: 'none', createdAt: '', updatedAt: '',
     });
     notes.push(`11 Baron-Systems/frappe version-16+: ok=${fw.ok} target=${fw.target} requires-python=${fw.metadata?.requiresPython}`);

@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { AppAccessService, CheckRecord } from '../apps/AppAccessService';
 import { AppStore } from '../apps/AppStore';
-import { AppDefinition } from '../apps/model';
+import { AppDefinition, appLabel } from '../apps/model';
 import { ServerStore } from '../core/config/serverStore';
 import { BaronError } from '../core/errors';
 import { Logger } from '../core/logger';
@@ -37,7 +37,7 @@ async function pickApp(d: AppCommandDeps, arg: unknown, title: string): Promise<
   if (!list.length) {
     throw new BaronError('NotFound', 'No applications registered. Use "Baron: Add Application".');
   }
-  return d.apps.require(required(await d.prompter().pick(list.map((a) => ({ label: a.name, description: a.repoUrl, value: a.id })), { title })));
+  return d.apps.require(required(await d.prompter().pick(list.map((a) => ({ label: appLabel(a), description: a.repoUrl, value: a.id })), { title })));
 }
 
 async function pickServer(d: AppCommandDeps, arg: unknown, title: string): Promise<string> {
@@ -55,16 +55,16 @@ async function pickServer(d: AppCommandDeps, arg: unknown, title: string): Promi
 
 export async function addApp(d: AppCommandDeps, preset?: unknown): Promise<AppDefinition> {
   void preset;
-  const input = await runAppForm(d.prompter(), d.apps.list().map((a) => a.name));
+  const input = await runAppForm(d.prompter(), d.apps.list());
   const rec = await d.apps.add(input);
-  d.logger.info(`application registered: ${rec.name} (${rec.repoUrl} ${rec.defaultBranch})`);
-  d.prompter().info(`Application "${rec.name}" added.${rec.auth === 'deployKey' ? ' Set up a deploy key on each server that will build it.' : ''}`);
+  d.logger.info(`application registered: ${appLabel(rec)} (${rec.repoUrl} ${rec.defaultBranch})`);
+  d.prompter().info(`Application "${appLabel(rec)}" added.${rec.auth === 'deployKey' ? ' Set up a deploy key on each server that will build it.' : ''}`);
   return rec;
 }
 
 export async function editApp(d: AppCommandDeps, arg: unknown): Promise<AppDefinition> {
   const cur = await pickApp(d, arg, 'Edit Application');
-  const input = await runAppForm(d.prompter(), d.apps.list().map((a) => a.name), cur);
+  const input = await runAppForm(d.prompter(), d.apps.list(), cur);
   const rec = await d.apps.update(cur.id, input);
   d.prompter().info(`"${rec.name}" updated. Existing Framework Profiles are not changed; updating a profile is an explicit action.`);
   return rec;
@@ -73,7 +73,7 @@ export async function editApp(d: AppCommandDeps, arg: unknown): Promise<AppDefin
 export async function removeApp(d: AppCommandDeps, arg: unknown): Promise<boolean> {
   const a = await pickApp(d, arg, 'Remove Application');
   const ok = await d.prompter().confirm(
-    `Remove "${a.name}" from the Applications registry?`,
+    `Remove "${appLabel(a)}" from the Applications registry?`,
     'Only the local registry entry is removed. Framework Profiles and sites on servers keep their own copy and are not affected. ' +
       'Deploy keys already on servers stay there until you delete them (Applications → server → Delete Deploy Key).',
     'Remove',
@@ -108,7 +108,7 @@ export async function importApps(d: AppCommandDeps, src?: vscode.Uri) {
 function renderCheck(serverName: string, a: AppDefinition, c: CheckRecord): string {
   const m = c.metadata;
   return [
-    `# ${a.name} on ${serverName} — ${c.ok ? 'OK' : 'FAILED'}`,
+    `# ${appLabel(a)} on ${serverName} — ${c.ok ? 'OK' : 'FAILED'}`,
     '',
     `- Repository: ${a.repoUrl}`,
     `- Branch: ${c.branch}${c.branchHead ? ` (head ${c.branchHead})` : ''}`,

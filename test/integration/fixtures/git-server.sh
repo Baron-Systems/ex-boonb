@@ -34,4 +34,6 @@ mkrepo future_app future_app '"frappe"' 0 '>=17.0.0,<18.0.0'
 mkrepo py_old py_old '"frappe"' 0 '>=16.0.0,<17.0.0' '>=3.8,<3.12'
 mkrepo cyc_a cyc_a '"frappe", "cyc_b"' 0
 mkrepo cyc_b cyc_b '"frappe", "cyc_a"' 0
+# Local stand-in for an ERP variant that needs a NEWER framework (package "erpnext", frappe >=16.60.0): no external repository.
+mkrepo erp_upstream erpnext '"frappe"' 0 '>=16.60.0,<17.0.0'
 echo "git server ready: $(ls /srv/git | tr '\n' ' ')"

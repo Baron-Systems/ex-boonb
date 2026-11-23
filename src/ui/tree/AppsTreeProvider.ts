@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { AppAccessService } from '../../apps/AppAccessService';
 import { AppStore } from '../../apps/AppStore';
-import { AppDefinition } from '../../apps/model';
+import { AppDefinition, appLabel } from '../../apps/model';
 import { ServerStore } from '../../core/config/serverStore';
 
 /** Applications view: the local registry + per-server access state (deploy key, last check). */
@@ -10,12 +10,12 @@ export class AppNode {
   constructor(readonly app: AppDefinition) {}
   toTreeItem(): vscode.TreeItem {
     const a = this.app;
-    const item = new vscode.TreeItem(a.name, vscode.TreeItemCollapsibleState.Collapsed);
+    const item = new vscode.TreeItem(appLabel(a), vscode.TreeItemCollapsibleState.Collapsed);
     item.id = `app:${a.id}`;
     item.description = `${a.visibility === 'private' ? 'private' : 'public'} · ${a.defaultBranch}${a.pinnedCommit ? ` · pinned ${a.pinnedCommit.slice(0, 7)}` : ''}`;
     item.contextValue = `app.${a.visibility}`;
     item.iconPath = new vscode.ThemeIcon(a.visibility === 'private' ? 'lock' : 'repo');
-    item.tooltip = `${a.title}\n${a.repoUrl}\nbranch ${a.defaultBranch}${a.pinnedCommit ? `\npinned ${a.pinnedCommit}` : ''}`;
+    item.tooltip = `${a.title} (${a.name}, variant ${a.variant})\n${a.repoUrl}\nbranch ${a.defaultBranch}${a.pinnedCommit ? `\npinned ${a.pinnedCommit}` : ''}`;
     return item;
   }
 }

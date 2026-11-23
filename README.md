@@ -69,6 +69,8 @@
 | Check Access on Server | للقراءة فقط: الوصول، والفرع، والـ commit وانتماؤه للفرع، وهوية التطبيق من بنيته، والبيانات الوصفية للتوافق |
 | Rotate / Delete Deploy Key | تدوير مع الاحتفاظ بنسخة retired، وحذف بـ `shred`، وكلاهما بتأكيد |
 | Export / Import | ملف JSON بلا أسرار، والاستيراد لا يكتب فوق تطبيق موجود |
+| القالب الافتراضي | **Baron ERP — Trade** (`Baron-Systems/erp` · `trade`، الحزمة `erpnext`) فقط. لا يوجد أي تطبيق خارجي كقالب أو اعتمادية افتراضية، وأي مستودع آخر يُضاف يدويًا (Blank). Baron ERP اختياري ولا يُضاف تلقائيًا لأي Profile أو موقع |
+| Variants | أكثر من متغير لنفس التطبيق، مثل `erpnext — Trade` ومتغير آخر تضيفه يدويًا. لكل متغير هويته ومستودعه ومفتاحه، والـ Profile يقبل متغيرًا واحدًا لكل تطبيق |
 
 ### Phase 4c: Framework Profiles
 
@@ -100,6 +102,17 @@
 | `baron.preflight.minRamGB` / `recommendedRamGB` | `4` / `8` | حدود الذاكرة: أقل من الأول = fail (يمكن تجاوزه لاحقًا)، وأقل من الثاني = warn. أرقام مبدئية تُعاير بالقياس في Phase 4 |
 | `baron.preflight.minDiskGB` / `recommendedDiskGB` | `20` / `40` | المساحة الحرة على القرص الذي يحمل بيانات Docker |
 | `baron.preflight.minCpuCores` | `2` | أقل من ذلك = warn |
+| `baron.sources.imageRegistry` | `docker.io/library` | مصدر الصور الأساسية (`host[:port][/path]`). يمكن توجيهه إلى mirror أو Registry خاص تملكه |
+| `baron.sources.nodeDistUrl` | `https://nodejs.org/dist` | مصدر Node (نفس بنية nodejs.org/dist)، مع التحقق بـ SHA256 دائمًا |
+| `baron.sources.pypiIndexUrl` | `https://pypi.org/simple` | فهرس Python للبناء (يُستخدم من Phase 4d) |
+| `baron.sources.npmRegistry` | `https://registry.npmjs.org` | مستودع npm للبناء (يُستخدم من Phase 4d) |
+
+إعدادات `baron.sources.*`:
+- على مستوى التطبيق فقط، فلا يستطيع أي workspace أو مستودع تغيير مصادر البناء.
+- `https` فقط، وبلا بيانات دخول.
+- القيمة غير الصالحة **خطأ صريح**، ولا يحدث رجوع صامت إلى Docker Hub.
+- هوية الـ Profile مبنية على المحتوى (digest وSHA256)، فالـ mirror الأمين يعطي نفس الـ hash.
+- Baron لا يخزّن بيانات دخول أي Registry.
 
 ## الأمان والتخزين
 

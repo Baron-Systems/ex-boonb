@@ -2,7 +2,7 @@
   "name": "baron-frappe-manager",
   "displayName": "Baron Frappe Manager",
   "description": "Private tool to manage Frappe sites on remote Docker VPS servers over SSH.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "publisher": "baron-systems",
   "private": true,
   "license": "SEE LICENSE IN LICENSE.txt",
@@ -805,6 +805,30 @@
           "default": "11.8",
           "pattern": "^\\d{1,2}\\.\\d{1,2}(\\.\\d{1,3})?$",
           "description": "Target MariaDB version recorded for newly prepared servers (verified per server; servers may differ)."
+        },
+        "baron.sources.imageRegistry": {
+          "type": "string",
+          "default": "docker.io/library",
+          "scope": "application",
+          "markdownDescription": "Where base images (python, and later mariadb, redis, nginx) are fetched from: `host[:port][/path]`. Default: Docker Hub official images, anonymously. Set to a mirror or a private registry you control, e.g. `registry.example.com:5000/mirror`. The registry must serve the same images and tags over trusted TLS. Baron stores no registry credentials. Application-scoped: a workspace cannot override it."
+        },
+        "baron.sources.nodeDistUrl": {
+          "type": "string",
+          "default": "https://nodejs.org/dist",
+          "scope": "application",
+          "markdownDescription": "Node.js distribution (same layout as nodejs.org/dist). `https://` only, no credentials. Tarballs are always verified by sha256. Application-scoped."
+        },
+        "baron.sources.pypiIndexUrl": {
+          "type": "string",
+          "default": "https://pypi.org/simple",
+          "scope": "application",
+          "markdownDescription": "Python package index (PEP 503) used when building images (from Phase 4d). `https://` only, no credentials. Application-scoped."
+        },
+        "baron.sources.npmRegistry": {
+          "type": "string",
+          "default": "https://registry.npmjs.org",
+          "scope": "application",
+          "markdownDescription": "npm-compatible registry used when building images (from Phase 4d). `https://` only, no credentials. Application-scoped."
         }
       }
     }
@@ -818,7 +842,7 @@
     "test:unit": "npm run compile-tests && mocha --ui tdd \"out/test/unit/**/*.test.js\"",
     "test:integration": "npm run build && npm run compile-tests && node out/test/integration/runTests.js",
     "test": "npm run test:unit && npm run test:integration",
-    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-frappe-manager-0.4.0-4c.vsix",
+    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-frappe-manager-0.4.1.vsix",
     "test:vm": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm. node out/test/integration/runTests.js",
     "test:vm4a": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4a node out/test/integration/runTests.js",
     "test:vm4b": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4b node out/test/integration/runTests.js",

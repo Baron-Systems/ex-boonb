@@ -19,13 +19,13 @@ import { checkArgs, OP_GIT_CHECK, OP_HOSTKEY_PIN, OP_KEY_CREATE, OP_KEY_DELETE }
 import { BaronError } from '../../src/core/errors';
 import { ED25519, ED25519_FP } from './hostKeys.test';
 
-const pub: AppInput = { name: 'my_app', title: 'My App', repoUrl: 'https://github.com/example/my_app', defaultBranch: 'main', visibility: 'public', auth: 'none' };
-const priv: AppInput = { name: 'secret_app', title: 'Secret', repoUrl: 'git@git.example.com:team/secret_app.git', defaultBranch: 'develop', visibility: 'private', auth: 'deployKey' };
+const pub: AppInput = { name: 'my_app', variant: 'Default', title: 'My App', repoUrl: 'https://github.com/example/my_app', defaultBranch: 'main', visibility: 'public', auth: 'none' };
+const priv: AppInput = { name: 'secret_app', variant: 'Default', title: 'Secret', repoUrl: 'git@git.example.com:team/secret_app.git', defaultBranch: 'develop', visibility: 'private', auth: 'deployKey' };
 const SHA = 'a'.repeat(40);
 
 suite('4b: application model', () => {
   test('git URLs: https, ssh://, scp-like accepted', () => {
-    const a = parseGitUrl('https://github.com/frappe/erpnext');
+    const a = parseGitUrl('https://github.com/Baron-Systems/erp');
     assert.ok(!('error' in a) && a.transport === 'https' && a.host === 'github.com');
     const b = parseGitUrl('git@github.com:Org/app.git');
     assert.ok(!('error' in b) && b.transport === 'ssh' && b.user === 'git' && b.port === 22);
@@ -65,9 +65,11 @@ suite('4b: application model', () => {
     assert.throws(() => validateAppInput({ ...pub, name: 'My-App' }), /Python package name/);
   });
 
-  test('the only template is the official ERPNext; no Baron repositories are invented', () => {
-    assert.deepEqual(APP_TEMPLATES.map((t) => [t.name, t.repoUrl, t.defaultBranch]), [['erpnext', 'https://github.com/frappe/erpnext', 'version-16']]);
-    assert.ok(!APP_TEMPLATES.some((t) => /baron/i.test(t.repoUrl)));
+  test('the only template is Baron ERP (Baron-Systems/erp @ trade); no external application is offered by default', () => {
+    assert.deepEqual(APP_TEMPLATES.map((t) => [t.name, t.variant, t.title, t.repoUrl, t.defaultBranch, t.auth]), [['erpnext', 'Trade', 'Baron ERP', 'https://github.com/Baron-Systems/erp', 'trade', 'none']]);
+    assert.ok(APP_TEMPLATES.every((t) => t.repoUrl.startsWith('https://github.com/Baron-Systems/')), 'templates come only from Baron Systems');
+    assert.ok(!APP_TEMPLATES.some((t) => /github\.com\/frappe\//.test(t.repoUrl)), 'no upstream/external apps');
+    APP_TEMPLATES.forEach((t) => assert.doesNotThrow(() => validateAppInput(t)));
   });
 });
 
@@ -86,6 +88,7 @@ suite('4b: application store', () => {
     const a = await s.add(pub);
     assert.match(a.id, /^app-[0-9a-f]{16}$/);
     await assert.rejects(s.add(pub), (e: unknown) => e instanceof BaronError && /already registered/.test(e.message));
+    await assert.rejects(s.add({ ...pub, variant: 'default' }), /already registered/, 'variant comparison is case-insensitive');
     const b = await s.add(priv);
     await s.update(b.id, { ...priv, defaultBranch: 'main', pinnedCommit: SHA });
     assert.equal(s.get(b.id)!.pinnedCommit, SHA);
@@ -122,11 +125,71 @@ suite('4b: application store', () => {
     const doc = JSON.parse(exported);
     doc.apps.push({ ...pub, name: 'evil', repoUrl: 'https://u:p@github.com/x/y' });
     const rep = await t.importJson(JSON.stringify(doc));
-    assert.deepEqual(rep.added, ['secret_app']);
-    assert.deepEqual(rep.skipped.map((x) => x.name).sort(), ['evil', 'my_app']);
+    assert.deepEqual(rep.added, ['secret_app — Default']);
+    assert.deepEqual(rep.skipped.map((x) => x.name).sort(), ['evil — Default', 'my_app — Default']);
     assert.equal(t.list().find((x) => x.name === 'my_app')!.title, 'local copy', 'existing entry not overwritten');
     await assert.rejects(t.importJson('{"format":"other"}'), /Not a Baron/);
     await fs.rm(dir2, { recursive: true, force: true });
+  });
+});
+
+suite('4c-pre: application variants (schema v2)', () => {
+  let dir: string;
+  setup(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'baron-variants-'));
+  });
+  teardown(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const official: AppInput = { name: 'erpnext', variant: 'Upstream', title: 'ERP (local test copy)', repoUrl: 'git@git.example.invalid:test/erp_upstream.git', defaultBranch: 'main', visibility: 'private', auth: 'deployKey' };
+  const baron: AppInput = { name: 'erpnext', variant: 'Trade', title: 'Baron ERP', repoUrl: 'https://github.com/Baron-Systems/erp', defaultBranch: 'trade', visibility: 'public', auth: 'none' };
+
+  test('several variants of one package coexist, each with its own id; (name, variant) stays unique', async () => {
+    const s = new AppStore(dir);
+    await s.load();
+    const a = await s.add(official);
+    const b = await s.add(baron);
+    assert.notEqual(a.id, b.id);
+    assert.deepEqual(s.list().map((x) => `${x.name}/${x.variant}`), ['erpnext/Trade', 'erpnext/Upstream']);
+    await assert.rejects(s.add({ ...baron, repoUrl: 'https://github.com/x/y' }), /already registered/);
+    await s.update(b.id, { ...baron, defaultBranch: 'develop' });
+    assert.equal(s.get(a.id)!.defaultBranch, 'main', 'editing one variant never touches another');
+    await assert.rejects(s.update(b.id, { ...baron, variant: 'upstream' }), /already registered/, 'cannot rename into an existing variant');
+  });
+
+  test('backward compatible: a v1 apps.json migrates to v2 keeping ids (deploy keys still match)', async () => {
+    await fs.writeFile(path.join(dir, 'apps.json'), JSON.stringify({ schemaVersion: 1, apps: [
+      { id: 'app-0123456789abcdef', name: 'erpnext', title: 'Baron ERP', repoUrl: 'https://github.com/Baron-Systems/erp', defaultBranch: 'trade', visibility: 'public', auth: 'none', createdAt: 'x', updatedAt: 'x' },
+    ] }));
+    const s = new AppStore(dir);
+    const rep = await s.load();
+    assert.equal(rep.migratedFrom, 1);
+    assert.deepEqual(s.list().map((x) => [x.id, x.variant]), [['app-0123456789abcdef', 'Default']]);
+    assert.equal(JSON.parse(await fs.readFile(path.join(dir, 'apps.json'), 'utf8')).schemaVersion, 2);
+    await s.add(baron);
+    assert.equal(s.list().length, 2);
+  });
+
+  test('imports: v1 export files still import (variant Default); v2 round-trips variants', async () => {
+    const s = new AppStore(dir);
+    await s.load();
+    const v1 = JSON.stringify({ format: EXPORT_FORMAT, version: 1, apps: [{ name: 'my_app', title: 'x', repoUrl: 'https://github.com/x/my_app', defaultBranch: 'main', visibility: 'public', auth: 'none' }] });
+    assert.deepEqual((await s.importJson(v1)).added, ['my_app — Default']);
+    await s.add(official);
+    await s.add(baron);
+    const dir2 = await fs.mkdtemp(path.join(os.tmpdir(), 'baron-variants2-'));
+    const t = new AppStore(dir2);
+    await t.load();
+    const rep = await t.importJson(s.exportJson());
+    assert.deepEqual(rep.added.sort(), ['erpnext — Trade', 'erpnext — Upstream', 'my_app — Default']);
+    await fs.rm(dir2, { recursive: true, force: true });
+  });
+
+  test('variant labels are validated', () => {
+    assert.throws(() => validateAppInput({ ...official, variant: '' }), /Variant/);
+    assert.throws(() => validateAppInput({ ...official, variant: 'x'.repeat(41) }), /Variant/);
+    assert.doesNotThrow(() => validateAppInput({ ...official, variant: 'Trade (v2)' }));
   });
 });
 
@@ -219,7 +282,7 @@ suite('4b: server scripts and operations', () => {
   });
 
   test('operation arguments are strictly validated', () => {
-    assert.equal(checkArgs(OP_GIT_CHECK, ['https://github.com/frappe/erpnext', 'version-16', '', '', 'erpnext']), undefined);
+    assert.equal(checkArgs(OP_GIT_CHECK, ['https://github.com/Baron-Systems/erp', 'trade', '', '', 'erpnext']), undefined);
     assert.equal(checkArgs(OP_GIT_CHECK, ['git@192.168.122.147:/srv/git/demo.git', 'main', SHA, 'app-0123456789abcdef', 'demo_app']), undefined);
     assert.ok(checkArgs(OP_GIT_CHECK, ['--upload-pack=id', 'main', '', '', 'x_y']));
     assert.ok(checkArgs(OP_GIT_CHECK, ['https://github.com/a/b', '-x', '', '', 'x_y']));

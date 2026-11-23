@@ -13,6 +13,8 @@ export interface FrameworkFacts {
 
 export interface AppFacts {
   name: string;
+  /** Variant label of the registry entry (for conflict messages). */
+  variant?: string;
   version?: string;
   requiresPython?: string;
   frappeDependencies: Record<string, string>;
@@ -46,8 +48,15 @@ export function evaluateCompat(fw: FrameworkFacts, apps: AppFacts[], rt: Runtime
 
   // Duplicates / framework as app
   for (const n of new Set(names)) {
-    if (names.filter((x) => x === n).length > 1) {
-      errors.push({ app: n, message: `"${n}" is selected more than once.` });
+    const same = apps.filter((x) => x.name === n);
+    if (same.length > 1) {
+      const variants = same.map((x) => x.variant).filter(Boolean);
+      errors.push({
+        app: n,
+        message: variants.length === same.length && new Set(variants).size === variants.length
+          ? `Conflicting variants of the same application "${n}" are selected: ${variants.map((v) => `"${v}"`).join(' and ')}. A profile can contain only one variant of an application — choose one.`
+          : `"${n}" is selected more than once.`,
+      });
     }
   }
   if (names.includes('frappe')) {

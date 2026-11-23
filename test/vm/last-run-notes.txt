@@ -1,6 +1,6 @@
 fixture on baron-test-docker:
-cd1c451eb016b0ba04ed8b1fe6cacc40923ba9640c7a88d51f265c919b50c053
-ffb46f9dcabfca212f31efe8c95d730ce0b5ebe60d2a986f6150bb8fdd8e6aa7
+2a04ec15a949090309796b14ccd0f9e791908d9e99053b14415636dba55606ff
+c80751c60af2089da8c14584626dfc7bc229cd40e8c1012697733c1319356a27
 orphan_vol
 old-tool exited
 site-b-worker running
@@ -10,9 +10,9 @@ infra-db running
 
 A2 preflight: os=pass (Ubuntu 24.04.5 LTS); arch=pass (x86_64); cpu=pass (2 core(s) — Intel(R) Xeon(R) W-2135 CPU @ 3.70GHz); ram=warn (3.8 GB total, 3.2 GB available); swap=warn (none); disk=warn (25.0 GB free of 28.0 GB on / (Docker data: /var/lib/docker)); docker=pass (server 29.10.0); compose=pass (5.8.0); storage=pass (overlayfs); networks=info (6 network(s), 3 user-defined); containers=info (3 running / 4 total, 2 volume(s), 4 image(s)); user=info (baron (uid 1000), in docker group, in sudo group); ports=pass (free); proxy=info (site-a-web (container nginx:1.27-alpine, running)); databases=info (infra-db (container mariadb:11.4, running)); time=pass (synchronised, Etc/UTC)
 
-A3 docker 29.10.0; containers: old-tool[exited], site-b-worker[running cpu=0.05% mem=460KiB / 3.824GiB], site-a-web[running cpu=0.00% mem=3.023MiB / 3.824GiB], infra-db[running cpu=0.04% mem=83.2MiB / 3.824GiB]
+A3 docker 29.10.0; containers: old-tool[exited], site-b-worker[running cpu=0.07% mem=456KiB / 3.824GiB], site-a-web[running cpu=0.00% mem=3.047MiB / 3.824GiB], infra-db[running cpu=0.02% mem=83.25MiB / 3.824GiB]
 
-A4 live update latency: stop seen after 4269ms, start after 4525ms
+A4 live update latency: stop seen after 4521ms, start after 4525ms
 
 A5 impact infra-db stop: level=shared; groups=project: site-b, project: site-a; effects=infra-db (mariadb:11.4) will be unavailable. | SHARED: containers of other groups use it via shared networks — project: site-b; project: site-a. | Restart policy "unless-stopped": it stays stopped until you start it.
 
@@ -37,7 +37,7 @@ B2 wrong sudo password → audit failed: Sorry, try again.
 sudo: no password was provided
 sudo: 1 incorrect password attempt
 
-B3 job docker-install-20261123161029-qwusdg: SSH sessions killed (killed (admin session dropped too: 255)); job status right after drop: running
+B3 job docker-install-20261123171825-5et81s: SSH sessions killed (killed (admin session dropped too: 255)); job status right after drop: running
 
 B3 job result:
 done
@@ -54,14 +54,14 @@ Engine 29.10.0
 Docker Compose version v5.8.0
 baron sudo docker
 active
--rwx------ 1 root root 2934 Nov 23 16:10 /opt/baron/jobs/docker-install-20261123161029-qwusdg/run.sh
+-rwx------ 1 root root 2934 Nov 23 17:18 /opt/baron/jobs/docker-install-20261123171825-5et81s/run.sh
 
 
 B4 preflight after install: docker=server 29.10.0; compose=5.8.0
 
 C3 audit.jsonl (25 entries), server job files and auth.log contain no secrets.
 auth.log sample:
-2026-11-23T16:10:29.218938+00:00 baron-test-clean sudo:    baron : PWD=/home/baron ; USER=root ; COMMAND=/usr/bin/bash --noprofile --norc -c 'exec 0</dev/null#012set -eu#012JOB="$1"; SSH_USER="$2"; ADD_GROUP="$3"#012if [ "$(id -u)" != 0 ]; then echo "must run as root" >&2; exit 20; fi#012DIR="/opt/baron/jobs/$JOB"#012if [ -e "$DIR" ]; then echo "job $JOB already exists" >&2; exit 21; fi#012install -d -m 0755 /opt/baron /opt/baron/jobs#012install -d -m 0755 "$DIR"#012cat > "$DIR/run.sh" <<\'BARON_INSTALLER_EOF\'#012#!/bin/bash#012set -Eeuo pipefail#012export DEBIAN_FRONTEND=noninteractive LC_ALL=C#012DIR="$(cd "$(dirname "$0")" && pwd)"#012SSH_USER="$1"; ADD_GROUP="$2"#012finish() { rc=$?; echo "$rc" > "$DIR/exit_code"; if [ "$rc" = 0 ]; then echo done > "$DIR/status"; else echo failed > "$DIR/status"; fi; echo "== finished with exit code $rc"; }#012trap finish EXIT#012umask 022#012echo running > "$DIR/status"#012step() { echo; echo "== STEP $1"; }#012#012step "1/8 checks"#012. /etc/os-release#012if [
-2026-11-23T16:10:31.643314+00:00 baron-test-clean sudo:    baron : PWD=/home/baron ; USER=root ; COMMAND=/usr/bin/pkill -KILL -u baron -f 'sshd: baron'
-2026-11-23T16:17:08.758312+00:00 baron-test-clean sudo:    baron : PWD=/home/baron ; USER=root ; COMMAND=/usr/bin/grep -h COMMAND= /var/log/auth.log
+2026-11-23T17:18:25.798625+00:00 baron-test-clean sudo:    baron : PWD=/home/baron ; USER=root ; COMMAND=/usr/bin/bash --noprofile --norc -c 'exec 0</dev/null#012set -eu#012JOB="$1"; SSH_USER="$2"; ADD_GROUP="$3"#012if [ "$(id -u)" != 0 ]; then echo "must run as root" >&2; exit 20; fi#012DIR="/opt/baron/jobs/$JOB"#012if [ -e "$DIR" ]; then echo "job $JOB already exists" >&2; exit 21; fi#012install -d -m 0755 /opt/baron /opt/baron/jobs#012install -d -m 0755 "$DIR"#012cat > "$DIR/run.sh" <<\'BARON_INSTALLER_EOF\'#012#!/bin/bash#012set -Eeuo pipefail#012export DEBIAN_FRONTEND=noninteractive LC_ALL=C#012DIR="$(cd "$(dirname "$0")" && pwd)"#012SSH_USER="$1"; ADD_GROUP="$2"#012finish() { rc=$?; echo "$rc" > "$DIR/exit_code"; if [ "$rc" = 0 ]; then echo done > "$DIR/status"; else echo failed > "$DIR/status"; fi; echo "== finished with exit code $rc"; }#012trap finish EXIT#012umask 022#012echo running > "$DIR/status"#012step() { echo; echo "== STEP $1"; }#012#012step "1/8 checks"#012. /etc/os-release#012if [
+2026-11-23T17:18:28.239888+00:00 baron-test-clean sudo:    baron : PWD=/home/baron ; USER=root ; COMMAND=/usr/bin/pkill -KILL -u baron -f 'sshd: baron'
+2026-11-23T17:25:40.941382+00:00 baron-test-clean sudo:    baron : PWD=/home/baron ; USER=root ; COMMAND=/usr/bin/grep -h COMMAND= /var/log/auth.log
 

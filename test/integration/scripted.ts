@@ -1,7 +1,8 @@
 import type { InputOptions, PickItem, Prompter } from '../../src/ui/prompter';
 import type { CancelToken } from '../../src/transport/ssh/process';
 
-export type Answer = string | boolean | undefined | { pick: unknown } | { pickMany: 'all' | string[] };
+/** `{ keep: true }` accepts the value the form pre-filled (e.g. from a template). */
+export type Answer = string | boolean | undefined | { keep: true } | { pick: unknown } | { pickMany: 'all' | string[] };
 
 const NEVER: CancelToken = { isCancellationRequested: false, onCancellationRequested: () => ({ dispose: () => undefined }) };
 
@@ -30,7 +31,7 @@ export class ScriptedPrompter implements Prompter {
     if (a === undefined) {
       return undefined;
     }
-    const v = String(a);
+    const v = typeof a === 'object' && a !== null && 'keep' in a ? (opts.value ?? '') : String(a);
     const err = opts.validate?.(v);
     if (err) {
       throw new Error(`Scripted value "${v}" failed validation at "${opts.title}": ${err}`);

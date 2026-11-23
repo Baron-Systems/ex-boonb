@@ -1,0 +1,33 @@
+From 07321c89e185f1da49cc9152ca84c587293e20ee Mon Sep 17 00:00:00 2001
+From: yousef tarda <youseftarda77@gmail.com>
+Date: Mon, 23 Nov 2026 18:34:05 +0200
+Subject: [PATCH] fix(version): set __version__ to 16.19.0 to match the actual
+ code base
+
+The last merge from upstream frappe/frappe version-16 was at 16.19.0
+(ba18090b1, merged in 022d1a5b7 on 2026-05-31). Commit b2f283b84 changed
+__version__ to 16.23.0 without merging any upstream code. This only
+corrects the version metadata; no framework code is changed.
+
+Note: backups created while __version__ was 16.23.0 will be reported as a
+downgrade by 'bench restore' (frappe.installer.is_downgrade) on 16.19.0.
+---
+ frappe/__init__.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/frappe/__init__.py b/frappe/__init__.py
+index 6e8af4d..54c620f 100644
+--- a/frappe/__init__.py
++++ b/frappe/__init__.py
+@@ -55,7 +55,7 @@ from .utils.jinja import (
+ 	render_template,
+ )
+ 
+-__version__ = "16.23.0"
++__version__ = "16.19.0"
+ __title__ = "Frappe Framework"
+ 
+ if TYPE_CHECKING:  # pragma: no cover
+-- 
+2.43.0
+

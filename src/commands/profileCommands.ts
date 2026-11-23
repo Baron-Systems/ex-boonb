@@ -1,5 +1,5 @@
 import { AppStore } from '../apps/AppStore';
-import { checkBranch, checkCommit, parseGitUrl } from '../apps/model';
+import { appLabel, checkBranch, checkCommit, parseGitUrl } from '../apps/model';
 import { BaronStateService } from '../baron/BaronStateService';
 import { ServerStore } from '../core/config/serverStore';
 import { BaronError } from '../core/errors';
@@ -62,7 +62,7 @@ export function renderProfile(rev: ProfileRevision, extra: string[] = []): strin
     `- version ${rev.framework.version ?? '?'} · requires-python ${rev.framework.requiresPython ?? '?'} · engines.node ${rev.framework.nodeEngine ?? '?'}`,
     '',
     `## Applications (install order)${rev.apps.length ? '' : ' — none'}`,
-    ...rev.apps.map((a, i) => `${i + 1}. **${a.name}** ${a.version ?? ''} — ${a.repoUrl} · \`${a.branch}\` @ \`${a.commit}\` · ${a.auth === 'deployKey' ? 'deploy key' : 'public'}` +
+    ...rev.apps.map((a, i) => `${i + 1}. **${a.name}**${a.variant ? ` (${a.variant})` : ''} ${a.version ?? ''} — ${a.repoUrl} · \`${a.branch}\` @ \`${a.commit}\` · ${a.auth === 'deployKey' ? 'deploy key' : 'public'}` +
       `\n   - requires-python ${a.requiresPython ?? '—'} · frappe-dependencies ${Object.entries(a.frappeDependencies).map(([k, v]) => `${k} ${v}`).join(', ') || '—'} · required_apps ${a.requiredApps.join(', ') || '—'}`),
     '',
     '## Runtime and builder (pinned)',
@@ -70,6 +70,7 @@ export function renderProfile(rev: ProfileRevision, extra: string[] = []): strin
     `- ${rev.builder.version} · ${rev.builder.arch}`,
     `- Base image ${rev.builder.baseImage}@${rev.builder.baseImageDigest}`,
     `- ${rev.builder.nodeTarball.file} sha256 ${rev.builder.nodeTarball.sha256}`,
+    ...(rev.builder.resolvedFrom ? [`- Resolved from: images \`${rev.builder.resolvedFrom.imageRegistry}\` · Node \`${rev.builder.resolvedFrom.nodeDistUrl}\` (sources are configurable; identity is the digest/sha256)`] : []),
     ...(rev.validation.warnings.length ? ['', '## Warnings', ...rev.validation.warnings.map((w) => `- ${w}`)] : []),
     '',
     'Immutable: this revision is never modified. Changes create a new revision. No credentials are stored in profiles.',
@@ -127,7 +128,7 @@ async function appVersionSpec(d: ProfileCommandDeps, p: Prompter, appId: string,
       { label: 'Specific commit…', value: 'commit' },
       { label: 'Other branch…', value: 'branch' },
     ],
-    { title: `${a.name} — version for this profile` },
+    { title: `${appLabel(a)} — version for this profile` },
   ));
   switch (choice) {
     case 'keep':
@@ -166,7 +167,7 @@ export async function newProfile(d: ProfileCommandDeps, arg: unknown): Promise<P
   const framework = await frameworkSpec(p);
   const registry = d.apps.list();
   const picked = registry.length
-    ? required(await p.pickMany(registry.map((x) => ({ label: x.name, description: `${x.visibility} · ${x.defaultBranch}`, detail: x.repoUrl, value: x.id })), { title: 'New Framework Profile (3/3): applications from the registry' }))
+    ? required(await p.pickMany(registry.map((x) => ({ label: appLabel(x), description: `${x.visibility} · ${x.defaultBranch}`, detail: x.repoUrl, value: x.id })), { title: 'New Framework Profile (3/3): applications from the registry (one variant per application)' }))
     : [];
   const appSpecs: AppSpec[] = [];
   for (const id of picked) {
@@ -238,7 +239,7 @@ export async function newRevision(d: ProfileCommandDeps, arg: unknown): Promise<
   const framework = await frameworkSpec(p, { repoUrl: prev.framework.repoUrl, branch: prev.framework.branch, commit: prev.framework.commit });
   const registry = d.apps.list();
   const keepIds = prev.apps.map((x) => x.appId).filter((id) => registry.some((r) => r.id === id));
-  const picked = required(await p.pickMany(registry.map((x) => ({ label: `${keepIds.includes(x.id) ? '● ' : ''}${x.name}`, description: x.defaultBranch, value: x.id })), { title: `${prev.name}: applications for revision ${prev.revision + 1}` }));
+  const picked = required(await p.pickMany(registry.map((x) => ({ label: `${keepIds.includes(x.id) ? '● ' : ''}${appLabel(x)}`, description: x.defaultBranch, value: x.id })), { title: `${prev.name}: applications for revision ${prev.revision + 1}` }));
   const specs: AppSpec[] = [];
   for (const id of picked) {
     const old = prev.apps.find((x) => x.appId === id);

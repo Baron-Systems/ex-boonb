@@ -14,8 +14,11 @@ export const DEFAULT_PYTHON = '3.14';
 export const DEFAULT_NODE_MAJOR = '24';
 
 export interface ProfileApp {
+  /** Registry id of the exact VARIANT that was selected (stable; also the deploy-key id on servers). */
   appId: string;
   name: string;
+  /** Variant label at selection time (display only; identity is appId + repoUrl + commit). Absent in older revisions. */
+  variant?: string;
   repoUrl: string;
   branch: string;
   commit: string;
@@ -41,6 +44,11 @@ export interface ProfileBuilder {
   baseImage: string;
   baseImageDigest: string;
   nodeTarball: { file: string; sha256: string };
+  /**
+   * Where the pins were resolved from (provenance only). NOT hashed: identity is content-addressed (digest, sha256), so
+   * switching to a faithful mirror or private registry keeps the same hash. Absent in revisions created before 0.4.1.
+   */
+  resolvedFrom?: { imageRegistry: string; nodeDistUrl: string };
 }
 
 export interface ProfileRevision {

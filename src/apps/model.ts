@@ -12,6 +12,11 @@ export interface AppDefinition {
   id: string;
   /** Python package / Frappe app name (verified against the repository structure by git.check). */
   name: string;
+  /**
+   * Variant label (schema v2), e.g. "Trade" or "POS". Several variants of the same package may be
+   * registered; (name, variant) is unique. Each variant has its own id, repository, branch, pin and deploy key.
+   */
+  variant: string;
   title: string;
   repoUrl: string;
   defaultBranch: string;
@@ -27,11 +32,22 @@ export interface AppDefinition {
 export type AppInput = Omit<AppDefinition, 'id' | 'createdAt' | 'updatedAt'>;
 
 export const APP_KEYS: readonly (keyof AppDefinition)[] = [
-  'id', 'name', 'title', 'repoUrl', 'defaultBranch', 'pinnedCommit', 'visibility', 'auth', 'notes', 'createdAt', 'updatedAt',
+  'id', 'name', 'variant', 'title', 'repoUrl', 'defaultBranch', 'pinnedCommit', 'visibility', 'auth', 'notes', 'createdAt', 'updatedAt',
 ];
 
 export const APP_ID_RE = /^[a-z0-9][a-z0-9-]{7,63}$/;
 const APP_NAME_RE = /^[a-z][a-z0-9_]{1,62}$/;
+const VARIANT_RE = /^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,39}$/;
+export const DEFAULT_VARIANT = 'Default';
+
+export interface AppKey {
+  name: string;
+  variant: string;
+}
+
+export function appLabel(a: AppKey): string {
+  return `${a.name} — ${a.variant}`;
+}
 const COMMIT_RE = /^[0-9a-f]{40}$/;
 /** Names reserved for the framework or Baron itself. */
 export const RESERVED_APP_NAMES = new Set(['frappe', 'bench', 'baron']);
@@ -124,7 +140,7 @@ export function checkCommit(c: string): string | undefined {
   return !v || COMMIT_RE.test(v) ? undefined : 'Pinned commit must be the full 40-character hexadecimal SHA (or empty).';
 }
 
-export function checkAppName(n: string, existing: readonly string[] = []): string | undefined {
+export function checkAppName(n: string): string | undefined {
   const v = n.trim();
   if (!APP_NAME_RE.test(v)) {
     return 'App name must be the Python package name: lowercase letters, digits and "_" (e.g. baron_hr).';
@@ -132,8 +148,17 @@ export function checkAppName(n: string, existing: readonly string[] = []): strin
   if (RESERVED_APP_NAMES.has(v)) {
     return v === 'frappe' ? 'The Frappe framework is chosen in a Framework Profile, not in Applications.' : `"${v}" is reserved.`;
   }
-  if (existing.includes(v)) {
-    return `An application named "${v}" is already registered.`;
+  return undefined;
+}
+
+/** Variant label validity + (name, variant) uniqueness (case-insensitive). */
+export function checkVariant(variant: string, name: string, existing: readonly AppKey[] = []): string | undefined {
+  const v = variant.trim();
+  if (!VARIANT_RE.test(v)) {
+    return 'Variant: 1–40 characters (letters, digits, space, . _ ( ) + -), e.g. "Trade" or "POS".';
+  }
+  if (existing.some((e) => e.name === name.trim() && e.variant.toLowerCase() === v.toLowerCase())) {
+    return `"${name.trim()} — ${v}" is already registered. Use another variant name.`;
   }
   return undefined;
 }
@@ -141,10 +166,11 @@ export function checkAppName(n: string, existing: readonly string[] = []): strin
 export class AppValidationError extends Error {}
 
 /** Full validation + normalisation. Throws AppValidationError listing all problems. */
-export function validateAppInput(input: AppInput, existingNames: readonly string[] = []): AppInput {
+export function validateAppInput(input: AppInput, existing: readonly AppKey[] = []): AppInput {
   const problems: string[] = [];
   const push = (m: string | undefined) => m && problems.push(m);
-  push(checkAppName(input.name ?? '', existingNames));
+  push(checkAppName(input.name ?? ''));
+  push(checkVariant(input.variant ?? '', input.name ?? '', existing));
   const url = parseGitUrl(input.repoUrl ?? '');
   if ('error' in url) {
     problems.push(url.error);
@@ -182,6 +208,7 @@ export function validateAppInput(input: AppInput, existingNames: readonly string
   const notes = input.notes?.trim();
   return {
     name: input.name.trim(),
+    variant: input.variant.trim(),
     title,
     repoUrl: input.repoUrl.trim(),
     defaultBranch: input.defaultBranch.trim(),
@@ -192,14 +219,19 @@ export function validateAppInput(input: AppInput, existingNames: readonly string
   };
 }
 
-/** Optional templates offered in "Add Application". Only well-known public apps — never invented Baron repositories. */
+/**
+ * Optional templates offered in "Add Application". Only Baron Systems' own approved sources: no external application is a
+ * default or required dependency. Any other repository can still be added manually ("Blank").
+ * Baron ERP keeps its upstream package name `erpnext` (that is what its repository contains); "Trade" is its variant.
+ */
 export const APP_TEMPLATES: readonly (AppInput & { label: string })[] = [
   {
-    label: 'ERPNext (official, version-16)',
+    label: 'Baron ERP — Trade (Baron-Systems/erp · trade)',
     name: 'erpnext',
-    title: 'ERPNext',
-    repoUrl: 'https://github.com/frappe/erpnext',
-    defaultBranch: 'version-16',
+    variant: 'Trade',
+    title: 'Baron ERP',
+    repoUrl: 'https://github.com/Baron-Systems/erp',
+    defaultBranch: 'trade',
     visibility: 'public',
     auth: 'none',
   },

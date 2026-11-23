@@ -9,7 +9,8 @@ import { Answer, ScriptedPrompter } from './scripted';
 /**
  * Phase 4c on a REAL VM (opt-in: npm run test:vm4c; reset VMs first).
  * baron-test-docker is both the deployment server (has Docker → base image digest) and the private Git server.
- * Also uses the real public repositories Baron-Systems/frappe (version-16+) and frappe/erpnext (version-16).
+ * Uses only Baron Systems' public repositories (Baron-Systems/frappe version-16+, Baron-Systems/erp trade) and local
+ * test repositories on the VM's git server — no external application repository is downloaded.
  */
 const VM = process.env.BARON_VM_TESTS === '1';
 const EXT_ID = 'baron-systems.baron-frappe-manager';
@@ -36,6 +37,8 @@ function vmsh(cmd: string, input?: string): string {
   const profileDirs = () => vmsh(`ls -A ${P}`).trim().split('\n').filter(Boolean).sort();
   const sha = (f: string) => vmsh(`sha256sum ${f}`).split(' ')[0];
   const newProfileScript = (name: string, apps: string[], perApp: Answer[], framework: Answer[] = [{ pick: 'head' }]): Answer[] => [name, ...framework, { pickMany: apps }, ...perApp];
+  /** Framework __version__ as currently published on GitHub (stays correct before/after the version-metadata fix). */
+  const fwVersion = () => /"([0-9.]+)"/.exec(vmsh('curl -fsS https://raw.githubusercontent.com/Baron-Systems/frappe/version-16%2B/frappe/__init__.py | grep __version__'))![1];
   const lastAudit = async (op: string) => (await api.audit.read(10_000)).filter((e) => e.op === op).pop();
 
   suiteSetup(async () => {
@@ -58,19 +61,24 @@ function vmsh(cmd: string, input?: string): string {
     api.setPrompter(new ScriptedPrompter([{ pick: 'password' }, pw(), true]));
     await vscode.commands.executeCommand('baron.server.prepare', sid);
     assert.equal(api.baron.get(sid)?.prepared, true);
-    // Registry: ERPNext (official) + private test apps on the VM's git server, each with an authorised deploy key.
-    api.setPrompter(new ScriptedPrompter([{ pick: 0 }, 'erpnext', 'ERPNext', 'https://github.com/frappe/erpnext', { pick: 'public' }, 'version-16', '']));
+    // Registry: Baron ERP from the default template (pre-filled values kept) + private test apps on the VM's git server
+    // (including a local ERP variant "Upstream (test)"), each with an authorised deploy key.
+    const keep = { keep: true } as const;
+    api.setPrompter(new ScriptedPrompter([{ pick: 0 }, keep, keep, keep, keep, { pick: 'public' }, keep, keep]));
     await vscode.commands.executeCommand('baron.apps.add');
-    ids.erpnext = api.apps.list().find((a) => a.name === 'erpnext')!.id;
+    ids.baronErp = api.apps.list().find((a) => a.name === 'erpnext' && a.variant === 'Trade')!.id;
     let first = true;
-    for (const n of ['demo_app', 'needs_erp', 'future_app', 'py_old', 'cyc_a', 'cyc_b']) {
-      api.setPrompter(new ScriptedPrompter([{ pick: -1 }, n, '', `git@${IP}:/srv/git/${n}.git`, { pick: 'private' }, 'main', '']));
+    for (const [n, repo, variant] of [
+      ['demo_app', 'demo_app', 'Default'], ['needs_erp', 'needs_erp', 'Default'], ['future_app', 'future_app', 'Default'],
+      ['py_old', 'py_old', 'Default'], ['cyc_a', 'cyc_a', 'Default'], ['cyc_b', 'cyc_b', 'Default'], ['erpnext', 'erp_upstream', 'Upstream (test)'],
+    ]) {
+      api.setPrompter(new ScriptedPrompter([{ pick: -1 }, n, variant, '', `git@${IP}:/srv/git/${repo}.git`, { pick: 'private' }, 'main', '']));
       await vscode.commands.executeCommand('baron.apps.add');
-      ids[n] = api.apps.list().find((a) => a.name === n)!.id;
+      ids[repo] = api.apps.list().find((a) => a.name === n && a.variant === variant)!.id;
       api.setPrompter(new ScriptedPrompter(first ? [{ pick: 'manual' }, process.env.BARON_VM_DOCKER_FP!, true, true] : [true]));
-      await vscode.commands.executeCommand('baron.apps.setupKey', { serverId: sid, appId: ids[n] });
+      await vscode.commands.executeCommand('baron.apps.setupKey', { serverId: sid, appId: ids[repo] });
       first = false;
-      const pub = vmsh(`cat /opt/baron/secrets/deploy/${ids[n]}.pub`).trim().split(' ').slice(0, 2).join(' ');
+      const pub = vmsh(`cat /opt/baron/secrets/deploy/${ids[repo]}.pub`).trim().split(' ').slice(0, 2).join(' ');
       asRoot(`echo 'restrict ${pub}' >> /srv/git/.ssh/authorized_keys`);
     }
   });
@@ -92,20 +100,45 @@ function vmsh(cmd: string, input?: string): string {
     notes.push(`1 builder: arch ${b.arch}; ${b.baseImage}@${b.baseImageDigest}; ${b.nodeFile} sha256 ${b.nodeSha256} (== independent checks)`);
   });
 
-  test('2a REAL finding: Baron frappe version-16+ (16.23.0) + ERPNext version-16 (needs frappe >=16.60.0) is refused', async () => {
-    api.setPrompter(new ScriptedPrompter(newProfileScript('v16 with erpnext', ['erpnext'], [{ pick: 'head' }])));
+  test('1b configurable sources: a private registry we host gives the same pins; invalid/missing sources fail loudly', async () => {
+    const cfg = () => vscode.workspace.getConfiguration('baron');
+    // A private registry on the VM (registry:2 on 127.0.0.1:5000) holding a faithful copy of the official image index.
+    vmsh('docker run -d --name baron-test-registry -p 127.0.0.1:5000:5000 registry:2 >/dev/null && sleep 2 && docker buildx imagetools create -t localhost:5000/mirror/python:3.14-slim-trixie docker.io/library/python:3.14-slim-trixie >/dev/null 2>&1');
+    try {
+      const hub = await api.profiles.resolveBuilder(sid);
+      await cfg().update('sources.imageRegistry', 'localhost:5000/mirror', vscode.ConfigurationTarget.Global);
+      const priv = await api.profiles.resolveBuilder(sid);
+      assert.deepEqual(priv.errors, []);
+      assert.equal(priv.resolvedFrom.imageRegistry, 'localhost:5000/mirror');
+      assert.equal(priv.baseImageDigest, hub.baseImageDigest, 'faithful mirror → same index digest → same profile hash');
+
+      await cfg().update('sources.imageRegistry', 'localhost:5000/empty', vscode.ConfigurationTarget.Global);
+      const missing = await api.profiles.resolveBuilder(sid);
+      assert.match(missing.errors[0], /was not found in the registry localhost:5000\/empty/);
+
+      await cfg().update('sources.imageRegistry', 'https://localhost:5000', vscode.ConfigurationTarget.Global);
+      await assert.rejects(api.profiles.resolveBuilder(sid, undefined, undefined, true), /Invalid build sources/, 'never silently falls back to Docker Hub');
+      notes.push(`1b sources: docker.io/library → ${hub.baseImageDigest}; private localhost:5000/mirror → ${priv.baseImageDigest} (equal); empty registry → "${missing.errors[0]}"; invalid value → refused before any remote call`);
+    } finally {
+      await cfg().update('sources.imageRegistry', undefined, vscode.ConfigurationTarget.Global);
+      vmsh('docker rm -f baron-test-registry >/dev/null 2>&1; docker image rm registry:2 >/dev/null 2>&1; true');
+    }
+  });
+
+  test('2a an ERP variant that needs frappe >=16.60.0 (local test repo) is refused with Baron frappe version-16+', async () => {
+    api.setPrompter(new ScriptedPrompter(newProfileScript('v16 with erpnext', ['erpnext — Upstream (test)'], [{ pick: 'head' }])));
     await vscode.commands.executeCommand('baron.profiles.new', { serverId: sid });
     const doc = vscode.workspace.textDocuments.filter((d) => d.uri.scheme === 'baron-doc' && d.getText().includes('Profile "v16 with erpnext" cannot be saved')).pop();
     assert.ok(doc);
-    const fwVersion = vmsh('curl -fsS https://raw.githubusercontent.com/Baron-Systems/frappe/version-16%2B/frappe/__init__.py | grep __version__').trim();
-    const erpDep = vmsh('curl -fsS https://raw.githubusercontent.com/frappe/erpnext/version-16/pyproject.toml | grep -A1 frappe-dependencies | tail -1').trim();
-    assert.match(doc.getText(), /\*\*erpnext\*\* — erpnext requires frappe >=16\.60\.0,<17\.0\.0; the framework is 16\.23\.0/);
+    const fwLine = vmsh('curl -fsS https://raw.githubusercontent.com/Baron-Systems/frappe/version-16%2B/frappe/__init__.py | grep __version__').trim();
+    const erpDep = asRoot('sudo -u git git -C /srv/git/erp_upstream.git show main:pyproject.toml | grep -A1 frappe-dependencies | tail -1').trim();
+    assert.ok(doc.getText().includes(`**erpnext** — erpnext requires frappe >=16.60.0,<17.0.0; the framework is ${fwVersion()}.`));
     assert.ok(!profileDirs().includes('p-v16-with-erpnext'));
-    notes.push(`2a independent sources: Baron-Systems/frappe version-16+ ${fwVersion}; erpnext version-16 ${erpDep} → Baron refused: ${doc.getText().split('\n').find((l) => l.startsWith('- **erpnext'))}`);
+    notes.push(`2a independent sources: Baron-Systems/frappe version-16+ ${fwLine}; local erp_upstream ${erpDep} → Baron refused: ${doc.getText().split('\n').find((l) => l.startsWith('- **erpnext'))}`);
   });
 
   test('2b create "v16 standard": Baron frappe version-16+ + private demo_app → immutable rev-1', async () => {
-    api.setPrompter(new ScriptedPrompter([...newProfileScript('v16 standard', ['demo_app'], [{ pick: 'head' }]), true]));
+    api.setPrompter(new ScriptedPrompter([...newProfileScript('v16 standard', ['demo_app — Default'], [{ pick: 'head' }]), true]));
     await vscode.commands.executeCommand('baron.profiles.new', { serverId: sid });
     const list = await api.profiles.list(sid);
     const p = list.find((x) => x.id === 'p-v16-standard')!;
@@ -116,39 +149,46 @@ function vmsh(cmd: string, input?: string): string {
     assert.equal(r.framework.repoUrl, 'https://github.com/Baron-Systems/frappe');
     assert.equal(r.framework.branch, 'version-16+');
     assert.equal(r.framework.commit, lsRemote('https://github.com/Baron-Systems/frappe', 'version-16+'), 'framework commit = branch head (independent ls-remote)');
-    assert.equal(r.framework.version, '16.23.0');
+    assert.equal(r.framework.version, fwVersion());
     assert.equal(r.apps.find((a) => a.name === 'demo_app')!.commit, gitRev('demo_app', 'main'));
     assert.match(vmsh(`stat -c '%U %a' ${P}/p-v16-standard/rev-1.json`), /^baron 440/);
     notes.push(`2b v16 standard rev1: framework ${r.framework.version} @ ${r.framework.commit}; ${r.apps.map((a) => `${a.name} ${a.version ?? ''} @ ${a.commit.slice(0, 12)}`).join(', ')}; python ${r.runtime.python}, node ${r.runtime.node}; hash ${r.hash}; warnings: ${r.validation.warnings.length ? r.validation.warnings.join(' | ') : 'none'}`);
   });
 
-  test('2c Baron ERP (Baron-Systems/erp @ trade) through the real pipeline: registrable, checks pass, profile with Baron frappe saves', async () => {
-    // Test environment only: the TEST registry's "erpnext" entry is pointed at Baron ERP, then restored.
-    const official = api.apps.require(ids.erpnext);
-    await api.apps.update(official.id, { ...official, title: 'Baron ERP', repoUrl: 'https://github.com/Baron-Systems/erp', defaultBranch: 'trade' });
-    try {
-      api.setPrompter(new ScriptedPrompter([]));
-      await vscode.commands.executeCommand('baron.apps.check', { serverId: sid, appId: ids.erpnext });
-      const c = api.access.lastCheck(sid, ids.erpnext)!;
-      assert.equal(c.ok, true, JSON.stringify(c.errors));
-      assert.equal(c.target, lsRemote('https://github.com/Baron-Systems/erp', 'trade'));
-      api.setPrompter(new ScriptedPrompter([...newProfileScript('v16 baron erp', ['erpnext'], [{ pick: 'head' }]), true]));
-      await vscode.commands.executeCommand('baron.profiles.new', { serverId: sid });
-      const p = (await api.profiles.list(sid)).find((x) => x.id === 'p-v16-baron-erp');
-      if (!p) {
-        const doc = vscode.workspace.textDocuments.filter((d) => d.uri.scheme === 'baron-doc' && d.getText().includes('"v16 baron erp" cannot be saved')).pop();
-        notes.push(`2c NOT SAVED:\n${doc?.getText()}`);
-      }
-      assert.ok(p, 'Baron ERP profile saved');
-      const erp = p.latest!.apps[0];
-      assert.equal(erp.repoUrl, 'https://github.com/Baron-Systems/erp');
-      assert.equal(erp.branch, 'trade');
-      assert.deepEqual(p.integrity['1'], []);
-      notes.push(`2c Baron ERP: git.check ok (target ${c.target}); metadata version ${erp.version}, requires-python ${erp.requiresPython}, frappe-dependencies ${JSON.stringify(erp.frappeDependencies)}, required_apps ${JSON.stringify(erp.requiredApps)}; profile "v16 baron erp" saved with framework ${p.latest!.framework.version} @ ${p.latest!.framework.commit.slice(0, 12)}, hash ${p.latest!.hash}; warnings: ${p.latest!.validation.warnings.join(' | ') || 'none'}`);
-    } finally {
-      await api.apps.update(official.id, { ...official });
+  test('2c Baron ERP (default template: Baron-Systems/erp @ trade, variant Trade): checks pass, profile with Baron frappe saves', async () => {
+    const baronErp = api.apps.require(ids.baronErp);
+    assert.deepEqual([baronErp.name, baronErp.variant, baronErp.title, baronErp.repoUrl, baronErp.defaultBranch], ['erpnext', 'Trade', 'Baron ERP', 'https://github.com/Baron-Systems/erp', 'trade']);
+    assert.notEqual(baronErp.id, ids.erp_upstream, 'its own identity, separate from the other erpnext variant');
+    api.setPrompter(new ScriptedPrompter([]));
+    await vscode.commands.executeCommand('baron.apps.check', { serverId: sid, appId: baronErp.id });
+    const c = api.access.lastCheck(sid, baronErp.id)!;
+    assert.equal(c.ok, true, JSON.stringify(c.errors));
+    assert.equal(c.target, lsRemote('https://github.com/Baron-Systems/erp', 'trade'));
+    api.setPrompter(new ScriptedPrompter([...newProfileScript('v16 baron erp', ['erpnext — Trade'], [{ pick: 'head' }]), true]));
+    await vscode.commands.executeCommand('baron.profiles.new', { serverId: sid });
+    const p = (await api.profiles.list(sid)).find((x) => x.id === 'p-v16-baron-erp');
+    if (!p) {
+      const doc = vscode.workspace.textDocuments.filter((d) => d.uri.scheme === 'baron-doc' && d.getText().includes('"v16 baron erp" cannot be saved')).pop();
+      notes.push(`2c NOT SAVED:\n${doc?.getText()}`);
     }
-    assert.equal(api.apps.require(ids.erpnext).repoUrl, 'https://github.com/frappe/erpnext', 'test registry restored');
+    assert.ok(p, 'Baron ERP profile saved');
+    const erp = p.latest!.apps[0];
+    assert.equal(erp.appId, baronErp.id, 'profile references the selected VARIANT');
+    assert.equal(erp.variant, 'Trade');
+    assert.equal(erp.repoUrl, 'https://github.com/Baron-Systems/erp');
+    assert.deepEqual(p.integrity['1'], []);
+    notes.push(`2c Baron ERP — Trade: git.check ok (target ${c.target}); version ${erp.version}, requires-python ${erp.requiresPython}, frappe-dependencies ${JSON.stringify(erp.frappeDependencies)}; profile "v16 baron erp" saved with framework ${p.latest!.framework.version} @ ${p.latest!.framework.commit.slice(0, 12)}, appId ${erp.appId} (variant ${erp.variant}), hash ${p.latest!.hash}; warnings: ${p.latest!.validation.warnings.join(' | ') || 'none'}`);
+  });
+
+  test('2d selecting both erpnext variants (Trade + Upstream (test)) in one profile is a named conflict; nothing is saved', async () => {
+    const before = profileDirs();
+    api.setPrompter(new ScriptedPrompter(newProfileScript('v16 both erps', ['erpnext — Trade', 'erpnext — Upstream (test)'], [{ pick: 'head' }, { pick: 'head' }])));
+    await vscode.commands.executeCommand('baron.profiles.new', { serverId: sid });
+    const doc = vscode.workspace.textDocuments.filter((d) => d.uri.scheme === 'baron-doc' && d.getText().includes('Profile "v16 both erps" cannot be saved')).pop();
+    assert.ok(doc);
+    assert.match(doc.getText(), /Conflicting variants of the same application "erpnext" are selected: "Trade" and "Upstream \(test\)"/);
+    assert.deepEqual(profileDirs(), before);
+    notes.push(`2d both variants: ${doc.getText().split('\n').filter((l) => l.startsWith('- **erpnext')).join(' / ')}`);
   });
 
   test('3 incompatible or invalid selections are refused before saving — each error names the app', async () => {
@@ -161,7 +201,7 @@ function vmsh(cmd: string, input?: string): string {
       ['bad commit', ['demo_app'], [{ pick: 'commit' }, gitRev('demo_app', 'dev')], /demo_app/],
     ];
     for (const [name, apps, per, culprit] of cases) {
-      api.setPrompter(new ScriptedPrompter(newProfileScript(name, apps, per)));
+      api.setPrompter(new ScriptedPrompter(newProfileScript(name, apps.map((a) => `${a} — Default`), per)));
       await vscode.commands.executeCommand('baron.profiles.new', { serverId: sid });
       const doc = vscode.workspace.textDocuments.filter((d) => d.uri.scheme === 'baron-doc' && d.getText().includes(`Profile "${name}" cannot be saved`)).pop();
       assert.ok(doc, `failure report shown for ${name}`);
@@ -221,11 +261,11 @@ function vmsh(cmd: string, input?: string): string {
     assert.ok(v.drift.some((x) => x.app === 'demo_app' && x.kind === 'registry-changed'));
     assert.ok(v.drift.filter((x) => x.kind === 'ok').length >= 2, 'pinned commits still reachable');
     // Nothing to change → nothing saved
-    api.setPrompter(new ScriptedPrompter([{ pick: 'keep' }, { pickMany: ['● demo_app'] }, { pick: 'keep' }]));
+    api.setPrompter(new ScriptedPrompter([{ pick: 'keep' }, { pickMany: ['● demo_app — Default'] }, { pick: 'keep' }]));
     await vscode.commands.executeCommand('baron.profiles.newRevision', { serverId: sid, profileId: 'p-v16-standard' });
     assert.deepEqual(vmsh(`ls ${P}/p-v16-standard`).trim().split('\n'), ['rev-1.json']);
     // Explicitly adopt the registry change
-    api.setPrompter(new ScriptedPrompter([{ pick: 'keep' }, { pickMany: ['● demo_app'] }, { pick: 'head' }, true]));
+    api.setPrompter(new ScriptedPrompter([{ pick: 'keep' }, { pickMany: ['● demo_app — Default'] }, { pick: 'head' }, true]));
     await vscode.commands.executeCommand('baron.profiles.newRevision', { serverId: sid, profileId: 'p-v16-standard' });
     const p = (await api.profiles.list(sid)).find((x) => x.id === 'p-v16-standard')!;
     assert.deepEqual(p.revisions, [1, 2]);
@@ -239,7 +279,7 @@ function vmsh(cmd: string, input?: string): string {
   test('7 identical content under another name → identical hash (image reuse key)', async () => {
     const r1 = await api.profiles.read(sid, 'p-v16-standard', 1);
     const demo = r1.apps.find((a) => a.name === 'demo_app')!;
-    api.setPrompter(new ScriptedPrompter([...newProfileScript('v16 copy', ['demo_app'], [{ pick: 'branch' }, 'main'], [{ pick: 'pin' }, r1.framework.commit]), true]));
+    api.setPrompter(new ScriptedPrompter([...newProfileScript('v16 copy', ['demo_app — Default'], [{ pick: 'branch' }, 'main'], [{ pick: 'pin' }, r1.framework.commit]), true]));
     // demo_app on branch main head == rev-1 commit (main did not move)
     await vscode.commands.executeCommand('baron.profiles.new', { serverId: sid });
     const copy = (await api.profiles.list(sid)).find((x) => x.id === 'p-v16-copy')!.latest!;
