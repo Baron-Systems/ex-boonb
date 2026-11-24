@@ -19,9 +19,10 @@ export function sudoersFor(user: string): string {
 }
 
 /**
- * Install or upgrade (root). "$1" base64 helper source, "$2" expected sha256, "$3" helper serverId (uuid), "$4" SSH
- * user, "$5" approval key id, "$6" approval verifier (one-way), "$7" remove-docker-group flag (1/0).
- * The approval KEY is never sent here — only its verifier.
+ * Install, upgrade or re-register (root). "$1" base64 helper source, "$2" expected sha256, "$3" NEW helper serverId (uuid),
+ * "$4" SSH user, "$5" approval key id, "$6" Ed25519 PUBLIC key (base64url), "$7" remove-docker-group flag (1/0), "$8" 1 when
+ * the server previously failed its integrity check (recorded in the server audit log; trust is NOT restored by this).
+ * No secret is sent here. Every Baron-owned file is rewritten from the extension's copy; nothing existing is reused.
  */
 export const HELPER_INSTALL_SCRIPT = String.raw`set -eu
 umask 077
@@ -37,6 +38,12 @@ command -v visudo >/dev/null 2>&1 || fail "visudo-missing"
 [ -d /etc/sudoers.d ] || fail "no-sudoers-d"
 grep -Eq '^[@#]includedir[[:space:]]+/etc/sudoers.d' /etc/sudoers || fail "sudoers-d-not-included"
 [ -x /usr/bin/docker ] || fail "docker-missing"
+[ -x /usr/bin/openssl ] || fail "openssl-missing"
+pem="$(/usr/bin/python3 -I -c 'import base64,sys
+k=base64.urlsafe_b64decode(sys.argv[1]+"=")
+assert len(k)==32
+print("-----BEGIN PUBLIC KEY-----\n"+base64.b64encode(bytes.fromhex("302a300506032b6570032100")+k).decode()+"\n-----END PUBLIC KEY-----")' "$6" 2>/dev/null)" || fail "bad-public-key"
+printf '%s\n' "$pem" | OPENSSL_CONF=/dev/null /usr/bin/openssl pkey -pubin -noout >/dev/null 2>&1 || fail "openssl-without-ed25519"
 command -v runuser >/dev/null 2>&1 || fail "runuser-missing"
 for p in /opt/baron /opt/baron/bin /opt/baron/bin/baron-helper /etc/baron /etc/baron/helper.json /etc/baron/approval.json \
          /etc/baron/docker-config /var/log/baron /etc/sudoers.d/baron-helper /etc/logrotate.d/baron-helper; do
@@ -53,14 +60,23 @@ chown root:root "$tmp"; chmod 0755 "$tmp"
 mv -f "$tmp" ${HELPER_PATH}
 echo "$M step 2/6 configuration"
 install -d -o root -g root -m 0755 /etc/baron
+# recreated EMPTY: content planted there (config.json, credential helpers, proxies) would be used by Docker as root
+rm -rf /etc/baron/docker-config
 install -d -o root -g root -m 0700 /etc/baron/docker-config
+# outstanding challenges and terminal tickets belong to the previous registration
+rm -rf /run/baron-helper
 t="$(mktemp /etc/baron/.tmp.XXXXXX)"
 printf '{"schema":1,"serverId":"%s","user":"%s","uid":%s,"gid":%s}\n' "$3" "$U" "$UID_N" "$GID_N" > "$t"
 chown root:root "$t"; chmod 0644 "$t"; mv -f "$t" /etc/baron/helper.json
 t="$(mktemp /etc/baron/.tmp.XXXXXX)"
-printf '{"kid":"%s","verifier":"%s"}\n' "$5" "$6" > "$t"
+printf '{"v":2,"alg":"ed25519","kid":"%s","pub":"%s"}\n' "$5" "$6" > "$t"
 chown root:root "$t"; chmod 0600 "$t"; mv -f "$t" /etc/baron/approval.json
 install -d -o root -g root -m 0700 /var/log/baron
+if [ "$8" = 1 ]; then
+  printf '{"ts":"%s","verb":"re-register","result":"after-integrity-failure","serverId":"%s","kid":"%s","note":"helper files rewritten; server trust NOT restored"}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$3" "$5" >> /var/log/baron/helper.jsonl
+  chmod 0600 /var/log/baron/helper.jsonl
+fi
 echo "$M step 3/6 log rotation"
 t="$(mktemp /etc/baron/.tmp.XXXXXX)"
 printf '/var/log/baron/helper.jsonl {\n  weekly\n  rotate 12\n  compress\n  missingok\n  notifempty\n  create 0600 root root\n}\n' > "$t"
@@ -120,7 +136,15 @@ echo "$M rules-end"
 if [ -x ${HELPER_PATH} ]; then echo "$M version $(sudo -n ${HELPER_PATH} version 2>&1 | tail -1)"; fi
 `;
 
-export type DockerAccessState = 'helper-verified' | 'legacy-group' | 'helper-integrity-failed' | 'none';
+export type DockerAccessState = 'helper-verified' | 'legacy-group' | 'helper-outdated' | 'helper-integrity-failed' | 'none';
+
+/**
+ * Genuine helper releases an upgrade may replace WITHOUT treating the server as tampered (exact checksums only). Anything
+ * else that differs from this extension's helper is an integrity failure.
+ */
+export const KNOWN_HELPER_RELEASES: Readonly<Record<string, string>> = Object.freeze({
+  '1.0.0': 'bd21b3c252491be8ad30e3abec2b92378ed3deae1abfd2a7434b9d102ed80544',
+});
 
 export interface HelperProbe {
   stats: Record<string, { uid: number; gid: number; mode: string; type: string } | 'missing' | 'symlink'>;
@@ -129,7 +153,7 @@ export interface HelperProbe {
   groups: string[];
   sock?: string;
   sudo: string;
-  version?: { ok?: boolean; version?: string; policy?: number; sha256?: string; serverId?: string; user?: string; approvalKid?: string | null; message?: string };
+  version?: { ok?: boolean; version?: string; policy?: number; sha256?: string; serverId?: string; user?: string; approvalKid?: string | null; approvalPub?: string | null; message?: string };
 }
 
 export function parseHelperProbe(out: string): HelperProbe {
@@ -196,6 +220,7 @@ export interface HelperEvaluation {
   version?: string;
   helperServerId?: string;
   approvalKid?: string | null;
+  approvalPub?: string | null;
   inDockerGroup: boolean;
 }
 
@@ -245,6 +270,17 @@ export function evaluateHelperProbe(p: HelperProbe): HelperEvaluation {
   }
   if (/NOPASSWD:\s*ALL\b/.test(p.sudo)) {
     warnings.push('this account also has unrestricted passwordless sudo (NOPASSWD: ALL) — the SSH key alone is root-equivalent regardless of Baron');
+  } else {
+    const other = p.sudo
+      .split('\n')
+      .filter((l) => /NOPASSWD:/.test(l) && !rule.test(l))
+      .map((l) => l.trim());
+    if (other.length) {
+      warnings.push(`this account has other passwordless sudo rules besides the helper: ${other.join('; ').slice(0, 300)}`);
+    }
+  }
+  if (p.sudo.split('\n').some((l) => /\(.*\)/.test(l) && /docker/.test(l) && !l.includes(HELPER_PATH))) {
+    warnings.push('a sudo rule of this account mentions docker directly — that bypasses Baron Helper');
   }
   if (inDockerGroup) {
     problems.push('the account is still in the docker group (direct, root-equivalent Docker access)');
@@ -266,6 +302,23 @@ export function evaluateHelperProbe(p: HelperProbe): HelperEvaluation {
       problems.push('helper reports a different checksum');
     }
   }
+  // A genuine previous release (exact known checksum, reported by itself, nothing else wrong) is OUTDATED, not tampered.
+  const knownOld = p.sha256 !== undefined && Object.values(KNOWN_HELPER_RELEASES).includes(p.sha256) && v?.ok === true && v.sha256 === p.sha256 && KNOWN_HELPER_RELEASES[v.version ?? ''] === p.sha256;
+  const onlyVersion = problems.every((x) => /^helper checksum |^helper reports version |^helper reports a different checksum$/.test(x));
+  if (problems.length && knownOld && onlyVersion) {
+    return {
+      state: 'helper-outdated',
+      readVia: inDockerGroup ? 'group' : 'none',
+      problems: [`Baron Helper ${v?.version} is installed; this extension needs ${HELPER_VERSION} (upgrade with "Install Baron Helper", sudo password)`],
+      warnings,
+      installed,
+      version: v?.version,
+      helperServerId: v?.serverId,
+      approvalKid: null,
+      approvalPub: null,
+      inDockerGroup,
+    };
+  }
   return {
     state: problems.length ? 'helper-integrity-failed' : 'helper-verified',
     readVia: problems.length ? (inDockerGroup ? 'group' : 'none') : 'helper',
@@ -275,6 +328,7 @@ export function evaluateHelperProbe(p: HelperProbe): HelperEvaluation {
     version: v?.version,
     helperServerId: v?.serverId,
     approvalKid: v?.approvalKid,
+    approvalPub: v?.approvalPub,
     inDockerGroup,
   };
 }

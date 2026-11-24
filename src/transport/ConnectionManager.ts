@@ -6,7 +6,7 @@ import { BaronError } from '../core/errors';
 import { Logger } from '../core/logger';
 import { ServerRecord } from '../core/model/server';
 import { Approval, consumeApproval } from '../ops/approval';
-import { checkArgs, helperArgv, isCatalogued, OP_TEST, OpSpec, shq } from '../ops/catalog';
+import { checkArgs, helperArgv, helperNeedsSignature, isCatalogued, OP_TEST, OpSpec, shq } from '../ops/catalog';
 import { HELPER_PATH } from '../helper/protocol';
 import { classifySshFailure } from './ssh/classify';
 import { renderKnownHosts } from './ssh/hostKeys';
@@ -51,7 +51,7 @@ export interface RunOpts {
   sudo?: SudoMode;
   /** Streaming output (logs, events). */
   onStdout?: (chunk: string) => void;
-  /** Signed approval line for change/destructive baron-helper verbs (stdin only; never logged or put in argv). */
+  /** Signed approval line for baron-helper verbs that need it (change/destructive and signed reads). stdin only; contains no secret. */
   helperAuth?: string;
 }
 
@@ -245,7 +245,7 @@ export class ConnectionManager {
     if (op.sudo && !opts.sudo) {
       throw new BaronError('Validation', `"${op.title}" needs root privileges; no sudo method was provided.`);
     }
-    if (op.helper && op.risk !== 'read' && !opts.helperAuth) {
+    if (helperNeedsSignature(op) && !opts.helperAuth) {
       throw new BaronError('Validation', `"${op.title}" needs a signed approval for baron-helper.`);
     }
     if (!op.helper && opts.helperAuth) {

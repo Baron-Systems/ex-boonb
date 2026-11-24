@@ -58,7 +58,7 @@ import { Secrets } from './core/config/secrets';
 import { ServerStore } from './core/config/serverStore';
 import { readSettings } from './core/config/settings';
 import { readSources } from './core/config/sources';
-import { describeAccess, HelperService } from './helper/HelperService';
+import { describeAccess, HelperService, IncidentStore, IntegrityIncident } from './helper/HelperService';
 import { Logger } from './core/logger';
 import { Redactor } from './core/redactor';
 import { PreflightService } from './preflight/PreflightService';
@@ -176,17 +176,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
   }
   const access = new AppAccessService(store, connections, gate, logger);
   const secrets = new Secrets(context.secrets, redactor);
-  const helper = new HelperService(store, connections, gate, secrets, logger, testMode);
+  const INCIDENTS_KEY = 'baron.helper.incidents';
+  const incidentMap = (): Record<string, IntegrityIncident> => ({ ...(context.globalState.get<Record<string, IntegrityIncident>>(INCIDENTS_KEY) ?? {}) });
+  const incidents: IncidentStore = {
+    get: (id) => incidentMap()[id],
+    set: async (id, i) => context.globalState.update(INCIDENTS_KEY, { ...incidentMap(), [id]: i }),
+    clear: async (id) => {
+      const m = incidentMap();
+      delete m[id];
+      await context.globalState.update(INCIDENTS_KEY, m);
+    },
+  };
+  const helper = new HelperService(store, connections, gate, secrets, logger, testMode, incidents);
   const preflight = new PreflightService(store, connections, logger, storageDir, () => settings().thresholds, (id) => helper.readVia(id));
   await preflight.loadCache();
   const profiles = new ProfileService(
     store, appStore, access, connections, gate, logger, `baron-frappe-manager/${version}`,
     () => readSources((key) => vscode.workspace.getConfiguration('baron').get(key)),
     (id) => helper.readVia(id),
+    (id, op, args) => helper.runSignedRead(id, op, args),
   );
   const docker = new DockerService(store, connections, gate, logger, () => settings().monitorIntervalSec, helper);
   dockerRef = docker;
-  const logs = new LogManager(connections, logger, (id) => helper.readVia(id));
+  const logs = new LogManager(connections, logger, (id) => helper.readVia(id), (id, op, args) => helper.signedReadAuth(id, op, args));
   const docs = new DocProvider();
   const jobs = new JobMonitor(connections, logger, storageDir);
   const jobOutput = vscode.window.createOutputChannel('Baron Jobs');
@@ -313,6 +325,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
       removed: async (id) => {
         helper.forget(id);
         await secrets.delete(id, 'approvalKey');
+        await incidents.clear(id);
         profiles.forget(id);
         access.forgetServer(id);
         baron.forget(id);
@@ -456,6 +469,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
       },
     }),
     registry.add({
+      id: 'baron.helper.clearIncident',
+      handler: async (arg) => {
+        const s = await resolveServer(deps, (arg as { serverId?: string })?.serverId ?? arg, 'Clear Integrity Incident');
+        const cleared = await helper.clearIncident(prompter(), s.id);
+        prompter().info(cleared ? `Integrity incident of "${s.name}" cleared.` : `"${s.name}" has no recorded integrity incident.`);
+        return cleared;
+      },
+    }),
+    registry.add({
       id: 'baron.helper.rotateKey',
       handler: async (arg) => {
         const s = await resolveServer(deps, (arg as { serverId?: string })?.serverId ?? arg, 'Rotate Approval Key');
@@ -493,6 +515,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
           `Read path: ${st.readVia}`,
           `Helper installed: ${st.installed ? `yes (version ${st.version ?? '?'})` : 'no'}`,
           `Approval key on this computer: ${st.keyOk ? 'present and matching' : st.keyProblem ?? 'n/a'}`,
+          ...(st.incident
+            ? ['', '## Integrity incident', `Detected ${st.incident.detectedAt}${st.incident.reregisteredAt ? `; helper re-registered ${st.incident.reregisteredAt}` : ''}.`, 'Re-installing the helper does NOT restore trust in the server. Clear the incident only after investigating it ("Baron: Clear Integrity Incident…").', ...st.incident.problems.map((p) => `- ${p}`)]
+            : []),
           ...(st.problems.length && st.installed ? ['', '## Problems', ...st.problems.map((p) => `- ${p}`)] : []),
           ...(st.warnings.length ? ['', '## Warnings', ...st.warnings.map((p) => `- ${p}`)] : []),
           '',

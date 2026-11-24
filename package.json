@@ -2,7 +2,7 @@
   "name": "baron-frappe-manager",
   "displayName": "Baron Frappe Manager",
   "description": "Private tool to manage Frappe sites on remote Docker VPS servers over SSH.",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "publisher": "baron-systems",
   "private": true,
   "license": "SEE LICENSE IN LICENSE.txt",
@@ -371,6 +371,12 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "baron.helper.clearIncident",
+        "title": "Clear Integrity Incident… (server verified independently)",
+        "category": "Baron",
+        "icon": "$(shield)"
+      },
+      {
         "command": "baron.helper.showAudit",
         "title": "Show Server Audit Log (Baron Helper)",
         "category": "Baron",
@@ -723,6 +729,11 @@
           "group": "3_tools@2"
         },
         {
+          "command": "baron.helper.clearIncident",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "3_tools@2"
+        },
+        {
           "command": "baron.helper.remove",
           "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
           "group": "9_danger@2"
@@ -919,7 +930,7 @@
     "test:unit": "npm run compile-tests && mocha --ui tdd \"out/test/unit/**/*.test.js\"",
     "test:integration": "npm run build && npm run compile-tests && node out/test/integration/runTests.js",
     "test": "npm run test:unit && npm run test:integration",
-    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-frappe-manager-0.5.0-4d0.vsix",
+    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-frappe-manager-0.5.1-4d0.vsix",
     "test:vm": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm. node out/test/integration/runTests.js",
     "test:vm4a": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4a node out/test/integration/runTests.js",
     "test:vm4b": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4b node out/test/integration/runTests.js",

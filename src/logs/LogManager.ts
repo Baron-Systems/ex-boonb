@@ -47,6 +47,8 @@ export class LogManager implements vscode.TextDocumentContentProvider, vscode.Di
     private readonly logger: Logger,
     /** How Docker is read on a server (helper when verified, else docker group read-only). */
     private readonly readVia: (serverId: string) => Promise<'helper' | 'group' | 'none'> = async () => 'group',
+    /** 0.5.1: container logs through the helper are a SIGNED read (only the approval-key holder can read them). */
+    private readonly helperAuth?: (serverId: string, op: OpSpec, args: readonly string[]) => Promise<string>,
   ) {}
 
   provideTextDocumentContent(uri: vscode.Uri): string {
@@ -88,6 +90,13 @@ export class LogManager implements vscode.TextDocumentContentProvider, vscode.Di
       throw new BaronError('Validation', 'No Docker access for this account. Install Baron Helper ("Baron: Install Baron Helper…").');
     }
     const op = via === 'helper' ? OP_H_LOGS : OP_DOCKER_LOGS;
+    let helperAuth: string | undefined;
+    if (via === 'helper') {
+      if (!this.helperAuth) {
+        throw new BaronError('Internal', 'signed log reads are not wired');
+      }
+      helperAuth = await this.helperAuth(serverId, op, args);
+    }
     const s: Session = {
       id,
       uri,
@@ -102,7 +111,7 @@ export class LogManager implements vscode.TextDocumentContentProvider, vscode.Di
     };
     this.sessions.set(id, s);
     this.connections
-      .run(serverId, op, args, { token: s.source, onStdout: (chunk) => this.onChunk(s, chunk) })
+      .run(serverId, op, args, { token: s.source, onStdout: (chunk) => this.onChunk(s, chunk), ...(helperAuth ? { helperAuth } : {}) })
       .then(
         (r) => {
           s.buffer.end();

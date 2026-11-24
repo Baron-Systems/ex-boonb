@@ -233,8 +233,10 @@ function dockerAccessNode(s: ServerRecord, h: HelperStatus | undefined): BaronNo
   }
   const id = `dockeraccess:${s.id}`;
   const verified = h.state === 'helper-verified' && h.keyOk;
+  const failed = h.state === 'helper-integrity-failed' || !!h.incident;
   const tip = [
     describeAccess(h),
+    h.incident ? `Integrity failure detected ${h.incident.detectedAt}: ${h.incident.problems.join('; ')}. Re-installing the helper does not restore trust in the server.` : '',
     ...(h.installed ? h.problems.map((p) => `✗ ${p}`) : []),
     ...h.warnings.map((w) => `! ${w}`),
     h.state === 'legacy-group' ? 'Docker group access is root-equivalent. Baron stays read-only here until Baron Helper is installed.' : '',
@@ -246,8 +248,8 @@ function dockerAccessNode(s: ServerRecord, h: HelperStatus | undefined): BaronNo
       : h.state === 'helper-integrity-failed'
         ? { title: 'Check Docker Access', command: 'baron.helper.check', arguments: [s.id] }
         : { title: 'Install Baron Helper', command: 'baron.helper.install', arguments: [s.id] };
-  return [new InfoNode(id, 'Docker access', describeAccess(h) + (h.warnings.length ? ' ⚠' : ''), verified ? 'shield' : h.state === 'helper-integrity-failed' ? 'error' : 'warning', tip, cmd,
-    verified ? 'testing.iconPassed' : h.state === 'helper-integrity-failed' ? 'testing.iconFailed' : 'list.warningForeground')];
+  return [new InfoNode(id, 'Docker access', describeAccess(h) + (h.warnings.length ? ' ⚠' : ''), failed ? 'error' : verified ? 'shield' : 'warning', tip, cmd,
+    failed ? 'testing.iconFailed' : verified ? 'testing.iconPassed' : 'list.warningForeground')];
 }
 
 function baronNode(s: ServerRecord, b: InspectResult | undefined): BaronNode[] {

@@ -121,11 +121,10 @@ fi
 printf '@@BARON@@ node %s\n' "$(timeout 30 curl -fsS --proto =https "$4/latest-v$2.x/SHASUMS256.txt" 2>&1 | grep -E "node-v[0-9.]+-linux-$na\.tar\.xz$" | head -1)"
 `;
 
-/** Same as BUILDER_RESOLVE_SCRIPT, but Docker is reached only through baron-helper (Phase 4d.0). */
+/** Helper servers: architecture + Node checksum only; the image digest comes from the SIGNED helper verb imagetools-inspect. */
 export const BUILDER_RESOLVE_HELPER_SCRIPT = String.raw`set -u
 arch="$(dpkg --print-architecture 2>/dev/null || uname -m)"
 printf '@@BARON@@ arch %s\n' "$arch"
 case "$arch" in amd64|x86_64) na=x64;; arm64|aarch64) na=arm64;; *) na=unsupported;; esac
-printf '@@BARON@@ image %s\n' "$(timeout 100 sudo -n /opt/baron/bin/baron-helper imagetools-inspect "$3" "$1" 2>&1 | tr '\r\n' '  ' | head -c 400)"
-printf '@@BARON@@ node %s\n' "$(timeout 30 curl -fsS --proto =https "$4/latest-v$2.x/SHASUMS256.txt" 2>&1 | grep -E "node-v[0-9.]+-linux-$na\.tar\.xz$" | head -1)"
+printf '@@BARON@@ node %s\n' "$(timeout 30 curl -fsS --proto =https "$2/latest-v$1.x/SHASUMS256.txt" 2>&1 | grep -E "node-v[0-9.]+-linux-$na\.tar\.xz$" | head -1)"
 `;

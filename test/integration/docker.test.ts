@@ -124,11 +124,11 @@ suite('Phase 3: Docker management (local sshd + fake docker)', function () {
     const h = await sshd.installHelperRoot();
     helperCommand = h.command;
     process.env.BARON_TEST_HELPER_COMMAND = h.command;
-    await api.secrets.set(sid, 'approvalKey', JSON.stringify({ ...h.key, helperServerId: h.serverId }));
+    await api.secrets.set(sid, 'approvalKey', JSON.stringify({ ...h.key, helperServerId: h.serverId, alg: 'ed25519' }));
     const real = api.helper.get(sid)!;
     api.helper.setStatusForTesting(sid, {
       ...real, state: 'helper-verified', readVia: 'helper', installed: true, problems: [], warnings: [], keyOk: true, inDockerGroup: false,
-      helperServerId: h.serverId, approvalKid: h.key.kid, version: '1.0.0',
+      helperServerId: h.serverId, approvalKid: h.key.kid, approvalPub: h.key.pub, version: '1.1.0',
     });
     api.docker.stopLive(sid);
     api.docker.forget(sid);
@@ -286,8 +286,9 @@ suite('Phase 3: Docker management (local sshd + fake docker)', function () {
     await until(() => remoteProcs('baron-helper events') === 0, 5000, 'helper events process to exit');
   });
 
-  test('4d.0: the approval key never appears in local or server logs/audit', async () => {
-    const key = JSON.parse((await api.secrets.get(sid, 'approvalKey'))!).key as string;
+  test('4d.0: the private approval key never appears in local or server logs/audit', async () => {
+    const key = JSON.parse((await api.secrets.get(sid, 'approvalKey'))!).seed as string;
+    assert.ok(key && key.length === 44);
     const local = await fs.readFile(api.audit.path, 'utf8');
     assert.ok(!local.includes(key));
     const server = await fs.readFile(path.join(helperCommand.split("'")[1], 'var/log/baron/helper.jsonl'), 'utf8');

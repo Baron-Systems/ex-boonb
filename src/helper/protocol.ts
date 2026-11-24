@@ -1,32 +1,45 @@
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createPrivateKey, createPublicKey, generateKeyPairSync, KeyObject, randomBytes, randomUUID, sign as edSign } from 'node:crypto';
 import { canonicalJson } from '../profiles/model';
 
 /**
- * Client side of the baron-helper approval protocol (must stay byte-identical to helper/baron-helper.py; shared test
+ * Client side of the baron-helper approval protocol v2 (must stay byte-identical to helper/baron-helper.py; shared test
  * vectors in test/unit/phase4d0.test.ts and test/helper/test_baron_helper.py).
  *
- * - The approval key (32 random bytes, one per server) lives ONLY in VS Code SecretStorage.
- * - The server stores only a one-way verifier: sha256("baron-approval-verifier/v1\0" + serverId + "\0" + key). The
- *   key cannot be derived from it; it proves possession when the key is presented on stdin.
+ * - One Ed25519 key pair per server. The PRIVATE key lives ONLY in VS Code SecretStorage and never leaves this computer.
+ * - The server stores only the PUBLIC key (/etc/baron/approval.json); nothing secret is ever sent to the server.
  * - A token binds: key id, the helper's serverId, verb, exact validated args and flags, request id, a server nonce
- *   (single use, 120 s) and the expiry from the server's own clock.
+ *   (single use, 120 s) and the expiry from the server's own clock. The helper verifies it with the system OpenSSL.
  */
 export const HELPER_PATH = '/opt/baron/bin/baron-helper';
-export const VERIFIER_CONTEXT = 'baron-approval-verifier/v1\u0000';
+const PKCS8_ED25519_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 
 export interface ApprovalKey {
   kid: string; // 8 hex
-  key: string; // base64 of 32 bytes
+  /** base64 of the 32-byte Ed25519 seed (private key). SecretStorage only. */
+  seed: string;
+  /** base64url (43 chars) of the 32-byte raw public key. */
+  pub: string;
+}
+
+function privateKeyFromSeed(seedB64: string): KeyObject {
+  const seed = Buffer.from(seedB64, 'base64');
+  if (seed.length !== 32) {
+    throw new Error('invalid approval key');
+  }
+  return createPrivateKey({ key: Buffer.concat([PKCS8_ED25519_PREFIX, seed]), format: 'der', type: 'pkcs8' });
+}
+
+/** Raw public key (base64url) for a seed. */
+export function publicKeyFor(seedB64: string): string {
+  const der = createPublicKey(privateKeyFromSeed(seedB64)).export({ format: 'der', type: 'spki' });
+  return der.subarray(der.length - 32).toString('base64url');
 }
 
 export function newApprovalKey(): ApprovalKey {
-  return { kid: randomBytes(4).toString('hex'), key: randomBytes(32).toString('base64') };
-}
-
-export function keyVerifier(serverId: string, keyB64: string): string {
-  return createHash('sha256')
-    .update(Buffer.concat([Buffer.from(VERIFIER_CONTEXT, 'utf8'), Buffer.from(serverId, 'utf8'), Buffer.from([0]), Buffer.from(keyB64, 'base64')]))
-    .digest('hex');
+  const { privateKey } = generateKeyPairSync('ed25519');
+  const der = privateKey.export({ format: 'der', type: 'pkcs8' });
+  const seed = der.subarray(der.length - 32).toString('base64');
+  return { kid: randomBytes(4).toString('hex'), seed, pub: publicKeyFor(seed) };
 }
 
 export interface SignInput {
@@ -41,14 +54,14 @@ export interface SignInput {
 }
 
 export function signToken(i: SignInput): string {
-  const msg = canonicalJson({ v: 1, kid: i.key.kid, server: i.serverId, verb: i.verb, args: [...i.args], flags: { ...i.flags }, req: i.req, nonce: i.nonce, exp: i.exp });
-  const mac = createHmac('sha256', Buffer.from(i.key.key, 'base64')).update(msg, 'utf8').digest('base64url');
-  return `v1.${i.key.kid}.${i.nonce}.${i.exp}.${mac}`;
+  const msg = canonicalJson({ v: 2, kid: i.key.kid, server: i.serverId, verb: i.verb, args: [...i.args], flags: { ...i.flags }, req: i.req, nonce: i.nonce, exp: i.exp });
+  const sig = edSign(null, Buffer.from(msg, 'utf8'), privateKeyFromSeed(i.key.seed)).toString('base64url');
+  return `v2.${i.key.kid}.${i.nonce}.${i.exp}.${sig}`;
 }
 
-/** The single stdin line a signed helper verb reads. Never logged. */
+/** The single stdin line a signed helper verb reads. Contains no secret (token = public signature). */
 export function authLine(i: SignInput): string {
-  return `${JSON.stringify({ req: i.req, token: signToken(i), key: i.key.key })}\n`;
+  return `${JSON.stringify({ req: i.req, token: signToken(i) })}\n`;
 }
 
 export function newRequestId(): string {

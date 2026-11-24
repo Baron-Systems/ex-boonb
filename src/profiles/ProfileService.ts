@@ -5,7 +5,9 @@ import { ServerStore } from '../core/config/serverStore';
 import { BaronError } from '../core/errors';
 import { Logger } from '../core/logger';
 import { Approval } from '../ops/approval';
-import { OP_BUILDER_RESOLVE, OP_BUILDER_RESOLVE_H, OP_PROFILE_READ, OP_PROFILE_SAVE, OP_PROFILES_LIST } from '../ops/catalog';
+import { OP_BUILDER_RESOLVE, OP_BUILDER_RESOLVE_H, OP_H_IMAGETOOLS, OP_PROFILE_READ, OP_PROFILE_SAVE, OP_PROFILES_LIST, OpSpec } from '../ops/catalog';
+import { helperReply } from '../helper/protocol';
+import { ProcResult } from '../transport/ssh/process';
 import { SafetyGate } from '../ops/safety';
 import { ConnectionManager } from '../transport/ConnectionManager';
 import { BuildSources, DEFAULT_SOURCES } from '../core/config/sources';
@@ -156,6 +158,8 @@ export class ProfileService {
     private readonly sources: () => { sources: BuildSources; errors: string[] } = () => ({ sources: { ...DEFAULT_SOURCES }, errors: [] }),
     /** Phase 4d.0: Docker reads go through baron-helper when it is verified, else the docker group (read-only). */
     private readonly dockerVia: (serverId: string) => Promise<'helper' | 'group' | 'none'> = async () => 'group',
+    /** 0.5.1: signed helper reads (imagetools-inspect makes root contact a registry: only the key holder may trigger it). */
+    private readonly helperRead?: (serverId: string, op: OpSpec, args: readonly string[]) => Promise<ProcResult>,
   ) {}
 
   onDidChange(l: () => void): { dispose(): void } {
@@ -217,8 +221,20 @@ export class ProfileService {
       return hit.value;
     }
     const via = await this.dockerVia(serverId);
-    const r = await this.connections.run(serverId, via === 'helper' ? OP_BUILDER_RESOLVE_H : OP_BUILDER_RESOLVE, [base, nodeMajor, sources.imageRegistry, sources.nodeDistUrl]);
-    const value = parseBuilderResolve(r.stdout, base, nodeMajor, sources);
+    let out: string;
+    if (via === 'helper') {
+      if (!this.helperRead) {
+        throw new BaronError('Internal', 'signed helper reads are not wired');
+      }
+      const img = await this.helperRead(serverId, OP_H_IMAGETOOLS, [sources.imageRegistry, base]);
+      const node = await this.connections.run(serverId, OP_BUILDER_RESOLVE_H, [nodeMajor, sources.nodeDistUrl]);
+      const helperMsg = helperReply(img.stdout);
+      const imageText = helperMsg && helperMsg.ok === false ? `${helperMsg.message ?? ''} (${helperMsg.code ?? img.code})` : (img.stdout + img.stderr);
+      out = `${node.stdout}\n@@BARON@@ image ${imageText.replace(/[\r\n]+/g, ' ').trim().slice(0, 400)}\n`;
+    } else {
+      out = (await this.connections.run(serverId, OP_BUILDER_RESOLVE, [base, nodeMajor, sources.imageRegistry, sources.nodeDistUrl])).stdout;
+    }
+    const value = parseBuilderResolve(out, base, nodeMajor, sources);
     if (!value.errors.length) {
       this.builderCache.set(key, { at: Date.now(), value });
     }

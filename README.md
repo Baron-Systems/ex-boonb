@@ -85,9 +85,11 @@
 ### Phase 4d.0: Baron Helper (وصول Docker بأقل صلاحيات)
 
 - **الوصول إلى Docker عبر الأداة فقط:** حساب Baron لا يملك وصولًا مباشرًا إلى Docker. كل عملية تمر عبر `/opt/baron/bin/baron-helper`، وهي قائمة محددة من العمليات بوسائط مفحوصة.
-- **موافقة موقّعة لكل تغيير:** تُستخدم مرة واحدة خلال دقيقتين، ومفتاحها في SecretStorage فقط.
+- **موافقة موقّعة بـ Ed25519 لكل تغيير:** تُستخدم مرة واحدة خلال دقيقتين. المفتاح الخاص في SecretStorage فقط، والسيرفر يحفظ المفتاح العام فقط.
+- **قراءات موقّعة (0.5.1):** logs الحاويات واستعلامات الـ registry تحتاج توقيعًا أيضًا، بدون نافذة تأكيد.
 - **السيرفر بدون أداة متحققة:** Docker للقراءة فقط، وتظهر حالته في Overview تحت "Docker access".
-- **الأوامر:** `Install / Upgrade Baron Helper…` و `Check Docker Access` و `Rotate / Revoke / Reset Approval Key…` و `Show Server Audit Log` و `Remove Baron Helper…`.
+- **بعد اكتشاف عبث:** إعادة التسجيل تحتاج إقرارًا أمنيًا منفصلًا، وتبقى حادثة السلامة مسجلة ("TRUST NOT RESTORED") حتى تزيلها صراحةً.
+- **الأوامر:** `Install / Upgrade Baron Helper…` و `Check Docker Access` و `Rotate / Revoke / Reset Approval Key…` و `Clear Integrity Incident…` و `Show Server Audit Log` و `Remove Baron Helper…`.
 - المرجع الكامل في الملف `docs/baron-helper.md` في المستودع.
 
 ### الأوامر (`Ctrl+Shift+P` ← `Baron:`)

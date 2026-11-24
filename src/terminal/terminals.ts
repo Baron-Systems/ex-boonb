@@ -25,7 +25,8 @@ export function serverTerminal(s: ServerRecord, paths: SshPaths, tuning: SshTuni
 
 /**
  * Container shell through baron-helper (Phase 4d.0): `<helper> exec-shell <id> <ticket>`. The ticket comes from a signed
- * exec-authorize (single use, 30 s, bound to this account, container and user). Direct `docker exec` is never used.
+ * exec-authorize (single use, 30 s, bound to this account, container, user flag and — 0.5.1 — the SSH connection).
+ * Direct `docker exec` is never used.
  */
 export function containerTerminal(
   s: ServerRecord,
@@ -39,9 +40,12 @@ export function containerTerminal(
     throw new Error('invalid container id or ticket');
   }
   const { args, destination } = connectionArgs(s, paths, tuning);
+  // The ticket is bound to the SSH connection that obtained it (0.5.1): the terminal MUST run as a channel of the same
+  // multiplexed connection, never open a new one (ControlMaster=no + the same ControlPath → fails if the master is gone).
+  const mux = args.map((a) => (a === '-T' ? '-t' : a === 'ControlMaster=auto' ? 'ControlMaster=no' : a));
   return {
     name: `Baron: ${containerName} @ ${s.name}${s.environment === 'production' ? ' [PROD]' : ''}`,
-    shellArgs: [...args.map((a) => (a === '-T' ? '-t' : a)), '--', destination, `${helper.command} exec-shell ${containerId} ${helper.ticket}`],
+    shellArgs: [...mux, '--', destination, `${helper.command} exec-shell ${containerId} ${helper.ticket}`],
     scope: `an interactive shell inside container ${containerName} on ${s.name} (as the container's default user, via Baron Helper)`,
     auditCommand: `${helper.command} exec-shell ${containerId.slice(0, 12)} <one-time ticket>`,
   };

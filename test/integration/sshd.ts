@@ -59,9 +59,9 @@ export class TestSshd {
    * not root) with a fresh approval verifier. Returns the command line the extension uses instead of
    * `sudo -n /opt/baron/bin/baron-helper` (BARON_TEST_HELPER_COMMAND) and the approval key for SecretStorage.
    */
-  async installHelperRoot(): Promise<{ command: string; key: { kid: string; key: string }; serverId: string; root: string }> {
-    const { keyVerifier } = await import('../../src/helper/protocol');
-    const { randomBytes, randomUUID } = await import('node:crypto');
+  async installHelperRoot(): Promise<{ command: string; key: { kid: string; seed: string; pub: string }; serverId: string; root: string }> {
+    const { newApprovalKey } = await import('../../src/helper/protocol');
+    const { randomUUID } = await import('node:crypto');
     const root = path.join(this.dir, 'helper-root');
     for (const d of ['opt/baron/bin', 'etc/baron', 'run']) {
       await fs.mkdir(path.join(root, d), { recursive: true });
@@ -75,10 +75,10 @@ export class TestSshd {
     await fs.copyFile(path.resolve(__dirname, '../../../helper/baron-helper.py'), helper);
     await fs.chmod(helper, 0o755);
     const serverId = randomUUID();
-    const key = { kid: randomBytes(4).toString('hex'), key: randomBytes(32).toString('base64') };
+    const key = newApprovalKey();
     await fs.writeFile(path.join(root, 'etc/baron/helper.json'), JSON.stringify({ schema: 1, serverId, user: this.user, uid: os.userInfo().uid, gid: os.userInfo().gid }));
     await fs.chmod(path.join(root, 'etc/baron/helper.json'), 0o644);
-    await fs.writeFile(path.join(root, 'etc/baron/approval.json'), JSON.stringify({ kid: key.kid, verifier: keyVerifier(serverId, key.key) }), { mode: 0o600 });
+    await fs.writeFile(path.join(root, 'etc/baron/approval.json'), JSON.stringify({ v: 2, alg: 'ed25519', kid: key.kid, pub: key.pub }), { mode: 0o600 });
     await fs.chmod(path.join(root, 'etc/baron/approval.json'), 0o600);
     const command = `env BARON_HELPER_TEST_ROOT='${root}' BARON_HELPER_TEST_DOCKER='${path.join(this.dir, 'bin', 'docker')}' '${helper}'`;
     return { command, key, serverId, root };

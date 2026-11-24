@@ -53,6 +53,13 @@ export interface HelperVerb {
   /** Positional arguments and flags for the helper (exactly what is signed). */
   readonly build: (args: readonly string[]) => { pos: string[]; flags: Record<string, string | true> };
   readonly stream?: boolean;
+  /** Sensitive read that also needs a signature (no UI prompt): only the key holder may trigger it (`logs`, `imagetools-inspect`). */
+  readonly signedRead?: boolean;
+}
+
+/** True when the helper requires a signed approval for this operation (change/destructive, or a signed read). */
+export function helperNeedsSignature(o: OpSpec): boolean {
+  return !!o.helper && (o.risk !== 'read' || !!o.helper.signedRead);
 }
 
 /** argv for the helper: positionals, then flags (`--name value` or bare `--name`). */
@@ -103,6 +110,8 @@ export const P = {
   fullId: { name: 'full id', re: /^[a-f0-9]{64}$/ },
   uuid: { name: 'uuid', re: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/ },
   kid: { name: 'key id', re: /^[0-9a-f]{8}$/ },
+  /** Raw Ed25519 public key, base64url (43 chars; the last one carries 4 bits). */
+  pub: { name: 'public key', re: /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/ },
   hex64: { name: 'sha256', re: /^[0-9a-f]{64}$/ },
   sudoUser: { name: 'user', re: /^[a-z_][a-z0-9_-]{0,31}$/ },
   auditN: { name: 'count', re: /^[1-9]\d{0,2}$|^1000$/ },
@@ -482,13 +491,14 @@ export const OP_VOLUME_RM = op({
 
 // ---------- baron-helper (Phase 4d.0) ----------
 // Every Docker operation on a server with a verified helper goes through these. The Baron account has no direct
-// Docker access there. Read verbs need no approval; change/destructive verbs need the UI approval AND a signed,
-// single-use, server-verified approval (see src/helper/protocol.ts).
+// Docker access there. Read verbs need no approval, except the sensitive reads `logs` and `imagetools-inspect`, which are
+// signed without a UI prompt; change/destructive verbs need the UI approval AND a signed, single-use, server-verified
+// Ed25519 approval (see src/helper/protocol.ts).
 
 const hop = (o: Omit<OpSpec, 'sudo' | 'script'> & { helper: HelperVerb }): OpSpec =>
   op({ ...o, sudo: false, script: '' });
-const H = (verb: string, build: HelperVerb['build'] = (a) => ({ pos: [...a], flags: {} }), stream = false): HelperVerb =>
-  Object.freeze({ verb, build, stream });
+const H = (verb: string, build: HelperVerb['build'] = (a) => ({ pos: [...a], flags: {} }), stream = false, signedRead = false): HelperVerb =>
+  Object.freeze({ verb, build, stream, signedRead });
 const hdisplay = (verb: string) => (a: readonly string[]) => `sudo -n ${HELPER_PATH} ${verb}${a.length ? ' ' + a.join(' ') : ''}`;
 
 export const OP_H_VERSION = hop({ id: 'helper.version', title: 'Helper version', risk: 'read', params: [], timeoutMs: 30_000, display: hdisplay('version'), helper: H('version') });
@@ -503,7 +513,17 @@ export const OP_H_LOGS = hop({
   params: [P.fullId, P.helperTail, P.helperSince, P.flag],
   timeoutMs: 0,
   display: (a) => `sudo -n ${HELPER_PATH} logs ${a[0].slice(0, 12)} ${a[1]}${a[2] ? ` --since ${a[2]}` : ''}${a[3] === '1' ? ' --follow' : ''}`,
-  helper: H('logs', (a) => ({ pos: [a[0], a[1]], flags: { ...(a[2] ? { since: a[2] } : {}), ...(a[3] === '1' ? { follow: true as const } : {}) } }), true),
+  helper: H('logs', (a) => ({ pos: [a[0], a[1]], flags: { ...(a[2] ? { since: a[2] } : {}), ...(a[3] === '1' ? { follow: true as const } : {}) } }), true, true),
+});
+/** Signed read: root contacts a registry (IP literals and internal names refused by the helper), fresh empty Docker config. */
+export const OP_H_IMAGETOOLS = hop({
+  id: 'helper.imagetools-inspect',
+  title: 'Resolve base image digest (helper)',
+  risk: 'read',
+  params: [P.imageRegistry, P.baseImageRef],
+  timeoutMs: 120_000,
+  display: hdisplay('imagetools-inspect'),
+  helper: H('imagetools-inspect', undefined, false, true),
 });
 export const OP_H_AUDIT_TAIL = hop({ id: 'helper.audit-tail', title: 'Server audit log (helper)', risk: 'read', params: [P.auditN], timeoutMs: 30_000, display: hdisplay('audit-tail'), helper: H('audit-tail') });
 
@@ -533,7 +553,7 @@ export const OP_H_EXEC_AUTHORIZE = hop({
   display: (a) => `sudo -n ${HELPER_PATH} exec-authorize ${a[0].slice(0, 12)}${a[1] ? ' --user frappe' : ''}  (→ one-time ticket for docker exec -it, exec policy checked)`,
   helper: H('exec-authorize', (a) => ({ pos: [a[0]], flags: a[1] ? { user: a[1] } : ({} as Record<string, string>) })),
 });
-export const OP_H_APPROVAL_ROTATE = hop({ id: 'helper.approval-rotate', title: 'Rotate approval key', risk: 'change', params: [P.kid, P.hex64], timeoutMs: 30_000, display: (a) => `sudo -n ${HELPER_PATH} approval-rotate ${a[0]} <verifier>`, helper: H('approval-rotate') });
+export const OP_H_APPROVAL_ROTATE = hop({ id: 'helper.approval-rotate', title: 'Rotate approval key', risk: 'change', params: [P.kid, P.pub], timeoutMs: 30_000, display: (a) => `sudo -n ${HELPER_PATH} approval-rotate ${a[0]} <public key ${a[1].slice(0, 8)}…>`, helper: H('approval-rotate') });
 export const OP_H_APPROVAL_REVOKE = hop({ id: 'helper.approval-revoke', title: 'Revoke approval key', risk: 'destructive', params: [], timeoutMs: 30_000, display: hdisplay('approval-revoke'), helper: H('approval-revoke') });
 
 /** Read-only integrity probe (as the SSH user). */
@@ -548,17 +568,21 @@ export const OP_HELPER_PROBE = op({
   display: () => 'stat/sha256 of /opt/baron/bin/baron-helper and /etc/baron; id -nG; sudo -n -l; baron-helper version',
 });
 
-/** Install/upgrade the helper (root, sudo password). The approval KEY is never sent — only its one-way verifier. */
+/**
+ * Install/upgrade/re-register the helper (root, sudo password). Only the PUBLIC approval key is sent. "$8" = 1 when the
+ * server previously FAILED its integrity check: recorded in the server audit log; trust is NOT considered restored.
+ */
 export const OP_HELPER_INSTALL = op({
   id: 'helper.install',
   title: 'Install Baron Helper',
   risk: 'change',
   sudo: true,
-  params: [P.b64, P.hex64, P.uuid, P.sudoUser, P.kid, P.hex64, P.flag],
+  params: [P.b64, P.hex64, P.uuid, P.sudoUser, P.kid, P.pub, P.flag, P.flag],
   script: HELPER_INSTALL_SCRIPT,
   timeoutMs: 120_000,
   display: (a) =>
-    `sudo: install ${HELPER_PATH} (sha256 ${a[1].slice(0, 16)}…, root 0755), /etc/baron/helper.json, approval verifier (kid ${a[4]}), ` +
+    `sudo: install ${HELPER_PATH} (sha256 ${a[1].slice(0, 16)}…, root 0755), /etc/baron/helper.json (serverId ${a[2].slice(0, 8)}…), ` +
+    `empty /etc/baron/docker-config, approval PUBLIC key (kid ${a[4]})${a[7] === '1' ? ' — RE-REGISTRATION AFTER AN INTEGRITY FAILURE' : ''}, ` +
     `/etc/sudoers.d/baron-helper (validated with visudo: "${a[3]} ALL=(root) NOPASSWD: ${HELPER_PATH}")${a[6] === '1' ? `; gpasswd -d ${a[3]} docker` : ''}`,
 });
 
@@ -574,16 +598,19 @@ export const OP_HELPER_REMOVE = op({
   display: () => `sudo: rm /etc/sudoers.d/baron-helper ${HELPER_PATH} /etc/baron/{helper,approval}.json (audit log kept)`,
 });
 
-/** Builder resolution on a server with a verified helper (Docker reached only through the helper). */
+/**
+ * Builder resolution on a server with a verified helper: architecture and Node checksum only (as the SSH user, no
+ * Docker). The base image digest comes from the signed OP_H_IMAGETOOLS call.
+ */
 export const OP_BUILDER_RESOLVE_H = op({
   id: 'builder.resolve.helper',
-  title: 'Resolve base image digest and Node checksum',
+  title: 'Resolve Node checksum (architecture-aware)',
   risk: 'read',
   sudo: false,
-  params: [P.baseImageRef, P.nodeMajor, P.imageRegistry, P.httpsSource],
+  params: [P.nodeMajor, P.httpsSource],
   script: BUILDER_RESOLVE_HELPER_SCRIPT,
-  timeoutMs: 150_000,
-  display: (a) => `sudo -n ${HELPER_PATH} imagetools-inspect ${a[2]} ${a[0]}; ${a[3]}/latest-v${a[1]}.x/SHASUMS256.txt`,
+  timeoutMs: 60_000,
+  display: (a) => `${a[1]}/latest-v${a[0]}.x/SHASUMS256.txt`,
 });
 
 export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
@@ -593,7 +620,7 @@ export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
     OP_BARON_INSPECT, OP_KEYS_STATUS, OP_HOSTKEY_SCAN, OP_GIT_CHECK, OP_HOSTKEY_PIN, OP_KEY_CREATE, OP_KEY_ROTATE, OP_KEY_DELETE,
     OP_CONTAINER_START, OP_CONTAINER_STOP, OP_CONTAINER_RESTART, OP_INSTALL_RUN, OP_BARON_PREPARE, OP_STATE_CAS,
     OP_CONTAINER_RM, OP_IMAGE_RM, OP_NETWORK_RM, OP_VOLUME_RM,
-    OP_H_VERSION, OP_H_CHALLENGE, OP_H_DOCKER_INFO, OP_H_INVENTORY, OP_H_EVENTS, OP_H_LOGS, OP_H_AUDIT_TAIL,
+    OP_H_VERSION, OP_H_CHALLENGE, OP_H_DOCKER_INFO, OP_H_INVENTORY, OP_H_EVENTS, OP_H_LOGS, OP_H_IMAGETOOLS, OP_H_AUDIT_TAIL,
     OP_H_CONTAINER_START, OP_H_CONTAINER_STOP, OP_H_CONTAINER_RESTART, OP_H_CONTAINER_RM, OP_H_IMAGE_RM, OP_H_NETWORK_RM,
     OP_H_VOLUME_RM, OP_H_EXEC_AUTHORIZE, OP_H_APPROVAL_ROTATE, OP_H_APPROVAL_REVOKE,
     OP_HELPER_PROBE, OP_HELPER_INSTALL, OP_HELPER_REMOVE, OP_BUILDER_RESOLVE_H,

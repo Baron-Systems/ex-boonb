@@ -20,6 +20,8 @@ baron ALL=(root) NOPASSWD: /opt/baron/bin/baron-helper
 VISUDO_OK
 
 
+2 /etc/baron/approval.json: {"v":2,"alg":"ed25519","kid":"fc8b2414","pub":"J5VdNXb0QPqSoqcDLTJfasZ3AN35o9wmJ2C0NAFKcxQ"}; openssl: OpenSSL 3.0.13 30 Jan 2024 (Library: OpenSSL 3.0.13 30 Jan 2024)
+
 2 groups after install: baron sudo; direct "docker ps": permission denied while trying to connect to the docker API at unix:///var/run/docker.sock; sudo -n -l:
 Matching Defaults entries for baron on baron-test-docker:
     env_reset, mail_badpass, secure_path=/usr/local/sbin\:/usr/local/bin\:/usr/sbin\:/usr/bin\:/sbin\:/bin\:/snap/bin, use_pty, !requiretty, listpw=never
@@ -32,17 +34,21 @@ User baron may run the following commands on baron-test-docker:
     (root) NOPASSWD: /opt/baron/bin/baron-helper
 
 
-3 live event latency 2253ms; local audit tail: helper.container-start:succeeded, helper.container-rm:blocked, helper.container-rm:approved, helper.container-rm:succeeded, helper.volume-rm:approved, helper.volume-rm:succeeded, helper.network-rm:approved, helper.network-rm:succeeded; server audit verbs ok: version, inventory, events, challenge, container-restart, container-stop, container-start, logs, container-rm, volume-rm, network-rm
+2b 1.0.0 → state helper-outdated ("Baron Helper 1.0.0 is installed; this extension needs 1.1.0 (upgrade with "Install Baron Helper", sudo password)"); upgrade → 1.1.0 verified, no incident
 
-4 container shell via helper wrote /tmp/baron-ctr-ok inside h-web; ticket replay → 66
+3 live event latency 2522ms; local audit tail: helper.container-start:succeeded, helper.container-rm:blocked, helper.container-rm:approved, helper.container-rm:succeeded, helper.volume-rm:approved, helper.volume-rm:succeeded, helper.network-rm:approved, helper.network-rm:succeeded; server audit verbs ok: version, inventory, events, challenge, container-restart, container-stop, container-start, logs, container-rm, volume-rm, network-rm
 
-5 preflight docker=server 29.10.0; builder via helper sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f
+4 container shell via helper wrote /tmp/baron-ctr-ok inside h-web; ticket replay → 66; stolen fresh ticket from another session → 66 {"ok": false, "code": "ticket-session", "message": "terminal ticket belongs to another SSH session"}; ticket record: {"uid": 1000, "id": "9335df93286bf411bf00e671e761ec13b9c7880aa5aa0240f0101b7abd0c0d8a", "user": null, "session": "2900:5898", "exp": 1795517219}
 
-6 19 abuse attempts → exit codes 64; sudo docker: "sudo: a password is required"; sudo env: "sudo: sorry, you are not allowed to set the following environment variables: PYTHONPATH"; sudo sh: "sudo: a password is required"
+5 imagetools: metadata / obfuscated-IP targets refused (169.254.169.254→65, metadata.google.internal→65, 0251.0376.0251.0376→65, 2852039166→65); unsigned → 66
+
+5 preflight docker=server 29.10.0; builder via helper sha256:970b9cf6bb33bc54e34bff9263de57460841813dd5a3d83d3a4e183b21c54f8a
+
+6 22 abuse attempts → exit codes 64/66; sudo docker: "sudo: a password is required"; sudo env: "sudo: sorry, you are not allowed to set the following environment variables: PYTHONPATH"; sudo sh: "sudo: a password is required"
 
 7 waiting 125 s for a challenge to expire…
 
-7 refusal codes: approval-missing, approval-invalid, approval-expired, approval-replayed; concurrent: 0,66,66,66,66,66,66,66
+7 refusal codes: approval-missing, approval-invalid, approval, approval-expired, approval-replayed; concurrent: 66,0,66,66,66,66,66,66
 
 8 exec policy:
 h-priv: baron-helper: shell refused by Baron exec policy: privileged container (exec-policy). Nothing was executed.
@@ -54,15 +60,19 @@ h-etc: baron-helper: shell refused by Baron exec policy: read-write bind mount o
 
 9 config replaced by a symlink: /etc/baron/helper.json is a symlink; helper self-check failed: symlink not allowed: /etc/baron/helper.json
 
-9 helper modified: helper checksum c5c311a83e9d… differs from this extension's helper 1.0.0 (bd21b3c25249…); helper reports a different checksum
+9 helper modified: helper checksum 67e32af79b2f… differs from this extension's helper 1.1.0 (a947b973d348…); helper reports a different checksum
 
 9 user re-added to docker group: the account is still in the docker group (direct, root-equivalent Docker access)
 
 9 helper run with mode 0775 → exit 70: {"ok": false, "code": "integrity", "message": "writable by group/others: /opt/baron/bin/baron-helper"}
 
-10 local audit 17 entries, server audit 114 records: no key, token, sudo password or Env value
+9 planted /etc/baron/docker-config/config.json → helper exit 70: {"ok": false, "code": "integrity", "message": "unexpected content in /etc/baron/docker-config (must stay empty)"}
 
-11 rotate 3f658c72 → 9dd131fb (old key refused); revoke → read-only; reset (sudo password) → 3890691e works
+9b re-registration: 6edde061/d7201342 → cac45982/002e9756; old key → 66/66; planted config removed; server audit "re-register after-integrity-failure"; incident kept until cleared explicitly
+
+10 local audit 21 entries, server audit 154 records: no key, token, sudo password or Env value
+
+11 rotate 002e9756 → c14d605d (old key refused); revoke → read-only; reset (sudo password) → adbfa751 works
 
 12 after removal:
 ls: cannot access '/opt/baron/bin/baron-helper': No such file or directory
@@ -84,8 +94,10 @@ Sudo version 1.9.9
 
 14 helper unit tests on 22.04 host Python:
 ----------------------------------------------------------------------
-Ran 24 tests in 32.515s
+Ran 30 tests in 40.387s
 
 OK
+
+14 22.04: OpenSSL OpenSSL 3.0.2 15 Mar 2022 (Library: OpenSSL 3.0.2 15 Mar 2022); signed logs OK, unsigned 66; concurrent 66,66,66,66,66,0,66,66; re-registration after tampering OK (old key 66)
 
 14 22.04: install/verify/stop/start/logs via helper OK; direct docker denied; removal OK; leftovers {"helpers":0,"dockerStreams":0,"tmp":0,"jobs":0}
