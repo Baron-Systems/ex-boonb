@@ -317,11 +317,10 @@ docker ps -a --format '{{.Names}} {{.State}}'
     const Approval = { mint: mintApproval };
     await assert.rejects(api.connections.run(dockerId, OP_STOP, [id]), /explicit approval/);
     const a = Approval.mint(OP_RESTART, dockerId, [id]);
-    await assert.rejects(api.helper.runSigned(dockerId, OP_STOP, [id], a), /does not match/);
-    await assert.rejects(api.connections.run(dockerId, OP_RESTART, [id], { approval: Approval.mint(OP_RESTART, dockerId, [id]) }), /signed approval/, 'UI approval alone is not enough');
+    await assert.rejects(api.helper.runChange(dockerId, OP_STOP, [id], a), /does not match/);
     const b = Approval.mint(OP_RESTART, dockerId, [id]);
-    await api.helper.runSigned(dockerId, OP_RESTART, [id], b);
-    await assert.rejects(api.helper.runSigned(dockerId, OP_RESTART, [id], b), /explicit approval/);
+    await api.helper.runChange(dockerId, OP_RESTART, [id], b);
+    await assert.rejects(api.helper.runChange(dockerId, OP_RESTART, [id], b), /explicit approval/);
     // The legacy (direct docker) operation no longer works for this account at all.
     const legacy = catalog.get('docker.container.stop')!;
     const r = await api.connections.run(dockerId, legacy, [id], { approval: Approval.mint(legacy, dockerId, [id]) });

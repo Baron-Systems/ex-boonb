@@ -1,14 +1,14 @@
 git server ready: cyc_a.git cyc_b.git demo_app.git erp_upstream.git future_app.git needs_erp.git py_old.git wrong_pkg.git
 
-1 builder: arch amd64; python:3.14-slim-trixie@sha256:970b9cf6bb33bc54e34bff9263de57460841813dd5a3d83d3a4e183b21c54f8a; node-v24.22.3-linux-x64.tar.xz sha256 4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb (== independent checks)
+1 builder: arch amd64; python:3.14-slim-trixie@sha256:d712121441a48a45f8452726ccc9fcf7094d8da24ccc2a588bea02fe18d3fb91; node-v24.22.3-linux-x64.tar.xz sha256 4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb (== independent checks)
 
-1b sources: docker.io/library → sha256:970b9cf6bb33bc54e34bff9263de57460841813dd5a3d83d3a4e183b21c54f8a; private localhost:5000/mirror → sha256:970b9cf6bb33bc54e34bff9263de57460841813dd5a3d83d3a4e183b21c54f8a (equal); empty registry → "localhost:5000/empty/python:3.14-slim-trixie was not found in the registry localhost:5000/empty. A mirror must contain the same image and tag."; invalid value → refused before any remote call
+1b sources: docker.io/library → sha256:d712121441a48a45f8452726ccc9fcf7094d8da24ccc2a588bea02fe18d3fb91; private localhost:5000/mirror → sha256:d712121441a48a45f8452726ccc9fcf7094d8da24ccc2a588bea02fe18d3fb91 (equal); empty registry → "localhost:5000/empty/python:3.14-slim-trixie was not found in the registry localhost:5000/empty. A mirror must contain the same image and tag."; invalid value → refused before any remote call
 
 2a independent sources: Baron-Systems/frappe version-16+ __version__ = "16.23.0"; local erp_upstream frappe = ">=16.60.0,<17.0.0" → Baron refused: - **erpnext** — erpnext requires frappe >=16.60.0,<17.0.0; the framework is 16.23.0.
 
-2b v16 standard rev1: framework 16.23.0 @ c0d0425d871958beac117dde17f16e5fa6730f83; demo_app 1.0.0 @ 4e4643bff03e; python 3.14, node 24.22.3; hash 8454fdca2172876f2a72e4c640075458cec471459d7775b034864a9c0ca30284; warnings: none
+2b v16 standard rev1: framework 16.23.0 @ c0d0425d871958beac117dde17f16e5fa6730f83; demo_app 1.0.0 @ 8ecd657c54dc; python 3.14, node 24.22.3; hash c939fed3bf1c58fba6cdb2317d8946a39887a59a05ccad39bbd26147776be438; warnings: none
 
-2c Baron ERP — Trade: git.check ok (target 1e2ff9a9b851703ff54bd4a1665bcfc087ae7782); version 16.20.1, requires-python >=3.14, frappe-dependencies {"frappe":">=16.0.0,<17.0.0"}; profile "v16 baron erp" saved with framework 16.23.0 @ c0d0425d8719, appId app-e0e9d54b178c6ee4 (variant Trade), hash c70aff3c036763ea64dfb63eb4e3dff6a1bca4090c248d98cb1ed225c9006b9d; warnings: none
+2c Baron ERP — Trade: git.check ok (target 1e2ff9a9b851703ff54bd4a1665bcfc087ae7782); version 16.20.1, requires-python >=3.14, frappe-dependencies {"frappe":">=16.0.0,<17.0.0"}; profile "v16 baron erp" saved with framework 16.23.0 @ c0d0425d8719, appId app-cb47dc7dcf2bbe08 (variant Trade), hash bc5123d77e6c5cf45d7b56c6f09fd8cf3f19bd09a5e9101eb6df79d41ade9e4b; warnings: none
 
 2d both variants: - **erpnext** — Conflicting variants of the same application "erpnext" are selected: "Trade" and "Upstream (test)". A profile can contain only one variant of an application — choose one. / - **erpnext** — erpnext requires frappe >=16.60.0,<17.0.0; the framework is 16.23.0.
 
@@ -26,9 +26,9 @@ git server ready: cyc_a.git cyc_b.git demo_app.git erp_upstream.git future_app.g
 
 5 tampered rev-1 detected: hashInput.framework, hash does not match the content (modified or corrupted); restored
 
-6 registry edit left rev-1 identical; validate → drift "registry-changed"; no-op revision not saved; explicit rev-2 demo_app main→dev (6606a152fc85)
+6 registry edit left rev-1 identical; validate → drift "registry-changed"; no-op revision not saved; explicit rev-2 demo_app main→dev (998be3022360)
 
-7 "v16 copy" hash 8454fdca2172876f2a72e4c640075458cec471459d7775b034864a9c0ca30284 == "v16 standard" rev-1 hash
+7 "v16 copy" hash c939fed3bf1c58fba6cdb2317d8946a39887a59a05ccad39bbd26147776be438 == "v16 standard" rev-1 hash
 
 8 demo_app removed from registry: all rev files byte-identical; profile still lists demo_app; validate → removed-from-registry + still reachable
 

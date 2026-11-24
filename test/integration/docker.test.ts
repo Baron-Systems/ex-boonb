@@ -38,7 +38,7 @@ function remoteProcs(pattern: string): number {
  *
  * Phase 4d.0: first the server is shown as LEGACY (docker group) → read-only, every change refused before any prompt.
  * Then the REAL baron-helper runs from an unprivileged test root (same program, test-root mode) and every Phase 3
- * operation goes through it with a signed approval.
+ * operation goes through it (UI approval only — like Remote-SSH, SSH access is the credential).
  */
 suite('Phase 3: Docker management (local sshd + fake docker)', function () {
   this.timeout(90_000);
@@ -93,7 +93,7 @@ suite('Phase 3: Docker management (local sshd + fake docker)', function () {
     await until(() => !!api.helper.get(sid), 10_000, 'helper probe');
     assert.notEqual(api.helper.get(sid)!.state, 'helper-verified', 'the local test account has no helper at the real path');
     const real = api.helper.get(sid)!;
-    api.helper.setStatusForTesting(sid, { ...real, state: 'legacy-group', readVia: 'group', installed: false, keyOk: false, inDockerGroup: true });
+    api.helper.setStatusForTesting(sid, { ...real, state: 'legacy-group', readVia: 'group', installed: false, inDockerGroup: true });
     api.docker.forget(sid);
     const inv = await api.docker.refresh(sid);
     assert.equal(inv.containers.length, 4, 'reads still work (docker group)');
@@ -124,11 +124,10 @@ suite('Phase 3: Docker management (local sshd + fake docker)', function () {
     const h = await sshd.installHelperRoot();
     helperCommand = h.command;
     process.env.BARON_TEST_HELPER_COMMAND = h.command;
-    await api.secrets.set(sid, 'approvalKey', JSON.stringify({ ...h.key, helperServerId: h.serverId, alg: 'ed25519' }));
     const real = api.helper.get(sid)!;
     api.helper.setStatusForTesting(sid, {
-      ...real, state: 'helper-verified', readVia: 'helper', installed: true, problems: [], warnings: [], keyOk: true, inDockerGroup: false,
-      helperServerId: h.serverId, approvalKid: h.key.kid, approvalPub: h.key.pub, version: '1.1.0',
+      ...real, state: 'helper-verified', readVia: 'helper', installed: true, problems: [], warnings: [], inDockerGroup: false,
+      helperServerId: h.serverId, version: '1.2.0',
     });
     api.docker.stopLive(sid);
     api.docker.forget(sid);
@@ -168,8 +167,7 @@ suite('Phase 3: Docker management (local sshd + fake docker)', function () {
     const audit2 = readHelperAudit();
     const rec = audit2.filter((r) => r.verb === 'container-restart').pop()!;
     assert.equal(rec.result, 'ok');
-    assert.equal(rec.approval, 'valid');
-    assert.ok(!JSON.stringify(audit2).includes('v1.'), 'no tokens in the server audit');
+    assert.equal(rec.approval, undefined, 'no signed approvals any more');
   });
 
   test('impact text names the affected projects', async () => {
@@ -262,12 +260,11 @@ suite('Phase 3: Docker management (local sshd + fake docker)', function () {
     assert.match(term.name, /site-a-backend @ Docker VM/);
     const args = (term.creationOptions as vscode.TerminalOptions).shellArgs as string[];
     assert.ok(args.includes('-t') && args.includes('StrictHostKeyChecking=yes'));
-    assert.match(args[args.length - 1], new RegExp(`baron-helper' exec-shell ${ID.siteA} [0-9a-f]{32}$`), 'shell only via the helper with a one-time ticket');
+    assert.match(args[args.length - 1], new RegExp(`baron-helper' exec-shell ${ID.siteA}$`), 'shell only via the helper (exec policy there)');
     term.dispose();
     const last = (await api.audit.read()).pop()!;
     assert.equal(last.op, 'terminal.open');
-    assert.ok(!/[0-9a-f]{32}/.test(last.command.replace(ID.siteA.slice(0, 12), '')), 'ticket not in the local audit');
-    assert.ok(readHelperAudit().some((r) => r.verb === 'exec-authorize' && r.result === 'ok' && r.approval === 'valid'));
+    assert.match(last.command, /exec-shell/);
   });
 
   test('Docker install: existing Docker is detected, nothing is changed', async () => {
@@ -286,12 +283,9 @@ suite('Phase 3: Docker management (local sshd + fake docker)', function () {
     await until(() => remoteProcs('baron-helper events') === 0, 5000, 'helper events process to exit');
   });
 
-  test('4d.0: the private approval key never appears in local or server logs/audit', async () => {
-    const key = JSON.parse((await api.secrets.get(sid, 'approvalKey'))!).seed as string;
-    assert.ok(key && key.length === 44);
-    const local = await fs.readFile(api.audit.path, 'utf8');
-    assert.ok(!local.includes(key));
+  test('4d.0: the server audit records every helper call and never Env values', async () => {
     const server = await fs.readFile(path.join(helperCommand.split("'")[1], 'var/log/baron/helper.jsonl'), 'utf8');
-    assert.ok(server.length > 0 && !server.includes(key), 'server audit has no key');
+    assert.ok(server.length > 0 && !server.includes('hunter2-env'), 'server audit has no Env values');
+    assert.match(server, /"verb":"container-start"|"verb":"container-stop"|"verb":"container-restart"/);
   });
 });

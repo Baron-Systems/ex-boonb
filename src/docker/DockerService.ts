@@ -67,12 +67,12 @@ const ACTION_OPS: Record<ContainerAction, OpSpec> = {
 
 /**
  * Docker access policy for a server (implemented by HelperService). Reads use the helper when verified, otherwise the
- * docker group read-only; every change needs a verified helper and a signed approval.
+ * docker group read-only; every change needs a verified helper and the UI approval.
  */
 export interface DockerAccessPort {
   readVia(serverId: string): Promise<'helper' | 'group' | 'none'>;
   assertCanManage(serverId: string): Promise<void>;
-  runSigned(serverId: string, op: OpSpec, args: readonly string[], approval: Approval, opts?: { token?: CancelToken }): Promise<ProcResult>;
+  runChange(serverId: string, op: OpSpec, args: readonly string[], approval: Approval, opts?: { token?: CancelToken }): Promise<ProcResult>;
 }
 
 interface LiveState {
@@ -253,7 +253,7 @@ export class DockerService {
     const op = ACTION_OPS[action];
     const req = { server, op, args: [c.id], target: `container ${c.name} (${c.image})`, confirmName: c.name, impact };
     const approval = await this.gate.request(req);
-    const r = await this.access.runSigned(serverId, op, [c.id], approval, { token });
+    const r = await this.access.runChange(serverId, op, [c.id], approval, { token });
     await this.finish(req, r.code === 0, r.stderr || r.stdout);
     await this.refresh(serverId).catch(() => undefined);
   }
@@ -301,7 +301,7 @@ export class DockerService {
 
   private async removeWith(serverId: string, req: Parameters<SafetyGate['request']>[0]): Promise<void> {
     const approval = await this.gate.request(req);
-    const r = await this.access.runSigned(serverId, req.op, req.args, approval);
+    const r = await this.access.runChange(serverId, req.op, req.args, approval);
     await this.finish(req, r.code === 0, r.stderr || r.stdout);
     await this.refresh(serverId).catch(() => undefined);
   }

@@ -56,11 +56,10 @@ export class TestSshd {
 
   /**
    * Phase 4d.0: install the REAL baron-helper into an unprivileged test root (it honours BARON_HELPER_TEST_ROOT only when
-   * not root) with a fresh approval verifier. Returns the command line the extension uses instead of
-   * `sudo -n /opt/baron/bin/baron-helper` (BARON_TEST_HELPER_COMMAND) and the approval key for SecretStorage.
+   * not root). Returns the command line the extension uses instead of `sudo -n /opt/baron/bin/baron-helper`
+   * (BARON_TEST_HELPER_COMMAND).
    */
-  async installHelperRoot(): Promise<{ command: string; key: { kid: string; seed: string; pub: string }; serverId: string; root: string }> {
-    const { newApprovalKey } = await import('../../src/helper/protocol');
+  async installHelperRoot(): Promise<{ command: string; serverId: string; root: string }> {
     const { randomUUID } = await import('node:crypto');
     const root = path.join(this.dir, 'helper-root');
     for (const d of ['opt/baron/bin', 'etc/baron', 'run']) {
@@ -75,13 +74,10 @@ export class TestSshd {
     await fs.copyFile(path.resolve(__dirname, '../../../helper/baron-helper.py'), helper);
     await fs.chmod(helper, 0o755);
     const serverId = randomUUID();
-    const key = newApprovalKey();
     await fs.writeFile(path.join(root, 'etc/baron/helper.json'), JSON.stringify({ schema: 1, serverId, user: this.user, uid: os.userInfo().uid, gid: os.userInfo().gid }));
     await fs.chmod(path.join(root, 'etc/baron/helper.json'), 0o644);
-    await fs.writeFile(path.join(root, 'etc/baron/approval.json'), JSON.stringify({ v: 2, alg: 'ed25519', kid: key.kid, pub: key.pub }), { mode: 0o600 });
-    await fs.chmod(path.join(root, 'etc/baron/approval.json'), 0o600);
     const command = `env BARON_HELPER_TEST_ROOT='${root}' BARON_HELPER_TEST_DOCKER='${path.join(this.dir, 'bin', 'docker')}' '${helper}'`;
-    return { command, key, serverId, root };
+    return { command, serverId, root };
   }
 
   async fakeDockerState(): Promise<{ containers: { name: string; state: string }[]; volumes: { name: string }[]; images: { id: string }[]; networks: { name: string }[] }> {

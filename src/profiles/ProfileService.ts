@@ -158,7 +158,7 @@ export class ProfileService {
     private readonly sources: () => { sources: BuildSources; errors: string[] } = () => ({ sources: { ...DEFAULT_SOURCES }, errors: [] }),
     /** Phase 4d.0: Docker reads go through baron-helper when it is verified, else the docker group (read-only). */
     private readonly dockerVia: (serverId: string) => Promise<'helper' | 'group' | 'none'> = async () => 'group',
-    /** 0.5.1: signed helper reads (imagetools-inspect makes root contact a registry: only the key holder may trigger it). */
+    /** Helper reads that are not plain catalog runs (kept as a seam for tests). */
     private readonly helperRead?: (serverId: string, op: OpSpec, args: readonly string[]) => Promise<ProcResult>,
   ) {}
 
@@ -224,7 +224,7 @@ export class ProfileService {
     let out: string;
     if (via === 'helper') {
       if (!this.helperRead) {
-        throw new BaronError('Internal', 'signed helper reads are not wired');
+        throw new BaronError('Internal', 'helper reads are not wired');
       }
       const img = await this.helperRead(serverId, OP_H_IMAGETOOLS, [sources.imageRegistry, base]);
       const node = await this.connections.run(serverId, OP_BUILDER_RESOLVE_H, [nodeMajor, sources.nodeDistUrl]);

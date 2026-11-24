@@ -19,10 +19,9 @@ export function sudoersFor(user: string): string {
 }
 
 /**
- * Install, upgrade or re-register (root). "$1" base64 helper source, "$2" expected sha256, "$3" NEW helper serverId (uuid),
- * "$4" SSH user, "$5" approval key id, "$6" Ed25519 PUBLIC key (base64url), "$7" remove-docker-group flag (1/0), "$8" 1 when
- * the server previously failed its integrity check (recorded in the server audit log; trust is NOT restored by this).
- * No secret is sent here. Every Baron-owned file is rewritten from the extension's copy; nothing existing is reused.
+ * Install or upgrade (root, once per server). "$1" base64 helper source, "$2" expected sha256, "$3" helper serverId (uuid),
+ * "$4" SSH user, "$5" remove-docker-group flag (1/0). No keys are involved: like Remote-SSH, SSH access to the account is
+ * the credential. Every Baron-owned file is rewritten from the extension's copy.
  */
 export const HELPER_INSTALL_SCRIPT = String.raw`set -eu
 umask 077
@@ -38,13 +37,6 @@ command -v visudo >/dev/null 2>&1 || fail "visudo-missing"
 [ -d /etc/sudoers.d ] || fail "no-sudoers-d"
 grep -Eq '^[@#]includedir[[:space:]]+/etc/sudoers.d' /etc/sudoers || fail "sudoers-d-not-included"
 [ -x /usr/bin/docker ] || fail "docker-missing"
-[ -x /usr/bin/openssl ] || fail "openssl-missing"
-pem="$(/usr/bin/python3 -I -c 'import base64,sys
-k=base64.urlsafe_b64decode(sys.argv[1]+"=")
-assert len(k)==32
-print("-----BEGIN PUBLIC KEY-----\n"+base64.b64encode(bytes.fromhex("302a300506032b6570032100")+k).decode()+"\n-----END PUBLIC KEY-----")' "$6" 2>/dev/null)" || fail "bad-public-key"
-printf '%s\n' "$pem" | OPENSSL_CONF=/dev/null /usr/bin/openssl pkey -pubin -noout >/dev/null 2>&1 || fail "openssl-without-ed25519"
-command -v runuser >/dev/null 2>&1 || fail "runuser-missing"
 for p in /opt/baron /opt/baron/bin /opt/baron/bin/baron-helper /etc/baron /etc/baron/helper.json /etc/baron/approval.json \
          /etc/baron/docker-config /var/log/baron /etc/sudoers.d/baron-helper /etc/logrotate.d/baron-helper; do
   [ ! -L "$p" ] || fail "symlink-at-$p"
@@ -68,15 +60,9 @@ rm -rf /run/baron-helper
 t="$(mktemp /etc/baron/.tmp.XXXXXX)"
 printf '{"schema":1,"serverId":"%s","user":"%s","uid":%s,"gid":%s}\n' "$3" "$U" "$UID_N" "$GID_N" > "$t"
 chown root:root "$t"; chmod 0644 "$t"; mv -f "$t" /etc/baron/helper.json
-t="$(mktemp /etc/baron/.tmp.XXXXXX)"
-printf '{"v":2,"alg":"ed25519","kid":"%s","pub":"%s"}\n' "$5" "$6" > "$t"
-chown root:root "$t"; chmod 0600 "$t"; mv -f "$t" /etc/baron/approval.json
+# approval keys of 0.5.0/0.5.1 are no longer used
+rm -f /etc/baron/approval.json
 install -d -o root -g root -m 0700 /var/log/baron
-if [ "$8" = 1 ]; then
-  printf '{"ts":"%s","verb":"re-register","result":"after-integrity-failure","serverId":"%s","kid":"%s","note":"helper files rewritten; server trust NOT restored"}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$3" "$5" >> /var/log/baron/helper.jsonl
-  chmod 0600 /var/log/baron/helper.jsonl
-fi
 echo "$M step 3/6 log rotation"
 t="$(mktemp /etc/baron/.tmp.XXXXXX)"
 printf '/var/log/baron/helper.jsonl {\n  weekly\n  rotate 12\n  compress\n  missingok\n  notifempty\n  create 0600 root root\n}\n' > "$t"
@@ -95,7 +81,7 @@ visudo -cf "$t" >/dev/null || fail "sudoers-invalid"
 mv -f "$t" /etc/sudoers.d/baron-helper
 visudo -c >/dev/null || { rm -f /etc/sudoers.d/baron-helper; fail "sudoers-broken-rolled-back"; }
 echo "$M step 5/6 docker group"
-if [ "$7" = 1 ] && id -nG "$U" | tr ' ' '\n' | grep -qx docker; then
+if [ "$5" = 1 ] && id -nG "$U" | tr ' ' '\n' | grep -qx docker; then
   gpasswd -d "$U" docker >/dev/null
   echo "removed $U from the docker group (direct Docker access is root-equivalent)"
 else
@@ -118,7 +104,7 @@ rm -rf /run/baron-helper
 echo "$M helper-removed (audit log kept in /var/log/baron)"
 `;
 
-const PROBE_PATHS = ['/opt', '/opt/baron', '/opt/baron/bin', HELPER_PATH, '/etc/baron', '/etc/baron/helper.json', '/etc/baron/approval.json', '/etc/baron/docker-config'];
+const PROBE_PATHS = ['/opt', '/opt/baron', '/opt/baron/bin', HELPER_PATH, '/etc/baron', '/etc/baron/helper.json', '/etc/baron/docker-config'];
 
 /** Read-only integrity probe as the SSH user. Never needs a password (listpw=never once installed). */
 export const HELPER_PROBE_SCRIPT = String.raw`set -u
@@ -144,6 +130,7 @@ export type DockerAccessState = 'helper-verified' | 'legacy-group' | 'helper-out
  */
 export const KNOWN_HELPER_RELEASES: Readonly<Record<string, string>> = Object.freeze({
   '1.0.0': 'bd21b3c252491be8ad30e3abec2b92378ed3deae1abfd2a7434b9d102ed80544',
+  '1.1.0': 'a947b973d348cc43bd81ef3c71e90942ea4553b5b7541d31aeaa4cc88de2ebdb',
 });
 
 export interface HelperProbe {
@@ -153,7 +140,7 @@ export interface HelperProbe {
   groups: string[];
   sock?: string;
   sudo: string;
-  version?: { ok?: boolean; version?: string; policy?: number; sha256?: string; serverId?: string; user?: string; approvalKid?: string | null; approvalPub?: string | null; message?: string };
+  version?: { ok?: boolean; version?: string; policy?: number; sha256?: string; serverId?: string; user?: string; message?: string };
 }
 
 export function parseHelperProbe(out: string): HelperProbe {
@@ -219,15 +206,12 @@ export interface HelperEvaluation {
   installed: boolean;
   version?: string;
   helperServerId?: string;
-  approvalKid?: string | null;
-  approvalPub?: string | null;
   inDockerGroup: boolean;
 }
 
 const EXPECTED_MODES: Record<string, string> = {
   [HELPER_PATH]: '755',
   '/etc/baron/helper.json': '644',
-  '/etc/baron/approval.json': '600',
   '/etc/baron/docker-config': '700',
 };
 
@@ -245,9 +229,7 @@ export function evaluateHelperProbe(p: HelperProbe): HelperEvaluation {
     if (s === 'symlink') {
       problems.push(`${f} is a symlink`);
     } else if (s === 'missing' || s === undefined) {
-      if (f !== '/etc/baron/approval.json') {
-        problems.push(`${f} is missing`);
-      }
+      problems.push(`${f} is missing`);
     } else {
       if (s.uid !== 0) {
         problems.push(`${f} is not owned by root`);
@@ -314,8 +296,6 @@ export function evaluateHelperProbe(p: HelperProbe): HelperEvaluation {
       installed,
       version: v?.version,
       helperServerId: v?.serverId,
-      approvalKid: null,
-      approvalPub: null,
       inDockerGroup,
     };
   }
@@ -327,8 +307,6 @@ export function evaluateHelperProbe(p: HelperProbe): HelperEvaluation {
     installed,
     version: v?.version,
     helperServerId: v?.serverId,
-    approvalKid: v?.approvalKid,
-    approvalPub: v?.approvalPub,
     inDockerGroup,
   };
 }

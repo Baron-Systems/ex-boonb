@@ -24,29 +24,19 @@ export function serverTerminal(s: ServerRecord, paths: SshPaths, tuning: SshTuni
 }
 
 /**
- * Container shell through baron-helper (Phase 4d.0): `<helper> exec-shell <id> <ticket>`. The ticket comes from a signed
- * exec-authorize (single use, 30 s, bound to this account, container, user flag and — 0.5.1 — the SSH connection).
+ * Container shell through baron-helper: `<helper> exec-shell <id>`. The helper checks the container (running, exact id)
+ * and the exec policy (no privileged / host namespaces / host sockets / sensitive mounts) and runs a fixed shell.
  * Direct `docker exec` is never used.
  */
-export function containerTerminal(
-  s: ServerRecord,
-  paths: SshPaths,
-  tuning: SshTuning,
-  containerId: string,
-  containerName: string,
-  helper: { command: string; ticket: string },
-): TerminalSpec {
-  if (!P.fullId.re.test(containerId) || !/^[0-9a-f]{32}$/.test(helper.ticket)) {
-    throw new Error('invalid container id or ticket');
+export function containerTerminal(s: ServerRecord, paths: SshPaths, tuning: SshTuning, containerId: string, containerName: string, helperCommand: string): TerminalSpec {
+  if (!P.fullId.re.test(containerId)) {
+    throw new Error('invalid container id');
   }
   const { args, destination } = connectionArgs(s, paths, tuning);
-  // The ticket is bound to the SSH connection that obtained it (0.5.1): the terminal MUST run as a channel of the same
-  // multiplexed connection, never open a new one (ControlMaster=no + the same ControlPath → fails if the master is gone).
-  const mux = args.map((a) => (a === '-T' ? '-t' : a === 'ControlMaster=auto' ? 'ControlMaster=no' : a));
   return {
     name: `Baron: ${containerName} @ ${s.name}${s.environment === 'production' ? ' [PROD]' : ''}`,
-    shellArgs: [...mux, '--', destination, `${helper.command} exec-shell ${containerId} ${helper.ticket}`],
+    shellArgs: [...args.map((a) => (a === '-T' ? '-t' : a)), '--', destination, `${helperCommand} exec-shell ${containerId}`],
     scope: `an interactive shell inside container ${containerName} on ${s.name} (as the container's default user, via Baron Helper)`,
-    auditCommand: `${helper.command} exec-shell ${containerId.slice(0, 12)} <one-time ticket>`,
+    auditCommand: `${helperCommand} exec-shell ${containerId.slice(0, 12)}`,
   };
 }

@@ -6,7 +6,7 @@ import { BaronError } from '../core/errors';
 import { Logger } from '../core/logger';
 import { ServerRecord } from '../core/model/server';
 import { Approval, consumeApproval } from '../ops/approval';
-import { checkArgs, helperArgv, helperNeedsSignature, isCatalogued, OP_TEST, OpSpec, shq } from '../ops/catalog';
+import { checkArgs, helperArgv, isCatalogued, OP_TEST, OpSpec, shq } from '../ops/catalog';
 import { HELPER_PATH } from '../helper/protocol';
 import { classifySshFailure } from './ssh/classify';
 import { renderKnownHosts } from './ssh/hostKeys';
@@ -51,8 +51,6 @@ export interface RunOpts {
   sudo?: SudoMode;
   /** Streaming output (logs, events). */
   onStdout?: (chunk: string) => void;
-  /** Signed approval line for baron-helper verbs that need it (change/destructive and signed reads). stdin only; contains no secret. */
-  helperAuth?: string;
 }
 
 /**
@@ -78,9 +76,9 @@ export function remoteCommand(op: OpSpec, args: readonly string[], sudo?: SudoMo
 }
 
 /** stdin for an operation: the script (bash -s), or for sudo only the password line. */
-export function remoteStdin(op: OpSpec, sudo?: SudoMode, helperAuth?: string): string {
+export function remoteStdin(op: OpSpec, sudo?: SudoMode): string {
   if (op.helper) {
-    return helperAuth ?? '';
+    return '';
   }
   if (!op.sudo || !sudo || sudo.mode === 'root') {
     return op.script;
@@ -245,13 +243,10 @@ export class ConnectionManager {
     if (op.sudo && !opts.sudo) {
       throw new BaronError('Validation', `"${op.title}" needs root privileges; no sudo method was provided.`);
     }
-    if (helperNeedsSignature(op) && !opts.helperAuth) {
-      throw new BaronError('Validation', `"${op.title}" needs a signed approval for baron-helper.`);
+    if (op.helper && !op.helper.stream && op.timeoutMs === 0) {
+      throw new BaronError('Internal', `"${op.title}" is terminal-only`);
     }
-    if (!op.helper && opts.helperAuth) {
-      throw new BaronError('Internal', 'helper approval passed to a non-helper operation');
-    }
-    const stdin = remoteStdin(op, opts.sudo, opts.helperAuth);
+    const stdin = remoteStdin(op, opts.sudo);
     if (opts.sudo?.mode === 'password') {
       this.o.logger.redactor.addSecret(opts.sudo.password);
     }

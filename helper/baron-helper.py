@@ -1,18 +1,17 @@
 #!/usr/bin/python3 -IS
-"""baron-helper — the ONLY way the Baron account reaches Docker (Baron Frappe Manager, Phase 4d.0).
+"""baron-helper — the ONLY way the Baron account reaches Docker (Baron Frappe Manager, Phase 4d.0, 0.5.2).
 
 Runs as root through exactly one sudoers rule. It is NOT a general command executor:
   * a fixed verb table; every argument is validated against an allowlist grammar;
-  * Docker is executed by absolute path with argv lists (never a shell) and a rebuilt environment;
-  * change/destructive verbs (and the sensitive reads `logs` / `imagetools-inspect`) require a signed, single-use,
-    time-limited approval (Ed25519). The server holds ONLY the public key; no secret ever reaches the server.
-    Signatures are verified by the system OpenSSL (/usr/bin/openssl pkeyutl);
-  * every call is written to a root-only audit log (never secrets, env values, stdin or stream content).
+  * Docker is executed by absolute path with argv lists (never a shell) and a rebuilt, credential-free environment;
+  * no `docker run`, no privileged/host-namespace/host-socket shells, no free commands;
+  * every call is written to a root-only audit log (never secrets, env values or stream content).
+Access model (0.5.2, like VS Code Remote-SSH): whoever can log in as the Baron account over SSH may use these fixed
+operations; confirmations happen in the extension. There are no per-computer keys or signed approvals.
 
 Standard library only; Python >= 3.10. Shebang flags are combined ("-IS"): Linux passes everything after the interpreter as ONE argument.
 """
 
-import base64
 import hashlib
 import json
 import os
@@ -24,10 +23,9 @@ import stat
 import subprocess
 import sys
 import time
-import uuid
 
-VERSION = "1.1.0"
-POLICY_VERSION = 2
+VERSION = "1.2.0"
+POLICY_VERSION = 3
 
 # ---------------------------------------------------------------- paths / test root
 
@@ -37,30 +35,23 @@ ROOT = _TEST_ROOT.rstrip("/")
 OWNER_UID = os.geteuid() if ROOT else 0
 HELPER_PATH = ROOT + "/opt/baron/bin/baron-helper"
 CONFIG_PATH = ROOT + "/etc/baron/helper.json"
-APPROVAL_PATH = ROOT + "/etc/baron/approval.json"
 DOCKER_CONFIG = ROOT + "/etc/baron/docker-config"
 AUDIT_DIR = ROOT + "/var/log/baron"
 AUDIT_PATH = AUDIT_DIR + "/helper.jsonl"
 RUN_DIR = ROOT + "/run/baron-helper"
 DOCKER = (os.environ.get("BARON_HELPER_TEST_DOCKER", "") if ROOT else "") or "/usr/bin/docker"
-OPENSSL = "/usr/bin/openssl"
 DOCKER_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "DOCKER_CONFIG": DOCKER_CONFIG, "LC_ALL": "C", "HOME": "/root"}
 if ROOT:
     DOCKER_ENV["PATH"] = os.path.dirname(DOCKER) + ":" + DOCKER_ENV["PATH"]
     DOCKER_ENV["HOME"] = ROOT
 
-NONCE_TTL = 120
-TICKET_TTL = 30
-MAX_NONCES = 32
 MAX_OUTPUT = 16 * 1024 * 1024
 READ_TIMEOUT = 30
 CHANGE_TIMEOUT = 120
 STREAM_MAX_SECONDS = 12 * 3600
 MARK = "@@BARON@@"
-SPKI_ED25519_PREFIX = bytes.fromhex("302a300506032b6570032100")  # SubjectPublicKeyInfo header for a raw Ed25519 key
-SESSION_COMMS = ("sshd", "sshd-session")
 
-EX_OK, EX_USAGE, EX_POLICY, EX_APPROVAL, EX_UNAVAILABLE, EX_INTERNAL, EX_BUSY = 0, 64, 65, 66, 69, 70, 75
+EX_OK, EX_USAGE, EX_POLICY, EX_UNAVAILABLE, EX_INTERNAL, EX_BUSY = 0, 64, 65, 69, 70, 75
 
 
 class Refused(Exception):
@@ -83,23 +74,18 @@ RE = {
     "logical": re.compile(r"python:[0-9]{1,2}\.[0-9]{1,2}-slim-trixie"),
     "n": re.compile(r"[1-9][0-9]{0,3}"),
     "user": re.compile(r"frappe"),
-    "ticket": re.compile(r"[0-9a-f]{32}"),
-    "req": re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"),
-    "token": re.compile(r"v2\.([0-9a-f]{8})\.([A-Za-z0-9_-]{22})\.([0-9]{10})\.([A-Za-z0-9_-]{86})"),
-    "kid": re.compile(r"[0-9a-f]{8}"),
-    "pub": re.compile(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]"),
+    "uuid": re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"),
 }
 PRINTABLE = re.compile(r"[\x21-\x7e]*")
 
 # verb -> (risk, positional grammar, allowed flags {flag: grammar or None for boolean})
 VERBS = {
     "version": ("read", [], {}),
-    "challenge": ("read", [], {}),
     "docker-info": ("read", [], {}),
     "inventory": ("read", [], {}),
     "events": ("read", [], {}),
-    "logs": ("signed-read", ["id", "tail"], {"--since": "since", "--follow": None}),
-    "imagetools-inspect": ("signed-read", ["registry", "logical"], {}),
+    "logs": ("read", ["id", "tail"], {"--since": "since", "--follow": None}),
+    "imagetools-inspect": ("read", ["registry", "logical"], {}),
     "audit-tail": ("read", ["n"], {}),
     "container-start": ("change", ["id"], {}),
     "container-stop": ("change", ["id"], {}),
@@ -108,10 +94,7 @@ VERBS = {
     "image-rm": ("destructive", ["image"], {}),
     "network-rm": ("destructive", ["id"], {}),
     "volume-rm": ("destructive", ["volume"], {}),
-    "exec-authorize": ("change", ["id"], {"--user": "user"}),
-    "exec-shell": ("ticket", ["id", "ticket"], {"--user": "user"}),
-    "approval-rotate": ("change", ["kid", "pub"], {}),
-    "approval-revoke": ("destructive", [], {}),
+    "exec-shell": ("change", ["id"], {"--user": "user"}),
 }
 
 
@@ -195,7 +178,7 @@ def _check_chain(p, file_mode=None):
 
 
 def _check_system_binary(p):
-    """/usr/bin/docker and /usr/bin/openssl: root-owned, not group/other writable, and so is every directory above."""
+    """/usr/bin/docker: root-owned, not group/other writable, and so is every directory above."""
     try:
         real = os.path.realpath(p)
         for q in [real] + [os.path.dirname(real)]:
@@ -203,8 +186,7 @@ def _check_system_binary(p):
             if st.st_uid != 0 or st.st_mode & 0o022:
                 raise Refused("integrity", EX_INTERNAL, "unsafe system binary: " + p)
     except FileNotFoundError:
-        if p == OPENSSL:
-            raise Refused("integrity", EX_INTERNAL, "missing " + p)
+        pass
 
 
 def self_check():
@@ -219,8 +201,6 @@ def self_check():
         raise Refused("integrity", EX_INTERNAL, "unexpected content in " + DOCKER_CONFIG + " (must stay empty)")
     if not ROOT:
         _check_system_binary(DOCKER)
-        _check_system_binary(OPENSSL)
-    _check_path(APPROVAL_PATH, 0o600, must_exist=False)
     _check_path(AUDIT_DIR, 0o700, must_exist=False)
 
 
@@ -233,7 +213,7 @@ def load_config():
     if (
         not isinstance(cfg, dict)
         or cfg.get("schema") != 1
-        or not RE["req"].fullmatch(str(cfg.get("serverId", "")))
+        or not RE["uuid"].fullmatch(str(cfg.get("serverId", "")))
         or not isinstance(cfg.get("uid"), int)
         or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", str(cfg.get("user", "")))
     ):
@@ -289,11 +269,7 @@ def _now_iso():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def _short(s):
-    return hashlib.sha256(s.encode()).hexdigest()[:12]
-
-
-# ---------------------------------------------------------------- runtime dir, nonces, tickets
+# ---------------------------------------------------------------- runtime dir
 
 def run_dir(sub):
     for d in (RUN_DIR, RUN_DIR + "/" + sub):
@@ -305,183 +281,6 @@ def run_dir(sub):
         if stat.S_ISLNK(st.st_mode) or st.st_uid != OWNER_UID or stat.S_IMODE(st.st_mode) != 0o700:
             raise Refused("integrity", EX_INTERNAL, "unsafe runtime directory")
     return RUN_DIR + "/" + sub
-
-
-def _sweep(d, now):
-    live = 0
-    for name in os.listdir(d):
-        p = d + "/" + name
-        try:
-            with open(p, "rb") as f:
-                rec = json.loads(f.read(4096))
-            if rec.get("exp", 0) < now or ".used." in name:
-                os.unlink(p)
-            else:
-                live += 1
-        except (OSError, ValueError):
-            try:
-                os.unlink(p)
-            except OSError:
-                pass
-    return live
-
-
-def _create_record_bytes(d, name, data):
-    fd = os.open(d + "/" + name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
-
-
-def _create_record(d, name, rec):
-    _create_record_bytes(d, name, json.dumps(rec).encode())
-
-
-def _consume(d, name):
-    """Atomically take a single-use record: the first rename wins, every concurrent or later attempt fails."""
-    src = d + "/" + name
-    dst = src + ".used." + str(os.getpid()) + "." + secrets.token_hex(4)
-    try:
-        os.rename(src, dst)
-    except FileNotFoundError:
-        return None
-    try:
-        with open(dst, "rb") as f:
-            return json.loads(f.read(4096))
-    finally:
-        try:
-            os.unlink(dst)
-        except OSError:
-            pass
-
-
-def new_challenge(uid):
-    d = run_dir("nonces")
-    now = int(time.time())
-    if _sweep(d, now) >= MAX_NONCES:
-        raise Refused("busy", EX_BUSY, "too many outstanding challenges")
-    nonce = base64.urlsafe_b64encode(secrets.token_bytes(16)).decode().rstrip("=")
-    _create_record(d, nonce, {"uid": uid, "issued": now, "exp": now + NONCE_TTL})
-    return {"nonce": nonce, "issued": now, "exp": now + NONCE_TTL}
-
-
-# ---------------------------------------------------------------- approvals
-
-def canonical(obj):
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
-def read_approval_key():
-    """{"v":2,"alg":"ed25519","kid":8hex,"pub":base64url(32 bytes)} — a PUBLIC key; None when revoked/not provisioned."""
-    try:
-        with open(APPROVAL_PATH, "rb") as f:
-            v = json.loads(f.read(4096))
-    except FileNotFoundError:
-        return None
-    except Exception:
-        raise Refused("integrity", EX_INTERNAL, "unreadable approval key")
-    if (
-        not isinstance(v, dict)
-        or set(v.keys()) != {"v", "alg", "kid", "pub"}
-        or v.get("v") != 2
-        or v.get("alg") != "ed25519"
-        or not RE["kid"].fullmatch(str(v.get("kid", "")))
-        or not RE["pub"].fullmatch(str(v.get("pub", "")))
-    ):
-        raise Refused("integrity", EX_INTERNAL, "invalid approval key file (re-register the server)")
-    return v
-
-
-def b64u_decode(s):
-    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
-
-
-def ed25519_verify(pub_raw, msg, sig):
-    """Verify with the system OpenSSL (no crypto implemented here). Inputs go through a root-only 0700 directory that is
-    removed afterwards; none of them is secret (public key, message, signature)."""
-    if len(pub_raw) != 32 or len(sig) != 64:
-        return False
-    d = run_dir("verify") + "/" + secrets.token_hex(8)
-    os.mkdir(d, 0o700)
-    try:
-        pem = b"-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(SPKI_ED25519_PREFIX + pub_raw) + b"\n-----END PUBLIC KEY-----\n"
-        for name, data in (("pub.pem", pem), ("msg", msg), ("sig", sig)):
-            _create_record_bytes(d, name, data)
-        try:
-            p = subprocess.run(
-                [OPENSSL, "pkeyutl", "-verify", "-pubin", "-inkey", d + "/pub.pem", "-rawin", "-in", d + "/msg", "-sigfile", d + "/sig"],
-                env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "OPENSSL_CONF": "/dev/null"}, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, close_fds=True, cwd="/",
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            raise Refused("integrity", EX_INTERNAL, "signature verification unavailable (openssl)")
-        return p.returncode == 0 and b"Signature Verified Successfully" in p.stdout
-    finally:
-        for name in ("pub.pem", "msg", "sig"):
-            try:
-                os.unlink(d + "/" + name)
-            except OSError:
-                pass
-        try:
-            os.rmdir(d)
-        except OSError:
-            pass
-
-
-def read_auth_stdin():
-    """One JSON line on stdin: {"req":uuid,"token":"v2...."}. Bounded; nothing else accepted. No secret is ever sent."""
-    buf = b""
-    while len(buf) <= 4096:
-        c = os.read(0, 4097 - len(buf))
-        if not c:
-            break
-        buf += c
-        if b"\n" in buf:
-            break
-    line = buf.split(b"\n", 1)[0]
-    if len(line) > 4096:
-        raise Refused("approval", EX_APPROVAL, "approval payload too large")
-    try:
-        p = json.loads(line.decode("ascii"))
-        req, token = p["req"], p["token"]
-    except Exception:
-        raise Refused("approval-missing", EX_APPROVAL, "approval missing")
-    if set(p.keys()) != {"req", "token"} or not isinstance(req, str) or not RE["req"].fullmatch(req) or not isinstance(token, str):
-        raise Refused("approval", EX_APPROVAL, "invalid approval payload")
-    return req, token
-
-
-def signed_message(cfg, kid, verb, pos, opts, req, nonce, exp):
-    flags = {k.lstrip("-"): (v if v is not True else True) for k, v in sorted(opts.items())}
-    return canonical({"v": 2, "kid": kid, "server": cfg["serverId"], "verb": verb, "args": pos, "flags": flags, "req": req, "nonce": nonce, "exp": exp}).encode()
-
-
-def verify_approval(cfg, uid, verb, pos, opts, audit):
-    req, token = read_auth_stdin()
-    audit.set(req=req, token_id=_short(token))
-    m = RE["token"].fullmatch(token)
-    if not m:
-        raise Refused("approval-invalid", EX_APPROVAL, "malformed approval token")
-    kid, nonce, exp, sig = m.group(1), m.group(2), int(m.group(3)), m.group(4)
-    audit.set(kid=kid, nonce_id=_short(nonce))
-    key = read_approval_key()
-    if key is None:
-        raise Refused("approval-revoked", EX_APPROVAL, "no approval key is registered on this server")
-    if kid != key["kid"]:
-        raise Refused("approval-invalid", EX_APPROVAL, "approval key id does not match this server")
-    now = int(time.time())
-    if exp < now:
-        raise Refused("approval-expired", EX_APPROVAL, "approval expired")
-    msg = signed_message(cfg, kid, verb, pos, opts, req, nonce, exp)
-    if not ed25519_verify(b64u_decode(key["pub"]), msg, b64u_decode(sig)):
-        raise Refused("approval-invalid", EX_APPROVAL, "approval signature does not match the operation")
-    rec = _consume(run_dir("nonces"), nonce)  # atomic, single use — only AFTER the signature is valid
-    if rec is None:
-        raise Refused("approval-replayed", EX_APPROVAL, "approval already used or unknown")
-    if rec.get("uid") != uid or rec.get("exp", 0) < now or exp > rec.get("exp", 0):
-        raise Refused("approval-expired", EX_APPROVAL, "approval challenge expired or belongs to another caller")
-    audit.set(approval="valid")
 
 
 # ---------------------------------------------------------------- docker execution
@@ -639,15 +438,7 @@ def out(obj):
 
 
 def v_version(cfg, uid, pos, opts, audit):
-    key = read_approval_key()
-    out({"ok": True, "version": VERSION, "policy": POLICY_VERSION, "sha256": own_sha256(), "serverId": cfg["serverId"], "user": cfg["user"],
-         "approvalAlg": "ed25519", "approvalKid": key["kid"] if key else None, "approvalPub": key["pub"] if key else None})
-
-
-def v_challenge(cfg, uid, pos, opts, audit):
-    c = new_challenge(uid)
-    audit.set(nonce_id=_short(c["nonce"]))
-    out({"ok": True, **c})
+    out({"ok": True, "version": VERSION, "policy": POLICY_VERSION, "sha256": own_sha256(), "serverId": cfg["serverId"], "user": cfg["user"]})
 
 
 def v_docker_info(cfg, uid, pos, opts, audit):
@@ -797,79 +588,9 @@ def _exec_target(ident):
     return doc
 
 
-def _proc_stat(pid):
-    with open("/proc/%d/stat" % pid, "rb") as f:
-        raw = f.read().decode("utf-8", "replace")
-    comm = raw[raw.index("(") + 1: raw.rindex(")")]
-    rest = raw[raw.rindex(")") + 2:].split()
-    return comm, int(rest[1]), rest[19]  # comm, ppid, starttime (field 22)
-
-
-def _proc_uid(pid):
-    with open("/proc/%d/status" % pid, "rb") as f:
-        for line in f.read().decode("utf-8", "replace").splitlines():
-            if line.startswith("Uid:"):
-                return int(line.split()[1])
-    return -1
-
-
-def ssh_session(uid):
-    """Identity of the SSH connection this call came through: the nearest sshd ancestor that runs as the caller
-    (pid + start time, so a recycled pid never matches). Multiplexed channels of one connection share it; a process
-    started any other way (another login, cron, a different connection) has a different one or none."""
-    if ROOT:
-        forced = os.environ.get("BARON_HELPER_TEST_SESSION")
-        if forced is not None:
-            return forced or None
-    try:
-        pid = os.getppid()
-        for _ in range(24):
-            if pid <= 1:
-                return None
-            comm, ppid, start = _proc_stat(pid)
-            if comm in SESSION_COMMS and (ROOT or _proc_uid(pid) == uid):
-                return "%d:%s" % (pid, start)
-            pid = ppid
-    except (OSError, ValueError, IndexError):
-        return None
-    return None
-
-
-def v_exec_authorize(cfg, uid, pos, opts, audit):
-    ident = pos[0]
-    _exec_target(ident)
-    session = ssh_session(uid)
-    if not session:
-        raise Refused("policy", EX_POLICY, "container shells are available only from an SSH session of the Baron account")
-    d = run_dir("tickets")
-    now = int(time.time())
-    _sweep(d, now)
-    ticket = secrets.token_hex(16)
-    _create_record(d, ticket, {"uid": uid, "id": ident, "user": opts.get("--user"), "session": session, "exp": now + TICKET_TTL})
-    audit.set(ticket_id=_short(ticket))
-    out({"ok": True, "ticket": ticket, "exp": now + TICKET_TTL})
-
-
 def v_exec_shell(cfg, uid, pos, opts, audit):
-    ident, ticket = pos
-    audit.set(ticket_id=_short(ticket))
-    d = run_dir("tickets")
-    session = ssh_session(uid)
-    try:  # peek first: a copy presented from another session is refused WITHOUT burning the legitimate user's ticket
-        with open(d + "/" + ticket, "rb") as f:
-            peek = json.loads(f.read(4096))
-    except (OSError, ValueError):
-        peek = None
-    if peek is not None and (not session or peek.get("session") != session):
-        raise Refused("ticket-session", EX_APPROVAL, "terminal ticket belongs to another SSH session")
-    rec = _consume(d, ticket)
-    now = int(time.time())
-    if rec is None or rec.get("uid") != uid or rec.get("id") != ident or rec.get("user") != opts.get("--user") or rec.get("exp", 0) < now:
-        raise Refused("ticket-invalid", EX_APPROVAL, "terminal ticket invalid, expired or already used")
-    if not rec.get("session") or rec.get("session") != session:
-        # the ticket is visible in the process list for a moment: a copy used from any other session is worthless
-        raise Refused("ticket-session", EX_APPROVAL, "terminal ticket belongs to another SSH session")
-    _exec_target(ident)  # re-check: the container may have changed since authorization
+    ident = pos[0]
+    _exec_target(ident)  # running, exact id, exec policy (no privileged / host namespaces / host sockets / sensitive mounts)
     args = [DOCKER, "exec", "-it"] + (["--user", "frappe"] if opts.get("--user") else []) + [
         "--", ident, "/bin/sh", "-c", "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi",
     ]
@@ -877,50 +598,8 @@ def v_exec_shell(cfg, uid, pos, opts, audit):
     os.execve(DOCKER, args, DOCKER_ENV)
 
 
-def _write_atomic(path, data, mode):
-    tmp = path + ".tmp." + str(os.getpid())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-    try:
-        os.write(fd, data)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.rename(tmp, path)
-
-
-def v_approval_rotate(cfg, uid, pos, opts, audit):
-    kid, pub = pos
-    if len(b64u_decode(pub)) != 32:
-        raise Refused("bad-argument", EX_USAGE, "invalid public key")
-    _write_atomic(APPROVAL_PATH, json.dumps({"v": 2, "alg": "ed25519", "kid": kid, "pub": pub}).encode(), 0o600)
-    _clear_runtime()
-    audit.set(new_kid=kid)
-    out({"ok": True, "kid": kid})
-
-
-def _clear_runtime():
-    """Outstanding challenges and terminal tickets were issued under the previous key: discard them all."""
-    for sub in ("nonces", "tickets"):
-        d = run_dir(sub)
-        for name in os.listdir(d):
-            try:
-                os.unlink(d + "/" + name)
-            except OSError:
-                pass
-
-
-def v_approval_revoke(cfg, uid, pos, opts, audit):
-    try:
-        os.unlink(APPROVAL_PATH)
-    except FileNotFoundError:
-        pass
-    _clear_runtime()
-    out({"ok": True, "revoked": True})
-
-
 HANDLERS = {
     "version": v_version,
-    "challenge": v_challenge,
     "docker-info": v_docker_info,
     "inventory": v_inventory,
     "events": v_events,
@@ -934,10 +613,7 @@ HANDLERS = {
     "image-rm": v_image_rm,
     "network-rm": v_network_rm,
     "volume-rm": v_volume_rm,
-    "exec-authorize": v_exec_authorize,
     "exec-shell": v_exec_shell,
-    "approval-rotate": v_approval_rotate,
-    "approval-revoke": v_approval_revoke,
 }
 
 
@@ -952,19 +628,16 @@ def main(argv):
     audit = Audit(verb_for_audit, os.environ.get("SUDO_UID") or os.geteuid())
     try:
         verb, risk, pos, opts = parse_args(argv)
-        audit.set(args=[_short(a) if verb == "exec-shell" and i == 1 else a for i, a in enumerate(pos)], flags=dict(opts))
+        audit.set(args=pos, flags=dict(opts))
         self_check()
         cfg = load_config()
         uid = caller_uid(cfg)
         audit.set(uid=uid)
-        if risk in ("change", "destructive", "signed-read"):
-            verify_approval(cfg, uid, verb, pos, opts, audit)
         rc = HANDLERS[verb](cfg, uid, pos, opts, audit) or 0
         audit.write("ok" if rc == 0 else "failed", rc)
         return rc
     except Refused as e:
-        audit.set(approval=audit.rec.get("approval") or ("refused" if e.rc == EX_APPROVAL else None))
-        audit.write("refused" if e.rc in (EX_USAGE, EX_POLICY, EX_APPROVAL) else "failed", e.rc, e.code)
+        audit.write("refused" if e.rc in (EX_USAGE, EX_POLICY) else "failed", e.rc, e.code)
         sys.stdout.write(json.dumps({"ok": False, "code": e.code, "message": e.message}) + "\n")
         sys.stdout.flush()
         return e.rc

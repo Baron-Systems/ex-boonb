@@ -10,7 +10,7 @@ import { LOG_SCHEME, LogManager } from '../logs/LogManager';
 import { AuditLog, SafetyGate } from '../ops/safety';
 import { containerTerminal, serverTerminal, TerminalSpec } from '../terminal/terminals';
 import { HelperService } from '../helper/HelperService';
-import { OP_H_EXEC_AUTHORIZE } from '../ops/catalog';
+import { OP_H_EXEC_SHELL } from '../ops/catalog';
 import { ConnectionManager } from '../transport/ConnectionManager';
 import { DocProvider } from '../ui/docs';
 import { required } from '../ui/prompter';
@@ -227,12 +227,12 @@ export async function containerShell(deps: DockerCommandDeps, arg: unknown): Pro
   if (c.state !== 'running') {
     throw new BaronError('Validation', `${c.name} is not running.`);
   }
-  // Phase 4d.0: a container shell is a management operation → verified helper + UI approval + signed exec-authorize.
+  // A container shell is a management operation → verified helper + UI approval; the helper applies the exec policy.
   await deps.helper.assertCanManage(server.id);
   const args = [c.id, ''];
   const approval = await deps.gate.request({
     server,
-    op: OP_H_EXEC_AUTHORIZE,
+    op: OP_H_EXEC_SHELL,
     args,
     target: `container ${c.name} (${c.image})`,
     confirmName: c.name,
@@ -242,8 +242,8 @@ export async function containerShell(deps: DockerCommandDeps, arg: unknown): Pro
       'Baron Helper refuses shells in privileged containers and containers with host sockets, host namespaces or sensitive host mounts.',
     ],
   });
-  const ticket = await deps.helper.execTicket(server.id, OP_H_EXEC_AUTHORIZE, args, approval);
-  return openTerminal(deps, server, containerTerminal(server, paths, tuning, c.id, c.name, { command: deps.connections.helperCommand, ticket }), true);
+  void approval; // single-use UI approval; the terminal itself is the operation (audited as terminal.open)
+  return openTerminal(deps, server, containerTerminal(server, paths, tuning, c.id, c.name, deps.connections.helperCommand), true);
 }
 
 export async function installDocker(deps: DockerCommandDeps, arg: unknown) {

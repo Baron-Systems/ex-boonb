@@ -370,11 +370,10 @@ suite('Logs, jobs, terminals', () => {
     assert.ok(t.shellArgs.includes('-t') && !t.shellArgs.includes('-T'));
     assert.ok(t.shellArgs.includes('StrictHostKeyChecking=yes'));
     assert.match(t.name, /\[PROD\]/);
-    const h = { command: 'sudo -n /opt/baron/bin/baron-helper', ticket: 'a'.repeat(32) };
-    const ct = containerTerminal(server(), paths, { connectTimeoutSec: 5, controlPersistSec: 0 }, ID_A, 'web', h);
-    assert.equal(ct.shellArgs[ct.shellArgs.length - 1], `sudo -n /opt/baron/bin/baron-helper exec-shell ${ID_A} ${'a'.repeat(32)}`, 'Phase 4d.0: only through the helper');
-    assert.ok(!ct.auditCommand!.includes('a'.repeat(32)), 'ticket never audited');
-    assert.throws(() => containerTerminal(server(), paths, { connectTimeoutSec: 5, controlPersistSec: 0 }, 'x; id', 'web', h));
-    assert.throws(() => containerTerminal(server(), paths, { connectTimeoutSec: 5, controlPersistSec: 0 }, ID_A, 'web', { ...h, ticket: 'x;id' }));
+    const cmd = 'sudo -n /opt/baron/bin/baron-helper';
+    const ct = containerTerminal(server(), paths, { connectTimeoutSec: 5, controlPersistSec: 0 }, ID_A, 'web', cmd);
+    assert.equal(ct.shellArgs[ct.shellArgs.length - 1], `sudo -n /opt/baron/bin/baron-helper exec-shell ${ID_A}`, 'only through the helper');
+    assert.ok(ct.shellArgs.includes('-t') && ct.shellArgs.includes('StrictHostKeyChecking=yes'));
+    assert.throws(() => containerTerminal(server(), paths, { connectTimeoutSec: 5, controlPersistSec: 0 }, 'x; id', 'web', cmd));
   });
 });
