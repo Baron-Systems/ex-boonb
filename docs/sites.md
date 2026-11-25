@@ -58,6 +58,40 @@ Sites start again automatically after a server restart.
 
 Every developer with SSH access to the server sees and manages the same sites, as with Remote-SSH.
 
+## Updating a site (Phase 6)
+
+**Get a newer version:** create a new revision of the profile with newer commits or another branch (**New Profile
+Revision…**), then **Build Image…**.
+
+**Update Site…** (on the site): choose the new image. Baron shows the version and commit changes of each application,
+then the plan. On the server:
+
+1. **A full backup first** (database and files), kept as `…-pre-update`. If it fails, nothing changes.
+2. **The site is stopped:** users get no response for a few minutes.
+3. **`migrate` runs with the new image;** then the new assets, the start, and a check.
+
+If `migrate` fails, the site **stays stopped** with the error, because the old code must not run on a half-migrated
+database. Then either:
+- **Rollback Update…** (type the site name): database and files come back from the pre-update backup, and the previous
+  image runs again. Anything written after that backup is lost.
+- **Update again** with a fixed image.
+
+Updating to an **older** version is refused (Frappe cannot migrate backwards); Rollback is the way back.
+
+## Change Size…
+
+Small, Medium or Large, without recreating the site: the containers restart with the new limits within seconds. The
+memory is checked before a larger size is applied.
+
+## Remove Unused Images…
+
+Under **Sites**. It lists only the Baron images that no site uses. These are never offered:
+- an image a site runs or is being updated to;
+- an image a site needs for a rollback;
+- the latest build of a profile.
+
+Each removal is confirmed separately.
+
 ## Removing a site
 
 **Remove Site…** always takes a **full backup first** (database and files) to
@@ -75,7 +109,7 @@ Backups are never deleted by Baron.
 - **PDF printing:** Baron images contain Chromium and no wkhtmltopdf. PDF printing in sites needs the deferred Frappe
   change (outside this project).
 - **No domain or HTTPS yet:** that is Phase 5. Sites are reachable only through **Open Site**.
-- **No update, scheduled backups or restore yet:** those are Phases 6 and 7.
+- **No scheduled backups or general restore yet:** that is Phase 7. Updates and Rollback are available (Phase 6).
 
 ## Measured (test VM: Ubuntu 24.04, 4 vCPU, 8 GB)
 

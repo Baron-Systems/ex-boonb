@@ -4,7 +4,11 @@ import { Logger } from '../core/logger';
 import type { HelperService } from '../helper/HelperService';
 import { helperReply } from '../helper/protocol';
 import {
+  OP_H_IMAGES_UNUSED,
   OP_H_PROXY_STATUS,
+  OP_H_SITE_RESIZE,
+  OP_H_SITE_ROLLBACK,
+  OP_H_SITE_UPDATE,
   OP_H_SITE_CREATE,
   OP_H_SITE_DOMAIN,
   OP_H_SITE_DOMAIN_REMOVE,
@@ -20,7 +24,7 @@ import {
 import { SafetyGate } from '../ops/safety';
 import { ConnectionManager } from '../transport/ConnectionManager';
 import { CancelToken } from '../transport/ssh/process';
-import { ProxyStatus, SiteMode, SiteRecord, SiteTier, TIERS } from './model';
+import { BaronImage, ProxyStatus, SiteMode, SiteRecord, SiteTier, TIERS } from './model';
 
 export interface NewSite {
   site: string;
@@ -283,5 +287,93 @@ export class SiteService {
     if (r.code !== 0) {
       throw new BaronError('Remote', `The domain was not removed: ${helperReply(r.stdout)?.message ?? r.stdout.trim().split('\n').pop()}`);
     }
+  }
+
+  /** Update a site to a newer image (server-side job: backup → stop → migrate → assets → start → health). */
+  async update(serverId: string, site: string, hash12: string, summary: string[]): Promise<string> {
+    const server = this.store.require(serverId);
+    await this.helper.assertCanManage(serverId);
+    const args = [site, hash12];
+    const req = {
+      server, op: OP_H_SITE_UPDATE, args, target: `site ${site} → baron/frappe:${hash12}`, confirmName: site,
+      impact: {
+        level: 'isolated' as const,
+        blockers: [],
+        effects: [
+          'A full pre-update backup (database + files) is taken first; if it fails, nothing changes.',
+          `The site is STOPPED during the update (users get no response) — usually a few minutes; migrate runs with the new image.`,
+          'If migrate fails, the site stays stopped with the error: then use "Rollback Update…" or update again with a fixed image.',
+          ...summary,
+        ],
+        affectedGroups: [],
+        requireTypedConfirmation: false,
+      },
+    };
+    const approval = await this.gate.request(req);
+    const r = await this.helper.runChange(serverId, OP_H_SITE_UPDATE, args, approval);
+    const reply = helperReply(r.stdout);
+    await this.gate.record(req, r.code === 0 && reply?.ok ? 'succeeded' : 'failed', String(reply?.state ?? reply?.message ?? ''));
+    if (r.code !== 0 || !reply?.ok) {
+      throw new BaronError('Remote', `The update was not started: ${reply?.message ?? r.stdout.trim().split('\n').pop()}`);
+    }
+    return String(reply.state);
+  }
+
+  /** Restore the pre-update backup and the previous image (explicit, typed confirmation). */
+  async rollback(serverId: string, s: SiteRecord): Promise<string> {
+    const server = this.store.require(serverId);
+    await this.helper.assertCanManage(serverId);
+    const req = {
+      server, op: OP_H_SITE_ROLLBACK, args: [s.site], target: `site ${s.site} → baron/frappe:${s.previous?.hash12}`, confirmName: s.site,
+      impact: {
+        level: 'isolated' as const,
+        blockers: [],
+        effects: [
+          `Restores the database and files of ${s.site} from the pre-update backup (${s.previous?.backup}) and runs the previous image baron/frappe:${s.previous?.hash12}.`,
+          'EVERYTHING written to the site since that backup is lost. The site is stopped during the restore.',
+          'The database is recreated by Baron Helper and the dump imported with the site\'s own credentials.',
+        ],
+        affectedGroups: [],
+        requireTypedConfirmation: true,
+      },
+    };
+    const approval = await this.gate.request(req);
+    const r = await this.helper.runChange(serverId, OP_H_SITE_ROLLBACK, [s.site], approval);
+    const reply = helperReply(r.stdout);
+    await this.gate.record(req, r.code === 0 && reply?.ok ? 'succeeded' : 'failed', String(reply?.state ?? reply?.message ?? ''));
+    if (r.code !== 0 || !reply?.ok) {
+      throw new BaronError('Remote', `The rollback was not started: ${reply?.message ?? r.stdout.trim().split('\n').pop()}`);
+    }
+    return String(reply.state);
+  }
+
+  async resize(serverId: string, site: string, tier: SiteTier, mode: SiteMode): Promise<void> {
+    const server = this.store.require(serverId);
+    await this.helper.assertCanManage(serverId);
+    const req = {
+      server, op: OP_H_SITE_RESIZE, args: [site, tier], target: `site ${site} → ${tier}`, confirmName: site,
+      impact: {
+        level: 'isolated' as const,
+        blockers: [],
+        effects: [`${site} becomes ${tier}: ${TIERS[tier].workers} web workers, about ${TIERS[tier].estimate[mode]} MiB. Its containers restart (a few seconds without response).`],
+        affectedGroups: [],
+        requireTypedConfirmation: false,
+      },
+    };
+    const approval = await this.gate.request(req);
+    const r = await this.helper.runChange(serverId, OP_H_SITE_RESIZE, [site, tier], approval);
+    await this.gate.record(req, r.code === 0 ? 'succeeded' : 'failed', `rc ${r.code}`);
+    if (r.code !== 0) {
+      throw new BaronError('Remote', `The size was not changed: ${helperReply(r.stdout)?.message ?? r.stdout.trim().split('\n').pop()}`);
+    }
+  }
+
+  async images(serverId: string): Promise<BaronImage[]> {
+    const r = await this.connections.run(serverId, OP_H_IMAGES_UNUSED, []);
+    const reply = helperReply(r.stdout) as { ok: boolean; images?: BaronImage[]; message?: string } | undefined;
+    if (!reply?.ok) {
+      throw new BaronError('Remote', `Images unavailable: ${reply?.message ?? `exit ${r.code}`}`);
+    }
+    return reply.images ?? [];
   }
 }

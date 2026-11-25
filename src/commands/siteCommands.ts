@@ -26,6 +26,7 @@ export interface SiteCommandDeps {
   acmeEmail: () => string;
   /** tests may replace the DNS resolver */
   resolver?: Resolver;
+  docker: { refresh(serverId: string): Promise<unknown>; removeImage(serverId: string, imageId: string): Promise<void> };
 }
 
 interface SiteArgs {
@@ -96,8 +97,12 @@ export async function newSite(d: SiteCommandDeps, arg: unknown): Promise<SiteRec
   if (!images.length) {
     throw new BaronError('Validation', `No built image on "${server.name}". Build an image from a Framework Profile first ("Build Image…").`);
   }
+  const given = a.hash12 && !images.some((i) => i.hash12 === a.hash12) ? await d.build.status(serverId, a.hash12).catch(() => undefined) : undefined;
+  if (a.hash12 && !images.some((i) => i.hash12 === a.hash12) && given?.state !== 'done') {
+    throw new BaronError('Validation', `baron/frappe:${a.hash12} is not a finished build on "${server.name}".`);
+  }
   const img = a.hash12
-    ? (images.find((i) => i.hash12 === a.hash12) ?? { hash12: a.hash12, label: 'given image', apps: [] })
+    ? (images.find((i) => i.hash12 === a.hash12) ?? { hash12: a.hash12, label: `${given?.profile ?? 'profile'} rev ${given?.rev ?? '?'}`, apps: Object.keys(given?.manifest?.verify.apps ?? {}) })
     : required(await p.pick(images.map((i) => ({ label: i.label, description: `baron/frappe:${i.hash12}`, detail: i.apps.join(', '), value: i })), { title: 'New Site (1/6): image' }));
   const site = required(await p.input({
     title: 'New Site (2/6): name = final domain',
@@ -309,4 +314,127 @@ export async function removeDomain(d: SiteCommandDeps, arg: unknown): Promise<vo
   await d.sites.removeDomain(serverId, s.site);
   await d.sites.list(serverId).catch(() => undefined);
   d.prompter().info(`${s.site} no longer has a public domain; Open Site uses the SSH tunnel again.`);
+}
+
+async function followJob(d: SiteCommandDeps, serverId: string, site: string, what: string): Promise<SiteRecord> {
+  const serverName = d.servers.require(serverId).name;
+  d.output.show(true);
+  d.output.append(`\n===== ${what} ${site} on ${serverName} =====\n`);
+  const watch = new TokenSource();
+  await d.prompter().progress(`Baron: ${what.toLowerCase()} ${site} (closing this only stops watching)`, async (token) => {
+    token.onCancellationRequested(() => watch.cancel());
+    await d.sites.follow(serverId, site, (c) => d.output.append(c), watch).catch(() => undefined);
+  });
+  const st = await d.sites.status(serverId, site);
+  await d.sites.list(serverId).catch(() => undefined);
+  if (!st) {
+    throw new BaronError('Remote', `Site ${site}: no status on the server.`);
+  }
+  if (st.state === 'ready') {
+    d.prompter().info(`${site}: ${what.toLowerCase()} done — ${st.image}.${st.message ? ` ${st.message}` : ''}`);
+  } else if (st.state === 'updating' || st.state === 'rolling-back') {
+    d.prompter().info(`${site}: ${what.toLowerCase()} continues on the server (${st.step}).`);
+  } else {
+    d.prompter().warn(`${site}: ${st.state}${st.message ? ` — ${st.message}` : ''}. The log is in the "Baron Sites" output.`);
+  }
+  return st;
+}
+
+/** Update Site: pick a newer built image; plan with the version changes and the downtime; server-side job; follow it. */
+export async function updateSite(d: SiteCommandDeps, arg: unknown): Promise<SiteRecord | { site: string; state: string }> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Update Site — server');
+  const s = await siteOf(d, serverId, a, 'Update Site — site');
+  if (s.state !== 'ready' && s.state !== 'update-failed') {
+    throw new BaronError('Validation', `${s.site} is ${s.state}; only a ready site (or one whose update failed) can be updated.`);
+  }
+  const images = (await imagesOf(d, serverId)).filter((i) => i.hash12 !== s.hash12);
+  if (!images.length && !a.hash12) {
+    throw new BaronError('Validation', 'No other built image on this server. Create a new profile revision and build it first ("New Profile Revision…", "Build Image…").');
+  }
+  const img = a.hash12
+    ? { hash12: a.hash12, label: `baron/frappe:${a.hash12}`, apps: [] as string[] }
+    : required(await d.prompter().pick(images.map((i) => ({ label: i.label, description: `baron/frappe:${i.hash12}`, detail: i.apps.join(', '), value: i })), { title: `Update ${s.site} — new image` }));
+  const [from, to] = await Promise.all([d.build.status(serverId, s.hash12).catch(() => undefined), d.build.status(serverId, img.hash12).catch(() => undefined)]);
+  const fa = from?.manifest?.verify.apps ?? {};
+  const ta = to?.manifest?.verify.apps ?? {};
+  const fc = from?.manifest?.commits ?? {};
+  const tc = to?.manifest?.commits ?? {};
+  const changes = ['frappe', ...s.apps].map((app) => `- **${app}**: ${fa[app] ?? '?'} → ${ta[app] ?? '?'}${fc[app] && tc[app] ? ` (\`${fc[app].slice(0, 12)}\` → \`${tc[app].slice(0, 12)}\`${fc[app] === tc[app] ? ', unchanged' : ''})` : ''}`);
+  await d.docs.show(`Update — ${s.site}`, [
+    `# Update ${s.site}`,
+    '',
+    `From \`${s.image}\` to \`baron/frappe:${img.hash12}\` (${img.label}).`,
+    '',
+    '## Applications',
+    ...changes,
+    '',
+    '## Steps on the server',
+    '1. Full backup (database + files) → `/var/lib/baron/backups/<site>/<time>-pre-update`. If it fails, nothing changes.',
+    '2. The site is **stopped** (all application containers) — users get no response until step 5.',
+    '3. `migrate` with the new image.',
+    '4. Assets replaced with the new image\'s; compose re-rendered from the current template.',
+    '5. Started and checked (`/api/method/ping`).',
+    '',
+    'If migrate fails, the site **stays stopped** with the error (old code never runs on a half-migrated database): use **Rollback Update…** or update again with a fixed image.',
+    '',
+  ].join('\n'));
+  const state = await d.sites.update(serverId, s.site, img.hash12, changes.map((c) => c.replace(/[*`]/g, '')));
+  if (a.noWait) {
+    return { site: s.site, state };
+  }
+  return followJob(d, serverId, s.site, 'Update');
+}
+
+export async function rollbackSite(d: SiteCommandDeps, arg: unknown): Promise<SiteRecord | { site: string; state: string }> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Rollback Update — server');
+  const s = await siteOf(d, serverId, a, 'Rollback Update — site');
+  if (!s.previous) {
+    throw new BaronError('Validation', `${s.site} has nothing to roll back (no pre-update backup).`);
+  }
+  const state = await d.sites.rollback(serverId, s);
+  if (a.noWait) {
+    return { site: s.site, state };
+  }
+  return followJob(d, serverId, s.site, 'Rollback');
+}
+
+export async function resizeSite(d: SiteCommandDeps, arg: unknown): Promise<SiteTier> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Change Size — server');
+  const s = await siteOf(d, serverId, a, 'Change Size — site');
+  if (s.state !== 'ready') {
+    throw new BaronError('Validation', `${s.site} is ${s.state}; only a ready site can change size.`);
+  }
+  const tier = required(await d.prompter().pick<SiteTier>((['small', 'medium', 'large'] as const).filter((t) => t !== s.tier).map((t) => ({
+    label: `${t[0].toUpperCase()}${t.slice(1)}`, description: `${TIERS[t].workers} web workers · about ${TIERS[t].estimate[s.mode]} MiB`, value: t,
+  })), { title: `Change Size — ${s.site} (now ${s.tier})` }));
+  await d.sites.resize(serverId, s.site, tier, s.mode);
+  await d.sites.list(serverId).catch(() => undefined);
+  d.prompter().info(`${s.site} is now ${tier}.`);
+  return tier;
+}
+
+/** Baron images no site uses (and not the latest build of a profile, nor needed for a rollback): pick, then remove each. */
+export async function removeUnusedImages(d: SiteCommandDeps, arg: unknown): Promise<string[]> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Remove Unused Images — server');
+  const all = await d.sites.images(serverId);
+  const removable = all.filter((i) => i.removable);
+  if (!removable.length) {
+    d.prompter().info(`No unused Baron images (${all.length} image(s): used by a site, kept for a rollback, or the latest build of a profile).`);
+    return [];
+  }
+  const picked = required(await d.prompter().pickMany(removable.map((i) => ({ label: `baron/frappe:${i.tag}`, description: `${i.size} · ${i.created}`, value: i })), { title: 'Remove unused Baron images' }));
+  await d.docker.refresh(serverId);
+  const done: string[] = [];
+  for (const i of picked) {
+    await d.docker.removeImage(serverId, i.id);
+    done.push(i.tag);
+  }
+  if (done.length) {
+    d.prompter().info(`Removed ${done.map((t) => `baron/frappe:${t}`).join(', ')}.`);
+  }
+  return done;
 }

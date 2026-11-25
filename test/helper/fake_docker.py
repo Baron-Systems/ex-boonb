@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fake docker for baron-helper unit tests: appends its argv (JSON) to $FAKE_DOCKER_LOG and returns canned output.
 Containers are described in $FAKE_DOCKER_STATE (JSON: {"containers": {id: inspect-doc}, ...})."""
+import gzip
 import hashlib
 import json
 import os
@@ -88,6 +89,10 @@ if argv[:1] == ["compose"]:
         state["proxy"] = True
     if rest[:1] == ["up"]:
         p_state["up"] = sorted(set(p_state["up"] + (rest[2:] or ["*"])))
+    if rest[:1] == ["run"] and "migrate" in rest:
+        p_state.setdefault("migrations", []).append({"file": argv[argv.index("-f") + 1], "image": open(argv[argv.index("-f") + 1]).read().split("image: baron/frappe:", 1)[1].split()[0]})
+        save()
+        done("migrate failed: patch boom\n" if state.get("migrateFail") else "Migrating erp.example.com\n", 1 if state.get("migrateFail") else 0)
     if rest[:1] == ["run"]:
         if "--entrypoint" in rest and "cat" in rest:  # site_config.json
             save()
@@ -119,6 +124,11 @@ if argv[:1] == ["compose"]:
     done("")
 if argv[:1] == ["exec"] and "mariadb-admin" in argv:
     done("mysqld is alive\n")
+if argv[:1] == ["exec"] and "MYSQL_PWD" in argv and any(a.startswith("-u_") for a in argv):  # dump import as the SITE user
+    state.setdefault("imports", []).append({"user": [a for a in argv if a.startswith("-u_")][0][2:], "db": argv[-1], "bytes": len(sys.stdin.read()),
+                                            "pwdInEnv": bool(os.environ.get("MYSQL_PWD"))})
+    save()
+    done("")
 if argv[:1] == ["exec"] and "MYSQL_PWD" in argv:
     sql = sys.stdin.read() if "-i" in argv else argv[-1]
     state.setdefault("sql", []).append({"sql": sql, "pwdInEnv": bool(os.environ.get("MYSQL_PWD")), "container": argv[4] if "-i" in argv else argv[3]})
@@ -130,9 +140,28 @@ if argv[:2] == ["network", "connect"] or argv[:2] == ["network", "disconnect"]:
     done("")
 if argv[:1] == ["cp"]:
     dest = argv[-1]
-    with open(os.path.join(dest, "20261125_000000-site-database.sql.gz"), "w") as f:
-        f.write("backup")
+    n = state.get("backups", 0) + 1
+    state["backups"] = n
+    save()
+    with gzip.open(os.path.join(dest, "20261125_00000%d-site-database.sql.gz" % n), "wb") as f:
+        f.write(b"CREATE TABLE t (x int);\n")
+    if state.get("withFiles"):
+        for kind in ("files", "private-files"):
+            with open(os.path.join(dest, "20261125_00000%d-site-%s.tar" % (n, kind)), "wb") as f:
+                f.write(b"tar-" + kind.encode())
     done("")
+if argv[:1] == ["run"] and "--entrypoint" in argv and argv[argv.index("--entrypoint") + 1] == "python" and "str(getattr(importlib.import_module(a)" in argv[-1]:
+    tag = [a for a in argv if a.startswith("baron/frappe:")][0].split(":", 1)[1]
+    done(json.dumps((state.get("versions") or {}).get(tag) or {"frappe": "16.23.0", "erpnext": "16.20.1", "private_app": "1.0"}) + "\n")
+if argv[:1] == ["run"] and "-v" in argv and any(a.endswith("_sites:/vol") for a in argv):
+    tag = [a for a in argv if a.startswith("baron/frappe:")][0].split(":", 1)[1]
+    state.setdefault("volRuns", []).append({"tag": tag, "cmd": argv[-1], "stdin": sys.stdin.read() if "-i" in argv else ""})
+    save()
+    done("")
+if argv[:2] == ["image", "ls"] and argv[-1] == "baron/frappe":
+    done("".join(json.dumps({"ID": "sha256:" + hashlib_sha(t), "Tag": t, "Size": "3GB", "CreatedSince": "1 hour ago"}) + "\n" for t in state.get("built", {})))
+if argv[:2] == ["volume", "inspect"] and "{{.Mountpoint}}" in argv:
+    done("/var/lib/docker/volumes/%s/_data\n" % argv[-1])
 if argv[:1] == ["run"] and "cat" in argv and argv[-1].endswith("apps.txt"):
     done("".join(a + "\n" for a in (state.get("verify") or {}).get("apps", {"frappe": 1, "erpnext": 1})))
 if argv[:2] == ["image", "inspect"] and argv[-1].startswith("baron/frappe:"):
@@ -144,7 +173,8 @@ if argv[:2] == ["image", "inspect"] and argv[-1].startswith("baron/frappe:"):
     done("sha256:%s 1234567\n" % ("e" * 64))
 if argv[:2] == ["image", "inspect"]:
     i = argv[-1]
-    done(json.dumps([{"Id": i}]), 0 if i in state.get("images", []) else 1)
+    tags = [("baron/frappe:" + t) for t, b in state.get("built", {}).items() if "sha256:" + hashlib_sha(t) == i]
+    done(json.dumps([{"Id": i, "RepoTags": tags}]), 0 if (i in state.get("images", []) or tags) else 1)
 if argv[:2] == ["network", "inspect"] and argv[-1] == "baron-build":
     done(state.get("buildNetworkInspect", "false 10.210.255.0/24 \n"), 0 if state.get("buildNetwork") else 1)
 if argv[:2] == ["network", "create"]:

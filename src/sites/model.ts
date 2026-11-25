@@ -9,7 +9,7 @@ export const ACME_EMAIL_RE = /^$|^(?=.{3,254}$)[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9
 
 export type SiteMode = 'economy' | 'isolated';
 export type SiteTier = 'small' | 'medium' | 'large';
-export type SiteState = 'creating' | 'ready' | 'failed' | 'removed';
+export type SiteState = 'creating' | 'ready' | 'failed' | 'removed' | 'updating' | 'rolling-back' | 'update-failed';
 
 export interface SiteService {
   Service: string;
@@ -41,6 +41,12 @@ export interface SiteRecord {
   services?: SiteService[];
   /** Phase 5: public domain served by the Baron proxy (Caddy). */
   domain?: { name: string; www: boolean; tls: 'auto' | 'internal'; since: string } | null;
+  /** Phase 6: image being updated to; what a rollback would return to; app versions of the last update. */
+  target?: string | null;
+  previous?: { hash12: string; backup: string; at: string } | null;
+  fromVersions?: Record<string, string>;
+  toVersions?: Record<string, string>;
+  updatedIn?: number;
   /** The certificate the proxy actually serves for the domain (filled from proxy-status). */
   certificate?: { issuer: string | null; notAfter: string | null };
 }
@@ -78,4 +84,14 @@ export function certificateLabel(c: SiteRecord['certificate']): string {
   const days = Number.isNaN(d.getTime()) ? undefined : Math.floor((d.getTime() - Date.now()) / 86_400_000);
   const who = /Let's Encrypt|R1\d|E\d/.test(c.issuer ?? '') ? "Let's Encrypt" : /Caddy Local Authority/.test(c.issuer ?? '') ? 'internal CA' : (c.issuer ?? '?');
   return `certificate until ${when}${days !== undefined && days < 14 ? ` (${days < 0 ? 'EXPIRED' : `${days} days left`})` : ''} · ${who}`;
+}
+
+export interface BaronImage {
+  id: string;
+  tag: string;
+  size: string;
+  created: string;
+  usedBySite: boolean;
+  latestBuild: boolean;
+  removable: boolean;
 }

@@ -1,4 +1,4 @@
-# baron-helper — reference (0.8.0-5, helper 1.5.0, policy 6)
+# baron-helper — reference (0.9.0-6, helper 1.6.0, policy 7)
 
 The **only** way the Baron SSH account reaches Docker on a managed server. Source: `helper/baron-helper.py` (Python ≥ 3.10,
 standard library only). The extension embeds the exact source and its sha256 (`src/helper/helperSource.generated.ts`).
@@ -75,9 +75,9 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 - **Limits.** Reads time out after 30 s, changes after 120 s, streams after 12 h at most. Output is capped at 16 MiB.
 - **Exit codes.** 0 ok · 64 invalid request · 65 policy refusal · 69 Docker unavailable · 70 internal/integrity · 75 busy.
 
-## Allowed operations (31 + 2 internal)
+## Allowed operations (35 + 2 internal)
 
-### Read — 13
+### Read — 14
 
 | Verb | Arguments | Docker argv |
 |---|---|---|
@@ -93,9 +93,10 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `site-list` | – | – (every site record + whether its creation unit runs) |
 | `site-status` | `<site>` | `compose -p baron-<slug> ps -a --format json` + the site record |
 | `site-log` | `<site>` `[--follow]` | – (the creation log; follows until the creation ends or its unit is gone) |
+| `images-unused` | – | `image ls baron/frappe`, plus for each image: used by a site (current image, update target, or needed for a rollback), latest build of a profile, removable |
 | `proxy-status` | – | proxy state; ports 80/443 busy (and by what); ufw; the server's own addresses; per domain the certificate actually served (`openssl s_client` / `x509`: issuer, expiry) |
 
-### Change / destructive (UI approval in the extension) — 18
+### Change / destructive (UI approval in the extension) — 21
 
 | Verb | Risk | Arguments | Docker argv | Checks |
 |---|---|---|---|---|
@@ -103,7 +104,7 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `container-stop` | change | `<id>` | `stop -- <id>` | 〃 |
 | `container-restart` | change | `<id>` | `restart -- <id>` | 〃 |
 | `container-rm` | destructive | `<id>` | `container rm -- <id>` | never `--force` (running → Docker refuses) |
-| `image-rm` | destructive | `sha256:<id>` | `image rm -- sha256:<id>` | never `--force` |
+| `image-rm` | destructive | `sha256:<id>` | `image rm -- sha256:<id>` | never `--force`; a `baron/frappe` image a site runs, is updated to or needs for a rollback is refused (Phase 6) |
 | `network-rm` | destructive | `<id>` | `network rm -- <id>` | predefined `bridge`/`host`/`none` refused |
 | `volume-rm` | destructive | `<name>` | `volume rm -- <name>` | never `--force` |
 | `exec-shell` | change | `<id>` `[--user frappe]` | `exec -it [--user frappe] -- <id> /bin/sh -c '<fixed: bash if present, else sh>'` | running, exact id, **exec policy** |
@@ -113,6 +114,9 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `site-create` | change | `<site>` `<hash12>` `<mode>` `<tier>` `<apps>` `<registry>`; **stdin** `{"adminPassword"}` | – (starts the unit `baron-site-<slug>` running `site-run`) | image is a Baron image of the current template; apps exist in it; name free; memory and disk checked |
 | `site-start` / `site-stop` / `site-restart` | change | `<site>` | `compose -p baron-<slug> start\|stop\|restart` | site ready; Economy: the shared MariaDB is started first |
 | `site-domain` | change | `<site>` `<tls auto\|internal>` `<registry>` `[--www]` `[--email <e>]` | proxy compose `up -d` (first time), `network connect <site net> baron-proxy`, `caddy validate` + `caddy reload`, `frappe set-config host_name https://<site>` | site ready; ports 80/443 free (or already the proxy's); an invalid configuration is rolled back |
+| `site-update` | change | `<site>` `<hash12>` | job unit: pre-update backup → `compose stop` of every app container → `compose -f compose.next.yaml run --rm backend … migrate` (new image) → assets replaced from the new image → swap → `up -d` → ping | apps present in the new image; no downgrade; disk for the backup; failure → site stays stopped (`update-failed`) |
+| `site-rollback` | destructive | `<site>` | job unit: stop → DROP/CREATE database (root, SQL on stdin) → `gunzip \| mariadb -u<site user>` (password through the environment) → files restored from the backup's tars → previous image → ping | a pre-update backup exists |
+| `site-resize` | change | `<site>` `<tier>` | compose re-rendered with the new limits/workers, `up -d` (restored on failure) | memory check for the larger size |
 | `site-domain-remove` | change | `<site>` | site file removed, `caddy reload`, `network disconnect`, `host_name` cleared | the site has a domain |
 | `site-remove` | destructive | `<site>` `[--delete-data]` | backup (`frappe backup --with-files`, copied to `/var/lib/baron/backups/<slug>/<UTC time>`), `compose down [-v]`; with `--delete-data` also `DROP DATABASE`/`DROP USER` in the shared MariaDB | the backup must succeed or nothing is removed |
 
@@ -165,8 +169,8 @@ A shell is refused (exit 65, with the reason) in a container that:
 
 | Someone has | Result |
 |---|---|
-| SSH access to `baron` (a developer) | the 31 fixed operations, each confirmed in their extension; no root, no `docker run`, no privileged/host shells |
-| Shell as `baron` without the extension | the same 31 operations by calling the helper directly — nothing more (no confirmation dialog, but still audited on the server) |
+| SSH access to `baron` (a developer) | the 35 fixed operations, each confirmed in their extension; no root, no `docker run`, no privileged/host shells |
+| Shell as `baron` without the extension | the same 35 operations by calling the helper directly — nothing more (no confirmation dialog, but still audited on the server) |
 | Write access to a repository used in a profile | its code runs only inside BuildKit build containers, on the restricted build network (below) — never on the host |
 | Root on the server | out of scope |
 | Tampered helper / config / sudoers / group / docker-config | detected on connect (sha256, owners, modes, symlinks, `sudo -n -l`, groups, socket mode) → read-only, never auto-repaired; the helper itself refuses to run; "Install Baron Helper" (sudo password) rewrites Baron's files |
@@ -364,6 +368,34 @@ One Caddy container per server, `baron-proxy`, is the only thing publishing port
   that every name resolves to the server: its own interfaces, not Docker bridges, plus the address used for SSH.
   Otherwise it refuses and shows the records to create.
 - `internal`: Caddy's own CA, for tests and private networks. Browsers warn until its root is trusted.
+
+## Updates (Phase 6)
+
+**Update.** `site-update` runs as the site's job unit (`baron-site-<slug>`, protected from needrestart), so it survives
+SSH disconnects.
+
+1. **Pre-update backup:** `frappe backup --with-files`, copied to `/var/lib/baron/backups/<slug>/<UTC>-pre-update`. If it
+   fails, nothing has changed and the site keeps running.
+2. **Stop the site:** every application container stops (backend, websocket, worker, scheduler, frontend), so no old code
+   writes to a database being migrated.
+3. **Migrate** in a throw-away container of the new image, rendered from the current template.
+4. **Refresh the assets:** the sites volume hides the image's `sites/assets`, so the old assets are deleted and the
+   image's are copied in.
+5. **Swap** the compose file, then start the site and ping it.
+6. **If migrate fails,** the site stays stopped in state `update-failed`, with the error. The old code never runs on a
+   half-migrated database.
+
+**Rollback** (`site-rollback`) needs the pre-update backup.
+- It recreates the database (root, SQL on stdin) and imports the dump with the **site's own credentials**, so no root
+  password enters a site container.
+- It restores the public and private files, then starts the previous image.
+- Everything written after the backup is lost; the extension says so and asks for the site name to be typed.
+
+**Rules**
+- A downgrade (any installed app older in the new image) is refused; Rollback is the way back.
+- The new image must contain every app the site uses.
+- The image a site runs, is being updated to, or needs for a rollback cannot be removed, including by `image-rm`.
+- The latest build of each profile is never offered for removal.
 
 ## Commands
 

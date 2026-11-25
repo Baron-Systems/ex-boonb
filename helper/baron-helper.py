@@ -27,8 +27,8 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.5.0"
-POLICY_VERSION = 6
+VERSION = "1.6.0"
+POLICY_VERSION = 7
 
 # ---------------------------------------------------------------- paths / test root
 
@@ -554,7 +554,12 @@ def v_container(action):
 
 def v_image_rm(cfg, uid, pos, opts, audit):
     ident = pos[0]
-    _require_same(inspect_one("image", ident), ident)
+    doc = inspect_one("image", ident)
+    _require_same(doc, ident)
+    # Phase 6: never an image a site runs, is being updated to, or needs for a rollback
+    used = sorted(t for t in (doc.get("RepoTags") or []) if t.startswith("baron/frappe:") and t.split(":", 1)[1] in _protected_images())
+    if used:
+        raise Refused("policy", EX_POLICY, "%s is used by a site (or kept for its rollback)" % ", ".join(used))
     rc, o, e = docker(["image", "rm", "--", ident], CHANGE_TIMEOUT)
     sys.stdout.write((o + e).decode("utf-8", "replace"))
     return 0 if rc == 0 else EX_INTERNAL
@@ -1737,6 +1742,8 @@ def v_site_status(cfg, uid, pos, opts, audit):
     doc["unitActive"] = _unit_running(_site_unit(site))
     if doc.get("state") == "creating" and not doc["unitActive"] and not ROOT:
         doc["state"], doc["message"] = "failed", "the creation unit is no longer running (server restarted or the unit was killed)"
+    if doc.get("state") in ("updating", "rolling-back") and not doc["unitActive"] and not ROOT:
+        doc["state"], doc["message"] = "update-failed", "the %s unit is no longer running (server restarted or the unit was killed)" % doc["state"]
     has_compose = os.path.exists(_site_dir(site) + "/compose.yaml")
     rc, o, _ = _compose(site, ["ps", "-a", "--format", "json"], READ_TIMEOUT) if doc.get("state") != "removed" and has_compose else (1, b"", b"")
     text = o.decode().strip()
@@ -1755,7 +1762,8 @@ def v_site_log(cfg, uid, pos, opts, audit):
     site = pos[0]
     if not _site(site):
         raise Refused("not-found", EX_POLICY, "no site " + site)
-    path = _site_dir(site) + "/create.log"
+    doc0 = _site(site) or {}
+    path = _site_dir(site) + ("/update.log" if doc0.get("jobStartedAt") else "/create.log")
     pos_, checks = 0, 0
     deadline = time.monotonic() + STREAM_MAX_SECONDS
     while True:
@@ -1770,13 +1778,13 @@ def v_site_log(cfg, uid, pos, opts, audit):
             sys.stdout.write(chunk.decode("utf-8", "replace"))
             sys.stdout.flush()
             continue
-        if not opts.get("--follow") or (_site(site) or {}).get("state") != "creating" or time.monotonic() > deadline:
+        if not opts.get("--follow") or (_site(site) or {}).get("state") not in ("creating", "updating", "rolling-back") or time.monotonic() > deadline:
             return 0
         checks += 1
         if checks % 5 == 0 and not _unit_running(_site_unit(site)):
             time.sleep(1)
-            if (_site(site) or {}).get("state") == "creating" and not _unit_running(_site_unit(site)):
-                sys.stdout.write("\n[baron] the creation unit is no longer running\n")
+            if (_site(site) or {}).get("state") in ("creating", "updating", "rolling-back") and not _unit_running(_site_unit(site)):
+                sys.stdout.write("\n[baron] the site's job unit is no longer running\n")
                 return 0
         r, _, _ = select.select([0], [], [], 1.0)
         if r and not os.read(0, 4096):
@@ -1914,6 +1922,16 @@ def v_site_run(cfg, uid, pos, opts, audit):
     if os.environ.get("SUDO_UID") is not None or (not ROOT and not os.environ.get("INVOCATION_ID")):
         raise Refused("caller", EX_POLICY, "site-run is started by site-create only")
     doc = _site(site)
+    if doc and doc.get("state") in ("updating", "rolling-back"):
+        d = _site_dir(site)
+        audit.set(site=site, job=doc["state"])
+        log = os.fdopen(os.open(d + "/update.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o640), "a", buffering=1,
+                        encoding="utf-8", errors="replace")
+        log.write("\n===== %s %s — %s\n" % (doc["state"], site, _now_iso()))
+        try:
+            return (_update_run if doc["state"] == "updating" else _rollback_run)(site, doc, d, log)
+        finally:
+            log.close()
     if not doc or doc.get("state") != "creating":
         raise Refused("not-found", EX_POLICY, "no site being created: " + site)
     d = _site_dir(site)
@@ -2009,8 +2027,8 @@ def _site_ready(site):
     doc = _site(site)
     if not doc:
         raise Refused("not-found", EX_POLICY, "no site " + site)
-    if doc.get("state") == "creating" and _unit_running(_site_unit(site)):
-        raise Refused("busy", EX_BUSY, "the site is still being created")
+    if doc.get("state") in ("creating", "updating", "rolling-back") and _unit_running(_site_unit(site)):
+        raise Refused("busy", EX_BUSY, "the site is busy (%s)" % doc.get("state"))
     return doc
 
 
@@ -2355,6 +2373,365 @@ def v_proxy_status(cfg, uid, pos, opts, audit):
          "ufw": _ufw(), "addresses": addrs, "domains": domains})
 
 
+# ---------------------------------------------------------------- Phase 6: updates, rollback, size, unused images
+# Update = pre-update backup → stop ALL app containers → migrate with the NEW image → refresh assets from it → swap →
+# health check. A failed migrate leaves the site STOPPED ("update-failed"): the old code never runs on a half-migrated
+# database. Rollback (explicit) restores the pre-update backup and the previous image. No root password ever enters a
+# site container: the helper recreates the database and imports the dump with the site's own credentials.
+APP_SERVICES = ["backend", "websocket", "worker", "scheduler", "frontend"]
+
+VERBS.update({
+    "site-update": ("change", ["site", "hash12"], {}),
+    "site-rollback": ("destructive", ["site"], {}),
+    "site-resize": ("change", ["site", "tier"], {}),
+    "images-unused": ("read", [], {}),
+})
+
+VERSION_SCRIPT = r'''
+import importlib, json
+apps = [l.strip() for l in open("/home/frappe/frappe-bench/sites/apps.txt") if l.strip()]
+print(json.dumps({a: str(getattr(importlib.import_module(a), "__version__", "0")) for a in apps}))
+'''
+
+
+def _image_versions(h):
+    _image_apps(h)  # existence, label and template checks
+    rc, o, _ = docker(["run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                       "--user", "1000:1000", "--entrypoint", "python", "baron/frappe:" + h, "-c", VERSION_SCRIPT], 120)
+    try:
+        v = json.loads(o.decode().strip().splitlines()[-1])
+        return {str(k): str(x) for k, x in v.items()}
+    except (ValueError, IndexError):
+        raise Refused("policy", EX_POLICY, "could not read the application versions of baron/frappe:" + h)
+
+
+def _vkey(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:4]) or (0,)
+
+
+def _site_db(doc):
+    """(container, root password file) of the site's database server."""
+    if doc["mode"] == "economy":
+        return SHARED_DB, MARIADB_DIR + "/secrets/root_password"
+    return doc["project"] + "-db-1", _site_dir(doc["site"]) + "/secrets/db_root_password"
+
+
+def _volume_bytes(name):
+    rc, o, _ = docker(["volume", "inspect", "--format", "{{.Mountpoint}}", name], READ_TIMEOUT)
+    path = o.decode().strip()
+    if rc != 0 or not path or ROOT:
+        return 0
+    p = subprocess.run(["/usr/bin/du", "-sb", path], capture_output=True, timeout=600, close_fds=True)
+    try:
+        return int(p.stdout.split()[0])
+    except (IndexError, ValueError):
+        return 0
+
+
+def _db_bytes(doc, db_name):
+    container, pwf = _site_db(doc)
+    if ROOT or not db_name:
+        return 0
+    p = subprocess.run([DOCKER, "exec", "-i", "-e", "MYSQL_PWD", container, "mariadb", "-uroot", "-N"],
+                       input=("SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables WHERE table_schema = '%s';" % db_name).encode(),
+                       env=dict(DOCKER_ENV, MYSQL_PWD=open(pwf).read().strip()), capture_output=True, timeout=CHANGE_TIMEOUT, close_fds=True)
+    try:
+        return int(p.stdout.decode().split()[0])
+    except (IndexError, ValueError):
+        return 0
+
+
+def _start_job(site, state, step, **kw):
+    _set_site(site, state=state, step=step, message="", jobStartedAt=_now_iso(), **kw)
+    if ROOT:
+        p = subprocess.run([HELPER_PATH, "site-run", site], env=dict(os.environ), stdin=subprocess.DEVNULL, close_fds=True)
+        return {"ok": p.returncode == 0, "site": site, "state": (_site(site) or {}).get("state")}
+    cmd = [SYSTEMD_RUN, "--unit=" + _site_unit(site), "--description=Baron site %s (%s)" % (site, state), "--collect", "--quiet",
+           "--property=KillMode=mixed", "--property=TimeoutStopSec=120", "--property=RuntimeMaxSec=14400",
+           "--setenv=LC_ALL=C", "--", HELPER_PATH, "site-run", site]
+    p = subprocess.run(cmd, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, close_fds=True)
+    if p.returncode != 0:
+        _set_site(site, state="ready" if state == "updating" else "update-failed", message="could not start the job unit")
+        raise Refused("start-failed", EX_INTERNAL, "could not start the job unit")
+    return {"ok": True, "site": site, "state": state, "unit": _site_unit(site)}
+
+
+def v_site_update(cfg, uid, pos, opts, audit):
+    site, h = pos
+    audit.set(site=site, hash12=h)
+    with _Lock(SITES_ROOT + "/.lock"):
+        doc = _site_ready(site)
+        if doc.get("state") not in ("ready", "update-failed"):
+            raise Refused("policy", EX_POLICY, "the site is %s; only a ready site (or one whose update failed) can be updated" % doc.get("state"))
+        if h == doc["hash12"]:
+            raise Refused("policy", EX_POLICY, "the site already runs baron/frappe:" + h)
+        new = _image_versions(h)
+        installed = ["frappe"] + list(doc.get("apps") or [])
+        missing = [a for a in installed if a not in new]
+        if missing:
+            raise Refused("policy", EX_POLICY, "baron/frappe:%s does not contain %s, which the site uses" % (h, ", ".join(missing)))
+        old = _image_versions(doc["hash12"]) if doc.get("state") == "ready" else {}
+        older = ["%s %s → %s" % (a, old[a], new[a]) for a in installed if a in old and _vkey(new[a]) < _vkey(old[a])]
+        if older:
+            raise Refused("policy", EX_POLICY, "this would be a downgrade (%s); Frappe cannot migrate backwards — use Rollback Update" % "; ".join(older))
+        db_name = doc.get("dbName") or _site_config(site).get("db_name")
+        need = 2 * (_volume_bytes(doc["project"] + "_sites") + _db_bytes(doc, db_name)) + 2 * 1024 ** 3
+        free, _ = _disk_ok()
+        if free < need:
+            raise Refused("resources", EX_POLICY, "not enough free disk for the pre-update backup: %.1f GiB free, about %.1f GiB needed"
+                          % (free / 1024 ** 3, need / 1024 ** 3))
+        res = _start_job(site, "updating", "queued", target=h, fromVersions=old, toVersions=new, dbName=db_name)
+    out(res)
+
+
+def v_site_rollback(cfg, uid, pos, opts, audit):
+    site = pos[0]
+    audit.set(site=site)
+    with _Lock(SITES_ROOT + "/.lock"):
+        doc = _site_ready(site)
+        prev = doc.get("previous") or {}
+        if doc.get("state") not in ("ready", "update-failed") or not prev.get("backup") or not prev.get("hash12"):
+            raise Refused("policy", EX_POLICY, "nothing to roll back: the site has no pre-update backup")
+        if not os.path.isdir(prev["backup"]):
+            raise Refused("policy", EX_POLICY, "the pre-update backup is missing on the server: " + prev["backup"])
+        _image_apps(prev["hash12"])
+        res = _start_job(site, "rolling-back", "queued")
+    out(res)
+
+
+def _backup_site(doc, kind, log):
+    """frappe backup --with-files inside the running backend, copied off the site to /var/lib/baron/backups/<slug>/<UTC>-<kind>."""
+    site = doc["site"]
+    rc, o, e = _compose(site, ["exec", "-T", "backend", "python", "-m", "frappe.utils.bench_helper", "frappe", "--site", site, "backup", "--with-files"], 3600)
+    log.write((o + e).decode("utf-8", "replace")[-1500:] + "\n")
+    if rc != 0:
+        raise Refused("backup", EX_INTERNAL, "backup failed: " + (o + e).decode("utf-8", "replace").strip()[-200:])
+    dest = "%s/%s/%s-%s" % (SITE_BACKUPS, doc["slug"], time.strftime("%Y%m%d-%H%M%S", time.gmtime()), kind)
+    os.makedirs(dest, mode=0o700)
+    rc, cid, _ = _compose(site, ["ps", "-q", "backend"], READ_TIMEOUT)
+    tmp = dest + "/.all"
+    os.makedirs(tmp, mode=0o700)
+    rc, o, e = docker(["cp", "%s:%s/sites/%s/private/backups/." % (cid.decode().strip(), BENCH, site), tmp], 3600)
+    files = sorted(os.listdir(tmp)) if rc == 0 else []
+    stamps = sorted({f.split("-", 1)[0] for f in files if f.endswith("-database.sql.gz")})
+    if not stamps:
+        raise Refused("backup", EX_INTERNAL, "could not copy the backup off the site")
+    for f in files:  # keep only the newest set
+        if f.startswith(stamps[-1]):
+            os.rename(tmp + "/" + f, dest + "/" + f)
+    _rm(tmp)
+    log.write("backup → %s (%s)\n" % (dest, ", ".join(sorted(os.listdir(dest)))))
+    return dest
+
+
+def _refresh_assets(doc, h, log):
+    """The sites volume hides the image's sites/assets: replace the volume's assets with the image's (old ones deleted)."""
+    rc, o, e = docker(["run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
+                       "-v", doc["project"] + "_sites:/vol", "--entrypoint", "sh", "baron/frappe:" + h, "-c",
+                       "rm -rf /vol/assets && cp -a %s/sites/assets /vol/assets && cp %s/sites/apps.txt /vol/apps.txt" % (BENCH, BENCH)], 900)
+    if rc != 0:
+        raise Refused("assets", EX_INTERNAL, "could not refresh the assets: " + (o + e).decode("utf-8", "replace")[-200:])
+    log.write("assets refreshed from baron/frappe:%s\n" % h)
+
+
+def _render_for(doc, h, redis=None, mariadb=None):
+    d = dict(doc, hash12=h)
+    imgs = doc.get("images") or {}
+    return _render_site(d, redis or imgs.get("redis"), mariadb or imgs.get("mariadb"))
+
+
+def _health(doc):
+    for _ in range(60):
+        rc, o, _ = _compose(doc["site"], ["exec", "-T", "backend", "python", "-c",
+                                          "import urllib.request as u; print(u.urlopen(u.Request('http://frontend:8080/api/method/ping', "
+                                          "headers={'Host': '%s'}), timeout=10).read().decode())" % doc["site"]], READ_TIMEOUT)
+        if rc == 0 and b"pong" in o:
+            return
+        time.sleep(3)
+    raise Refused("health", EX_INTERNAL, "the site does not answer /api/method/ping")
+
+
+def _update_run(site, doc, d, log):
+    h, t0 = doc["target"], time.time()
+    old_h = doc["hash12"]
+    backup = None
+    try:
+        _set_site(site, step="pre-update backup")
+        if doc["mode"] == "economy":
+            docker(["start", SHARED_DB], CHANGE_TIMEOUT)
+        _compose(site, ["up", "-d"], 600)
+        backup = _backup_site(doc, "pre-update", log)
+    except Refused as e:  # nothing changed yet: the site keeps running its current image
+        _set_site(site, state="ready", step="done", message="update not started: " + e.message, target=None)
+        log.write("UPDATE NOT STARTED: %s\n" % e.message)
+        raise
+    _set_site(site, previous={"hash12": old_h, "backup": backup, "at": _now_iso()})
+    try:
+        _set_site(site, step="stop the site (maintenance)")
+        _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "stop"] + APP_SERVICES, DOCKER_ENV, 600)
+        nxt = d + "/compose.next.yaml"
+        with open(nxt, "w") as f:
+            f.write(_render_for(doc, h))
+        _set_site(site, step="migrate (new image)")
+        if _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", nxt, "--project-directory", d, "run", "--rm", "--no-deps", "-T", "backend",
+                             "python", "-m", "frappe.utils.bench_helper", "frappe", "--site", site, "migrate"], DOCKER_ENV, 7200) != 0:
+            raise Refused("migrate", EX_INTERNAL, "migrate failed with the new image (see the log); the site stays stopped — "
+                                                  "use Rollback Update, or update again with a fixed image")
+        _set_site(site, step="refresh assets")
+        _refresh_assets(doc, h, log)
+        _set_site(site, step="start the new version")
+        os.rename(nxt, d + "/compose.yaml")
+        with open(d + "/nginx.conf", "w") as f:
+            f.write(NGINX_CONF.format(site=site, bench=BENCH))
+        if _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "up", "-d", "--remove-orphans"],
+                       DOCKER_ENV, 600) != 0:
+            raise Refused("compose", EX_INTERNAL, "could not start the new version")
+        _set_site(site, step="health check", hash12=h, image="baron/frappe:" + h)
+        _health(dict(doc, hash12=h))
+        _set_site(site, state="ready", step="done", target=None, message="", updatedIn=round(time.time() - t0), finishedAt=_now_iso())
+        log.write("UPDATED %s: baron/frappe:%s → baron/frappe:%s in %ss (pre-update backup %s)\n" % (site, old_h, h, round(time.time() - t0), backup))
+        return 0
+    except Refused as e:
+        _set_site(site, state="update-failed", message=e.message, finishedAt=_now_iso())
+        log.write("UPDATE FAILED: %s\n" % e.message)
+        raise
+
+
+def _rollback_run(site, doc, d, log):
+    prev, t0 = doc["previous"], time.time()
+    h, backup = prev["hash12"], prev["backup"]
+    try:
+        files = sorted(os.listdir(backup))
+        sql = [f for f in files if f.endswith("-database.sql.gz")]
+        tars = [f for f in files if f.endswith("-files.tar")]
+        cfg_files = [f for f in files if f.endswith("-site_config_backup.json")]
+        if not sql:
+            raise Refused("rollback", EX_INTERNAL, "the pre-update backup has no database dump")
+        site_cfg = json.load(open(backup + "/" + cfg_files[0])) if cfg_files else _site_config(site)
+        db_name, db_user, db_pw = site_cfg.get("db_name"), site_cfg.get("db_user") or site_cfg.get("db_name"), site_cfg.get("db_password")
+        if not (db_name and db_pw and re.fullmatch(r"_[0-9a-f]{16}", str(db_name)) and re.fullmatch(r"_[0-9a-f]{16}", str(db_user))):
+            raise Refused("rollback", EX_INTERNAL, "the backup's site configuration has no usable database credentials")
+        _set_site(site, step="stop the site")
+        _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "stop"] + APP_SERVICES, DOCKER_ENV, 600)
+        if doc["mode"] == "economy":
+            docker(["start", SHARED_DB], CHANGE_TIMEOUT)
+        else:
+            _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "up", "-d", "db"], DOCKER_ENV, 600)
+        container, pwf = _site_db(doc)
+        _db_ready(container, log)
+        _set_site(site, step="restore the database")
+        _sql(container, open(pwf).read().strip(), "DROP DATABASE IF EXISTS `%s`;\nCREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"
+                                                 "GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%';\nFLUSH PRIVILEGES;\n" % (db_name, db_name, db_name, db_user))
+        with open(backup + "/" + sql[0], "rb") as dump:  # imported with the SITE's credentials (password via the environment)
+            gz = subprocess.Popen(["/bin/gzip", "-dc"], stdin=dump, stdout=subprocess.PIPE, close_fds=True)
+            imp = subprocess.run([DOCKER, "exec", "-i", "-e", "MYSQL_PWD", container, "mariadb", "-u" + db_user, db_name], stdin=gz.stdout,
+                                 env=dict(DOCKER_ENV, MYSQL_PWD=db_pw), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=7200, close_fds=True)
+            gz.wait()
+        if imp.returncode != 0 or gz.returncode != 0:
+            raise Refused("rollback", EX_INTERNAL, "database import failed: " + imp.stdout.decode("utf-8", "replace").strip()[-200:])
+        log.write("database restored from %s\n" % sql[0])
+        _set_site(site, step="restore the files")
+        for kind, folder in (("private-files", "private/files"), ("files", "public/files")):
+            tar = [f for f in tars if f.endswith("-%s.tar" % kind) and (kind == "private-files" or not f.endswith("-private-files.tar"))]
+            if not tar:
+                continue
+            with open(backup + "/" + tar[0], "rb") as tf:
+                p = subprocess.run([DOCKER, "run", "--rm", "-i", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                                    "--user", "1000:1000", "-v", doc["project"] + "_sites:/vol", "--entrypoint", "sh", "baron/frappe:" + h, "-c",
+                                    "rm -rf '/vol/%s/%s' && tar -x -C /vol" % (site, folder)], stdin=tf, env=DOCKER_ENV,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=7200, close_fds=True)
+            if p.returncode != 0:
+                raise Refused("rollback", EX_INTERNAL, "restoring %s failed: %s" % (folder, p.stdout.decode("utf-8", "replace").strip()[-200:]))
+            log.write("%s restored from %s\n" % (folder, tar[0]))
+        _set_site(site, step="start the previous version")
+        _refresh_assets(doc, h, log)
+        with open(d + "/compose.yaml", "w") as f:
+            f.write(_render_for(doc, h))
+        if _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "up", "-d", "--remove-orphans"],
+                       DOCKER_ENV, 600) != 0:
+            raise Refused("compose", EX_INTERNAL, "could not start the previous version")
+        _set_site(site, step="health check", hash12=h, image="baron/frappe:" + h)
+        _health(dict(doc, hash12=h))
+        _set_site(site, state="ready", step="done", message="rolled back to baron/frappe:%s from %s" % (h, os.path.basename(backup)),
+                  previous=None, target=None, rolledBackAt=_now_iso())
+        log.write("ROLLED BACK %s to baron/frappe:%s in %ss\n" % (site, h, round(time.time() - t0)))
+        return 0
+    except Refused as e:
+        _set_site(site, state="update-failed", message="rollback failed: " + e.message, finishedAt=_now_iso())
+        log.write("ROLLBACK FAILED: %s\n" % e.message)
+        raise
+
+
+def v_site_resize(cfg, uid, pos, opts, audit):
+    site, tier = pos
+    audit.set(site=site, tier=tier)
+    with _Lock(SITES_ROOT + "/.lock"):
+        doc = _site_ready(site)
+        if doc.get("state") != "ready":
+            raise Refused("policy", EX_POLICY, "the site is %s; only a ready site can change size" % doc.get("state"))
+        if tier == doc["tier"]:
+            raise Refused("policy", EX_POLICY, "the site is already %s" % tier)
+        _, avail = _disk_ok()
+        grow = _site_estimate(doc["mode"], tier) - _site_estimate(doc["mode"], doc["tier"])
+        if grow > 0 and avail and avail < grow + SITE_RESERVE:
+            raise Refused("resources", EX_POLICY, "not enough available memory for %s: %d MiB available, about %d MiB more needed"
+                          % (tier, avail // 1024 ** 2, (grow + SITE_RESERVE) // 1024 ** 2))
+        d = _site_dir(site)
+        with open(d + "/compose.yaml", "w") as f:
+            f.write(_render_for(dict(doc, tier=tier), doc["hash12"]))
+        rc, o, e = _compose(site, ["up", "-d", "--remove-orphans"], 600)
+        if rc != 0:
+            with open(d + "/compose.yaml", "w") as f:
+                f.write(_render_for(doc, doc["hash12"]))
+            _compose(site, ["up", "-d", "--remove-orphans"], 600)
+            raise Refused("compose", EX_INTERNAL, "could not apply the new size (previous size restored): " + (o + e).decode("utf-8", "replace")[-200:])
+        _set_site(site, tier=tier)
+        _health(doc)
+    out({"ok": True, "site": site, "tier": tier})
+
+
+def _protected_images():
+    """baron/frappe tags a site runs, targets, or needs for a rollback — never offered for removal."""
+    keep = set()
+    if os.path.isdir(SITES_ROOT):
+        for slug in os.listdir(SITES_ROOT):
+            doc = _read_json("%s/%s/site.json" % (SITES_ROOT, slug))
+            if isinstance(doc, dict) and doc.get("state") != "removed":
+                keep.update(x for x in (doc.get("hash12"), doc.get("target"), (doc.get("previous") or {}).get("hash12")) if x)
+            elif isinstance(doc, dict):
+                keep.add(doc.get("hash12"))  # data kept: its image too
+    return keep
+
+
+def _latest_builds():
+    """hash12 of the latest revision of every saved profile (just built; kept for new sites)."""
+    out_ = set()
+    if os.path.isdir(PROFILES_DIR):
+        for pid in os.listdir(PROFILES_DIR):
+            revs = sorted((int(m.group(1)) for m in (re.fullmatch(r"rev-(\d+)\.json", f) for f in os.listdir(PROFILES_DIR + "/" + pid)) if m), reverse=True)
+            if revs:
+                r = _read_json("%s/%s/rev-%d.json" % (PROFILES_DIR, pid, revs[0]))
+                if isinstance(r, dict) and isinstance(r.get("hash"), str):
+                    out_.add(r["hash"][:12])
+    return out_
+
+
+def v_images_unused(cfg, uid, pos, opts, audit):
+    rc, o, _ = docker(["image", "ls", "--no-trunc", "--format", "{{json .}}", "baron/frappe"], READ_TIMEOUT)
+    keep, latest = _protected_images(), _latest_builds()
+    images = []
+    for line in o.decode().splitlines():
+        try:
+            i = json.loads(line)
+        except ValueError:
+            continue
+        tag = i.get("Tag", "")
+        images.append({"id": i.get("ID"), "tag": tag, "size": i.get("Size"), "created": i.get("CreatedSince"),
+                       "usedBySite": tag in keep, "latestBuild": tag in latest, "removable": tag not in keep and tag not in latest})
+    out({"ok": True, "images": images})
+
+
 HANDLERS = {
     "version": v_version,
     "docker-info": v_docker_info,
@@ -2389,6 +2766,10 @@ HANDLERS = {
     "proxy-status": v_proxy_status,
     "site-domain": v_site_domain,
     "site-domain-remove": v_site_domain_remove,
+    "site-update": v_site_update,
+    "site-rollback": v_site_rollback,
+    "site-resize": v_site_resize,
+    "images-unused": v_images_unused,
 }
 
 

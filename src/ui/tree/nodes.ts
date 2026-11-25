@@ -278,9 +278,9 @@ export class SiteNode {
     item.id = `site:${this.serverId}:${this.s.site}`;
     const running = this.s.services?.filter((c) => c.State === 'running').length;
     item.description = `${this.s.state}${this.s.state === 'creating' && this.s.step ? ` (${this.s.step})` : ''}${this.s.domain ? ` · https://${this.s.domain.name}` : ''} · ${this.s.mode} · ${this.s.tier}${this.tunnelPort ? ` · open at 127.0.0.1:${this.tunnelPort}` : ''}${running !== undefined && this.s.services?.length ? ` · ${running}/${this.s.services.length} up` : ''}`;
-    item.contextValue = `site.${this.s.state}`;
-    const icon = { ready: 'globe', creating: 'loading~spin', failed: 'error', removed: 'circle-slash' }[this.s.state] ?? 'globe';
-    item.iconPath = new vscode.ThemeIcon(icon, this.s.state === 'failed' ? new vscode.ThemeColor('testing.iconFailed') : undefined);
+    item.contextValue = `site.${this.s.state}${this.s.previous ? '.prev' : ''}`;
+    const icon: string = ({ ready: 'globe', creating: 'loading~spin', failed: 'error', removed: 'circle-slash', updating: 'sync~spin', 'rolling-back': 'history', 'update-failed': 'error' } as Record<string, string>)[this.s.state] ?? 'globe';
+    item.iconPath = new vscode.ThemeIcon(icon, /failed/.test(this.s.state) ? new vscode.ThemeColor('testing.iconFailed') : undefined);
     item.tooltip = `${this.s.site}\n${this.s.image} · ${this.s.project}\n${this.s.message ?? ''}`.trim();
     return item;
   }

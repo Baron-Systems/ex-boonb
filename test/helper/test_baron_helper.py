@@ -916,3 +916,138 @@ class TestDomains(TestSites):
 
 for _name in [n for n in dir(TestSites) if n.startswith("test_")]:
     setattr(TestDomains, _name, None)
+
+
+class TestUpdates(TestSites):
+    """Phase 6: update, rollback, size, unused images."""
+
+    def two_images(self, v2=None):
+        r1 = self.profile()
+        self.assertEqual(self.build()[0], 0)
+        r2 = self.profile(lambda r: r["runtime"].__setitem__("node", "25"), rev=2)
+        self.assertEqual(self.build(rev="2")[0], 0)
+        h1, h2 = r1["hash"][:12], r2["hash"][:12]
+        st = self.fake()
+        st["versions"] = {h1: {"frappe": "16.23.0", "erpnext": "16.20.1", "private_app": "1.0"},
+                          h2: v2 or {"frappe": "16.24.0", "erpnext": "16.21.0", "private_app": "1.0"}}
+        json.dump(st, open(self.h.state, "w"))
+        return h1, h2
+
+    def set_fake(self, **kw):
+        st = self.fake()
+        st.update(kw)
+        json.dump(st, open(self.h.state, "w"))
+
+    def calls(self, proj="baron-erp-example-com"):
+        return self.fake()["compose"][proj]["calls"]
+
+    def test_update_backup_stop_migrate_new_image_assets_swap(self):
+        h1, h2 = self.two_images()
+        self.assertEqual(self.create("erp.example.com", h1)[0], 0)
+        before = len(self.calls())
+        rc, out, err = self.h.run("site-update", "erp.example.com", h2, timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        st = json.loads(self.h.run("site-status", "erp.example.com")[1])
+        self.assertEqual((st["state"], st["hash12"], st["image"]), ("ready", h2, "baron/frappe:" + h2))
+        self.assertEqual(st["previous"]["hash12"], h1)
+        self.assertTrue(os.listdir(st["previous"]["backup"]))
+        self.assertTrue(st["previous"]["backup"].endswith("-pre-update"))
+        self.assertEqual(st["toVersions"]["frappe"], "16.24.0")
+        calls = self.calls()[before:]
+        names = [" ".join(c[:2]) for c in calls]
+        i_backup = next(i for i, c in enumerate(calls) if "backup" in c)
+        i_stop = next(i for i, c in enumerate(calls) if c[:1] == ["stop"])
+        self.assertLess(i_backup, i_stop, "backup before stopping")
+        self.assertEqual(calls[i_stop][1:], ["backend", "websocket", "worker", "scheduler", "frontend"], "ALL app containers stopped: %s" % names)
+        mig = self.fake()["compose"]["baron-erp-example-com"]["migrations"][-1]
+        self.assertEqual(mig["image"], h2, "migrate runs with the NEW image")
+        self.assertTrue(mig["file"].endswith("compose.next.yaml"))
+        vol = [v for v in self.fake()["volRuns"] if "assets" in v["cmd"]][-1]
+        self.assertEqual(vol["tag"], h2)
+        self.assertIn("rm -rf /vol/assets && cp -a", vol["cmd"])
+        self.assertIn("image: baron/frappe:" + h2, open(os.path.join(self.site_dir("erp.example.com"), "compose.yaml")).read())
+        self.assertFalse(os.path.exists(os.path.join(self.site_dir("erp.example.com"), "compose.next.yaml")))
+        self.assertIn("UPDATED", self.h.run("site-log", "erp.example.com")[1])
+
+    def test_downgrade_missing_app_and_same_image_are_refused(self):
+        h1, h2 = self.two_images(v2={"frappe": "16.19.0", "erpnext": "16.20.1", "private_app": "1.0"})
+        self.assertEqual(self.create("erp.example.com", h1)[0], 0)
+        rc, out, _ = self.h.run("site-update", "erp.example.com", h2)
+        self.assertEqual(rc, 65, out)
+        self.assertIn("downgrade (frappe 16.23.0 → 16.19.0)", json.loads(out)["message"])
+        self.set_fake(versions={h1: {"frappe": "16.23.0", "erpnext": "16.20.1"}, h2: {"frappe": "16.24.0"}})
+        rc, out, _ = self.h.run("site-update", "erp.example.com", h2)
+        self.assertEqual(rc, 65)
+        self.assertIn("does not contain erpnext", out)
+        self.assertEqual(self.h.run("site-update", "erp.example.com", h1)[0], 65, "already runs it")
+        self.assertEqual(json.loads(self.h.run("site-status", "erp.example.com")[1])["state"], "ready")
+
+    def test_failed_migrate_stays_stopped_then_rollback_restores_with_site_credentials(self):
+        h1, h2 = self.two_images()
+        self.assertEqual(self.create("erp.example.com", h1)[0], 0)
+        self.set_fake(migrateFail=True, withFiles=True)
+        self.h.run("site-update", "erp.example.com", h2, timeout=120)
+        st = json.loads(self.h.run("site-status", "erp.example.com")[1])
+        self.assertEqual(st["state"], "update-failed")
+        self.assertIn("the site stays stopped", st["message"])
+        after_stop = self.calls()[next(i for i, c in enumerate(self.calls()) if c[:1] == ["stop"]):]
+        self.assertFalse([c for c in after_stop if c[:1] == ["up"]], "old code never restarted on a half-migrated database")
+        self.assertIn("image: baron/frappe:" + h1, open(os.path.join(self.site_dir("erp.example.com"), "compose.yaml")).read())
+        self.assertEqual(self.h.run("site-start", "erp.example.com")[0], 65, "no plain start after a failed update")
+        # rollback
+        self.set_fake(migrateFail=False)
+        rc, out, err = self.h.run("site-rollback", "erp.example.com", timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        st = json.loads(self.h.run("site-status", "erp.example.com")[1])
+        self.assertEqual((st["state"], st["hash12"], st.get("previous")), ("ready", h1, None))
+        f = self.fake()
+        recreate = [q for q in f["sql"] if "DROP DATABASE" in q["sql"] and "CREATE DATABASE" in q["sql"]][-1]
+        self.assertIn("GRANT ALL PRIVILEGES ON `_0123456789abcdef`.* TO '_0123456789abcdef'@'%'", recreate["sql"])
+        imp = f["imports"][-1]
+        self.assertEqual((imp["user"], imp["db"], imp["pwdInEnv"]), ("_0123456789abcdef", "_0123456789abcdef", True), "imported as the SITE user")
+        self.assertGreater(imp["bytes"], 0)
+        restores = [v for v in f["volRuns"] if "tar -x -C /vol" in v["cmd"]]
+        self.assertEqual([v["stdin"] for v in restores], ["tar-private-files", "tar-files"])
+        self.assertIn("rm -rf '/vol/erp.example.com/public/files'", restores[-1]["cmd"])
+        self.assertEqual(self.h.run("site-rollback", "erp.example.com")[0], 65, "nothing left to roll back")
+        self.assertNotIn(open(os.path.join(self.h.root, "var/lib/baron/mariadb/secrets/root_password")).read().strip(), open(self.h.log).read())
+
+    def test_rollback_image_is_protected_and_unused_images_are_listed(self):
+        h1, h2 = self.two_images()
+        self.assertEqual(self.create("erp.example.com", h1)[0], 0)
+        self.assertEqual(self.h.run("site-update", "erp.example.com", h2, timeout=120)[0], 0)
+        imgs = {i["tag"]: i for i in json.loads(self.h.run("images-unused")[1])["images"]}
+        self.assertEqual(set(imgs), {h1, h2})
+        self.assertTrue(imgs[h1]["usedBySite"] and not imgs[h1]["removable"], "kept for the rollback")
+        self.assertTrue(imgs[h2]["usedBySite"] and imgs[h2]["latestBuild"])
+        sha = hashlib.sha256(h1.encode()).hexdigest()
+        rc, out, _ = self.h.run("image-rm", "sha256:" + sha)
+        self.assertEqual(rc, 65, out)
+        self.assertIn("used by a site (or kept for its rollback)", out)
+        # after a successful rollback the newer image is no longer protected (but it is still the latest build)
+        self.assertEqual(self.h.run("site-rollback", "erp.example.com", timeout=120)[0], 0)
+        imgs = {i["tag"]: i for i in json.loads(self.h.run("images-unused")[1])["images"]}
+        self.assertFalse(imgs[h2]["usedBySite"])
+        self.assertTrue(imgs[h2]["latestBuild"] and not imgs[h2]["removable"])
+
+    def test_resize_and_a_failed_pre_update_backup_changes_nothing(self):
+        h1, h2 = self.two_images()
+        self.assertEqual(self.create("erp.example.com", h1)[0], 0)
+        rc, out, _ = self.h.run("site-resize", "erp.example.com", "medium")
+        self.assertEqual(rc, 0, out)
+        compose = open(os.path.join(self.site_dir("erp.example.com"), "compose.yaml")).read()
+        self.assertIn('"-w", "4"', compose)
+        self.assertIn("mem_limit: 1280m", compose)
+        self.assertEqual(json.loads(self.h.run("site-status", "erp.example.com")[1])["tier"], "medium")
+        self.assertEqual(self.h.run("site-resize", "erp.example.com", "medium")[0], 65)
+        self.set_fake(backupMode="fail")
+        before = len(self.calls())
+        self.h.run("site-update", "erp.example.com", h2, timeout=120)
+        st = json.loads(self.h.run("site-status", "erp.example.com")[1])
+        self.assertEqual((st["state"], st["hash12"]), ("ready", h1))
+        self.assertIn("update not started", st["message"])
+        self.assertFalse([c for c in self.calls()[before:] if c[:1] == ["stop"]], "nothing stopped")
+
+
+for _name in [n for n in dir(TestSites) if n.startswith("test_")]:
+    setattr(TestUpdates, _name, None)

@@ -21,6 +21,8 @@ mkrepo() { # name pkg_dir required_apps(json-ish) extra_branch(0/1) [frappe_dep]
   if [ "$bld" = 1 ]; then # installable with pip (Phase 4d image builds)
     printf '[build-system]\nrequires = ["setuptools>=68"]\nbuild-backend = "setuptools.build_meta"\n\n[project]\nname = "%s"\nversion = "1.0.0"\nrequires-python = "%s"\n\n[tool.setuptools]\npackages = ["%s"]\n\n[tool.bench.frappe-dependencies]\nfrappe = "%s"\n' "$pkg" "$rpy" "$pkg" "$fdep" > pyproject.toml
     printf 'Baron Private\n' > "$pkg/modules.txt"; mkdir -p "$pkg/baron_private"; : > "$pkg/baron_private/__init__.py"
+    # the hooks every real Frappe app has (Frappe reads them when it records installed versions)
+    printf 'app_description = "Baron test app"\napp_publisher = "Baron Systems (test)"\napp_email = "test@example.invalid"\napp_license = "MIT"\n' >> "$pkg/hooks.py"
   fi
   git add -A; git commit -qm "initial"
   printf '# v2\n' >> README.md; git add -A; git commit -qm "second on main"

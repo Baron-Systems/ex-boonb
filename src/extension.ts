@@ -62,7 +62,7 @@ import { describeAccess, HelperService } from './helper/HelperService';
 import { BuildService } from './build/BuildService';
 import { SiteService } from './sites/SiteService';
 import { TunnelManager } from './sites/TunnelManager';
-import { newSite, openSite, refreshSites, removeDomain, removeSite, setDomain, showSiteLog, showSiteStatus, siteAction } from './commands/siteCommands';
+import { newSite, openSite, refreshSites, removeDomain, removeSite, removeUnusedImages, resizeSite, rollbackSite, setDomain, showSiteLog, showSiteStatus, siteAction, updateSite } from './commands/siteCommands';
 import { ACME_EMAIL_RE } from './sites/model';
 import { BaronError } from './core/errors';
 import { buildImage, cancelBuild, pruneBuilder, showBuildLog, showBuildStatus } from './commands/buildCommands';
@@ -386,6 +386,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     servers: store, profiles, build, sites, tunnels, docs, prompter, output: siteOutput,
     syncKnownHosts: () => connections.syncKnownHosts(),
     openExternal: async (url: string) => vscode.env.openExternal(vscode.Uri.parse(url)),
+    docker,
     acmeEmail: () => {
       const v = (vscode.workspace.getConfiguration('baron').get<string>('acme.email') ?? '').trim();
       if (!ACME_EMAIL_RE.test(v)) {
@@ -453,6 +454,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     registry.add({ id: 'baron.sites.remove', handler: (arg) => removeSite(siteDeps, arg) }),
     registry.add({ id: 'baron.sites.setDomain', handler: (arg) => setDomain(siteDeps, arg) }),
     registry.add({ id: 'baron.sites.removeDomain', handler: (arg) => removeDomain(siteDeps, arg) }),
+    registry.add({ id: 'baron.sites.update', handler: (arg) => updateSite(siteDeps, arg) }),
+    registry.add({ id: 'baron.sites.rollback', handler: (arg) => rollbackSite(siteDeps, arg) }),
+    registry.add({ id: 'baron.sites.resize', handler: (arg) => resizeSite(siteDeps, arg) }),
+    registry.add({ id: 'baron.images.removeUnused', handler: (arg) => removeUnusedImages(siteDeps, (arg as { server?: { id?: string } })?.server?.id ? { serverId: (arg as { server: { id: string } }).server.id } : arg) }),
     registry.add({ id: 'baron.sites.refresh', handler: (arg) => refreshSites(siteDeps, (arg as { server?: { id?: string } })?.server?.id ? { serverId: (arg as { server: { id: string } }).server.id } : arg) }),
     registry.add({ id: 'baron.profiles.show', handler: (arg) => showProfile(profileDeps, sidArg(arg)) }),
     registry.add({ id: 'baron.profiles.validate', handler: (arg) => validateProfile(profileDeps, sidArg(arg)) }),

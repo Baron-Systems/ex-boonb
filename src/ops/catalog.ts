@@ -625,6 +625,26 @@ export const OP_H_SITE_DOMAIN = hop({
   helper: H('site-domain', (a) => ({ pos: [a[0], a[1], a[2]], flags: { ...(a[3] === '1' ? { www: true as const } : {}), ...(a[4] ? { email: a[4] } : {}) } })),
 });
 export const OP_H_SITE_DOMAIN_REMOVE = hop({ id: 'helper.site-domain-remove', title: 'Remove site domain', risk: 'change', params: [P.siteName], timeoutMs: 180_000, display: hdisplay('site-domain-remove'), helper: H('site-domain-remove') });
+export const OP_H_SITE_UPDATE = hop({
+  id: 'helper.site-update',
+  title: 'Update site',
+  risk: 'change',
+  params: [P.siteName, P.hash12],
+  timeoutMs: 600_000,
+  display: (a) => `sudo -n ${HELPER_PATH} site-update ${a[0]} ${a[1]}  (pre-update backup; site stopped; migrate with baron/frappe:${a[1]}; assets refreshed; started)`,
+  helper: H('site-update'),
+});
+export const OP_H_SITE_ROLLBACK = hop({
+  id: 'helper.site-rollback',
+  title: 'Roll back site update',
+  risk: 'destructive',
+  params: [P.siteName],
+  timeoutMs: 600_000,
+  display: (a) => `sudo -n ${HELPER_PATH} site-rollback ${a[0]}  (database and files restored from the pre-update backup; previous image)`,
+  helper: H('site-rollback'),
+});
+export const OP_H_SITE_RESIZE = hop({ id: 'helper.site-resize', title: 'Change site size', risk: 'change', params: [P.siteName, P.siteTier], timeoutMs: 900_000, display: hdisplay('site-resize'), helper: H('site-resize') });
+export const OP_H_IMAGES_UNUSED = hop({ id: 'helper.images-unused', title: 'Baron images and their use', risk: 'read', params: [], timeoutMs: 120_000, display: hdisplay('images-unused'), helper: H('images-unused') });
 export const OP_H_SITE_REMOVE = hop({
   id: 'helper.site-remove',
   title: 'Remove site',
@@ -699,6 +719,7 @@ export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
     OP_H_CONTAINER_START, OP_H_CONTAINER_STOP, OP_H_CONTAINER_RESTART, OP_H_CONTAINER_RM, OP_H_IMAGE_RM, OP_H_NETWORK_RM,
     OP_H_VOLUME_RM, OP_H_EXEC_SHELL, OP_H_BUILD_START, OP_H_BUILD_STATUS, OP_H_BUILD_LOG, OP_H_BUILD_CANCEL, OP_H_BUILDER_PRUNE, OP_H_SITE_LIST, OP_H_SITE_STATUS, OP_H_SITE_LOG, OP_H_SITE_CREATE,
     OP_H_SITE_START, OP_H_SITE_STOP, OP_H_SITE_RESTART, OP_H_SITE_REMOVE, OP_H_PROXY_STATUS, OP_H_SITE_DOMAIN, OP_H_SITE_DOMAIN_REMOVE,
+    OP_H_SITE_UPDATE, OP_H_SITE_ROLLBACK, OP_H_SITE_RESIZE, OP_H_IMAGES_UNUSED,
     OP_HELPER_PROBE, OP_HELPER_INSTALL, OP_HELPER_REMOVE, OP_BUILDER_RESOLVE_H,
   ].map((o) => [o.id, o]),
 );
