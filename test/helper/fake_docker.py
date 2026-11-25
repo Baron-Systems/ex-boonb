@@ -108,7 +108,8 @@ if argv[:1] == ["compose"]:
 if argv[:1] == ["exec"] and "mariadb-admin" in argv:
     done("mysqld is alive\n")
 if argv[:1] == ["exec"] and "MYSQL_PWD" in argv:
-    state.setdefault("sql", []).append({"sql": argv[-1], "pwdInEnv": bool(os.environ.get("MYSQL_PWD"))})
+    sql = sys.stdin.read() if "-i" in argv else argv[-1]
+    state.setdefault("sql", []).append({"sql": sql, "pwdInEnv": bool(os.environ.get("MYSQL_PWD")), "container": argv[4] if "-i" in argv else argv[3]})
     save()
     done("")
 if argv[:2] == ["network", "connect"] or argv[:2] == ["network", "disconnect"]:

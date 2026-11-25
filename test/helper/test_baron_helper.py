@@ -683,7 +683,21 @@ class TestSites(TestBuild):
         proj = f["compose"]["baron-erp-example-com"]
         self.assertEqual(proj["setup"]["admin"], ADMIN)
         self.assertEqual(proj["setup"]["apps"], ["erpnext"])
-        self.assertEqual(len(proj["setup"]["dbRoot"]), 48)
+        self.assertNotIn("dbRoot", proj["setup"], "no MariaDB root password where application code runs")
+        root_pw = open(os.path.join(self.h.root, "var/lib/baron/mariadb/secrets/root_password")).read().strip()
+        self.assertNotIn(root_pw, json.dumps(proj["setup"]))
+        db = proj["setup"]["dbName"]
+        self.assertRegex(db, r"^_[0-9a-f]{16}$")
+        self.assertEqual(len(proj["setup"]["dbPassword"]), 48)
+        create = [q for q in f["sql"] if "CREATE DATABASE" in q["sql"]][-1]
+        self.assertEqual(create["container"], "baron-mariadb")
+        self.assertTrue(create["pwdInEnv"])
+        self.assertIn("CREATE DATABASE `%s` CHARACTER SET utf8mb4" % db, create["sql"])
+        self.assertIn("GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%'" % (db, db), create["sql"])
+        self.assertIn(proj["setup"]["dbPassword"], create["sql"], "the user's password travels on stdin")
+        self.assertNotIn(proj["setup"]["dbPassword"], open(self.h.log).read(), "never on a docker command line")
+        self.assertNotIn(root_pw, open(self.h.log).read())
+        self.assertEqual(json.loads(self.h.run("site-status", "erp.example.com")[1])["dbName"], db)
         self.assertEqual(proj["setupMode"], "0o400")
         self.assertTrue(f["sharedDb"])
         self.assertIn(["network", "connect", "--alias", "db", "baron-erp-example-com_site", "baron-mariadb"], f["netOps"])
@@ -715,7 +729,11 @@ class TestSites(TestBuild):
         self.assertIn("--innodb-buffer-pool-size=512M", compose)
         self.assertIn('"-w", "4"', compose)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(d, "secrets/db_root_password")).st_mode), 0o600)
-        self.assertEqual(self.fake()["compose"]["baron-b-example-com"]["setup"]["apps"], [])
+        setup = self.fake()["compose"]["baron-b-example-com"]["setup"]
+        self.assertEqual(setup["apps"], [])
+        self.assertNotIn("dbRoot", setup)
+        self.assertNotIn(open(os.path.join(d, "secrets/db_root_password")).read().strip(), json.dumps(setup))
+        self.assertEqual([q for q in self.fake()["sql"] if "CREATE DATABASE" in q["sql"]][-1]["container"], "baron-b-example-com-db-1")
 
     def test_existing_networks_are_skipped(self):
         h = self.image()
@@ -787,7 +805,8 @@ class TestSites(TestBuild):
         self.assertEqual(rc, 0, out)
         f = self.fake()
         self.assertEqual(f["compose"]["baron-r-example-com"]["down"], ["down", "--remove-orphans", "-v"])
-        self.assertEqual(f["sql"][-1]["sql"], "DROP DATABASE IF EXISTS `_0123456789abcdef`; DROP USER IF EXISTS '_0123456789abcdef'@'%';")
+        db = json.load(open(os.path.join(self.h.root, "docker-state.json")))["compose"]["baron-r-example-com"]["setup"]["dbName"]
+        self.assertEqual(f["sql"][-1]["sql"], "DROP DATABASE IF EXISTS `%s`; DROP USER IF EXISTS '%s'@'%%';" % (db, db))
         self.assertTrue(f["sql"][-1]["pwdInEnv"], "root password through the environment, not the command line")
         self.assertNotIn(open(os.path.join(self.h.root, "var/lib/baron/mariadb/secrets/root_password")).read().strip(), open(self.h.log).read())
         self.assertFalse(os.path.exists(self.site_dir("r.example.com")))

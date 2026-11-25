@@ -51,3 +51,15 @@ Status legend: ☐ open · ☑ done (evidence in the delivery report).
     after decompression.
 - Not a leak: the first scan found the password only in the journal lines of the test's own `sudo` scan commands; the
   scan now reads its needle from a file.
+
+## 0.7.1-4e (after the 4e review, 2026-11-25)
+- No MariaDB root password reaches a site container: the helper creates the site database and user (SQL on stdin,
+  root password through the environment); Frappe runs with `setup_db=False`. VM scan of the 10 application containers
+  (files, environment, configuration): 0/0/0.
+- needrestart: the install adds `/etc/needrestart/conf.d/baron.conf` (Baron build/site units are never restarted after
+  automatic updates). Found by the VM: unattended-upgrades + needrestart cancelled a site creation.
+- Tests (targeted, per the approved policy):
+  - VM sites suite 7/7;
+  - vm4d0 14 (helper 1.4.1 and the new install script);
+  - helper Python 37, unit 472, local integration 40.
+  The other phases are untouched by this change.

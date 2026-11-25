@@ -97,6 +97,19 @@ async function http(base: string, p: string, init: RequestInit = {}, jar: string
     for (const a of api.apps.list()) {
       await api.apps.remove(a.id);
     }
+    // a freshly reset VM runs its automatic updates soon after boot (they restart containerd / dbus): run them first and
+    // wait until Docker and SSH are settled, so they do not hit a test half-way. Baron's own units are protected in
+    // production by the needrestart rule (checked below).
+    try {
+      root('systemctl start apt-daily.service apt-daily-upgrade.service', 1_800_000);
+    } catch {
+      /* the session may drop when dbus/ssh restart */
+    }
+    // bracket patterns: pgrep -f must not match its own command line; unattended-upgrade-shutdown is a permanent daemon
+    await until(async () => root("pgrep -fc '[/]usr/bin/unattended-upgrade|[a]pt.systemd.daily|[/]usr/bin/dpkg|[a]pt-get' || true", 30_000).trim() === '0'
+      && root('systemctl is-active apt-daily.service apt-daily-upgrade.service | grep -cx -e active -e activating || true', 30_000).trim() === '0'
+      && root('docker info --format ok', 30_000).trim() === 'ok', 1_800_000, 'automatic updates finished and Docker up', 10_000);
+    notes.push(`apt: ${root('tail -n 2 /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null || true').trim()}`);
     notes.push(`VM: ${vmsh('lsb_release -ds; nproc; free -m | sed -n 2p; docker version --format "Docker {{.Server.Version}}"; docker compose version --short').trim()}`);
     sid = (await api.store.add({ name: 'VM Build', host: IP, port: 22, username: 'baron', identityFile: process.env.BARON_VM_KEY!, useAgent: false, environment: 'test', testTarget: true, tags: ['vm'] })).id;
     api.setPrompter(new ScriptedPrompter([{ pick: 'manual' }, FP]));
@@ -106,6 +119,8 @@ async function http(base: string, p: string, init: RequestInit = {}, jar: string
     api.setPrompter(new ScriptedPrompter([pw(), true, 'VM Build']));
     await vscode.commands.executeCommand('baron.helper.install', sid);
     assert.equal(api.helper.get(sid)!.state, 'helper-verified');
+    assert.match(root('cat /etc/needrestart/conf.d/baron.conf'), /override_rc\}\{qr\(\^baron-\(build\|site\)-\)\} = 0/, 'Baron units excluded from needrestart');
+
     const keep = { keep: true } as const;
     api.setPrompter(new ScriptedPrompter([{ pick: 0 }, keep, keep, keep, keep, { pick: 'public' }, keep, keep]));
     await vscode.commands.executeCommand('baron.apps.add');
@@ -200,8 +215,17 @@ async function http(base: string, p: string, init: RequestInit = {}, jar: string
     const grants = sharedSql(`SHOW GRANTS FOR '${erpDb}'@'%'`);
     assert.match(grants, new RegExp(`GRANT ALL PRIVILEGES ON \`${erpDb}\`\\.\\* TO`));
     assert.doesNotMatch(grants, /ON \*\.\* TO .*(ALL|SELECT)/);
+    // no MariaDB root password (shared or isolated) inside any application container: files, environment, container configs
+    const rootScan = root([
+      'P=$(mktemp -p /dev/shm); for f in /var/lib/baron/mariadb/secrets/root_password /var/lib/baron/sites/*/secrets/db_root_password; do cat "$f"; echo; done > $P',
+      "C=$(docker ps --format '{{.Names}}' --filter label=com.baronsystems.site | grep -E -- '-(backend|websocket|worker|scheduler|frontend)-1$')",
+      'n=0; for c in $C; do k=$(docker exec -i $c sh -c \'grep -rIl -F -f /dev/stdin /home/frappe/frappe-bench/sites /home/frappe/frappe-bench/logs /tmp /run 2>/dev/null | wc -l\' < $P); n=$((n+k)); done',
+      'e=0; for c in $C; do k=$(docker exec $c sh -c \'cat /proc/1/environ | tr "\\0" "\\n"\' | grep -c -F -f $P || true); e=$((e+k)); done',
+      'echo "containers=$(echo $C | wc -w) files=$n env=$e inspect=$(for c in $C; do docker inspect $c; done | grep -c -F -f $P || true) passwords=$(grep -c . $P)"; rm -f $P',
+    ].join('; ')).trim();
+    assert.match(rootScan, /^containers=10 files=0 env=0 inspect=0 passwords=2$/, rootScan);
     const mem = root("docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' | grep -E 'baron-(erp|iso|mariadb)' | sort");
-    notes.push(`3 ${ISO}: isolated, ${svcUp(st).join(', ')}; subnets ${(await status(ERP)).subnet} / ${st.subnet}; connect_ex own redis ${own}, erp→iso redis ${otherRedis}, erp→iso db ${otherDb}, iso→erp redis ${back} (0 = connected); shared DBs ${isoDbsInShared.join(', ')}; grants: ${grants.trim().replace(/\n/g, ' | ').replace(/IDENTIFIED BY \S+/g, 'IDENTIFIED BY <hidden>')}\n  memory (idle):\n${mem.trimEnd()}`);
+    notes.push(`3 root-password scan inside the application containers: ${rootScan}\n3 ${ISO}: isolated, ${svcUp(st).join(', ')}; subnets ${(await status(ERP)).subnet} / ${st.subnet}; connect_ex own redis ${own}, erp→iso redis ${otherRedis}, erp→iso db ${otherDb}, iso→erp redis ${back} (0 = connected); shared DBs ${isoDbsInShared.join(', ')}; grants: ${grants.trim().replace(/\n/g, ' | ').replace(/IDENTIFIED BY \S+/g, 'IDENTIFIED BY <hidden>')}\n  memory (idle):\n${mem.trimEnd()}`);
   });
 
   test('4 Stop / Start / Restart; a second developer (own SSH key) manages the same sites', async () => {

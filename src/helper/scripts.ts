@@ -40,7 +40,7 @@ grep -Eq '^[@#]includedir[[:space:]]+/etc/sudoers.d' /etc/sudoers || fail "sudoe
 [ -x /usr/bin/docker ] || fail "docker-missing"
 command -v gzip >/dev/null 2>&1 || fail "gzip-missing"
 for p in /opt/baron /opt/baron/bin /opt/baron/bin/baron-helper /etc/baron /etc/baron/helper.json /etc/baron/approval.json \
-         /etc/baron/docker-config /var/log/baron /etc/sudoers.d/baron-helper /etc/logrotate.d/baron-helper; do
+         /etc/baron/docker-config /var/log/baron /etc/sudoers.d/baron-helper /etc/logrotate.d/baron-helper /etc/needrestart/conf.d/baron.conf; do
   [ ! -L "$p" ] || fail "symlink-at-$p"
 done
 echo "$M step 1/6 helper program"
@@ -69,6 +69,13 @@ echo "$M step 3/6 log rotation"
 t="$(mktemp /etc/baron/.tmp.XXXXXX)"
 printf '/var/log/baron/helper.jsonl {\n  weekly\n  rotate 12\n  compress\n  missingok\n  notifempty\n  create 0600 root root\n}\n' > "$t"
 chown root:root "$t"; chmod 0644 "$t"; mv -f "$t" /etc/logrotate.d/baron-helper
+# needrestart (Ubuntu) restarts services after automatic security updates: it must never restart a running image build
+# or site creation (that would cancel it half-way). Only Baron's own transient units are excluded.
+if [ -d /etc/needrestart/conf.d ] && [ ! -L /etc/needrestart/conf.d/baron.conf ]; then
+  t="$(mktemp /etc/baron/.tmp.XXXXXX)"
+  printf '# Managed by Baron Frappe Manager: never restart Baron build / site-creation units.\n$nrconf{override_rc}{qr(^baron-(build|site)-)} = 0;\n' > "$t"
+  chown root:root "$t"; chmod 0644 "$t"; mv -f "$t" /etc/needrestart/conf.d/baron.conf
+fi
 echo "$M step 4/6 sudoers rule (validated with visudo)"
 t="$(mktemp /etc/sudoers.d/.baron-helper.XXXXXX)"
 cat > "$t" <<BARON_SUDOERS
@@ -100,7 +107,7 @@ export const HELPER_REMOVE_SCRIPT = String.raw`set -eu
 M='@@BARON@@'
 rm -f /etc/sudoers.d/baron-helper
 visudo -c >/dev/null || echo "$M warning sudoers-check-failed"
-rm -f ${HELPER_PATH} /etc/baron/helper.json /etc/baron/approval.json /etc/logrotate.d/baron-helper
+rm -f ${HELPER_PATH} /etc/baron/helper.json /etc/baron/approval.json /etc/logrotate.d/baron-helper /etc/needrestart/conf.d/baron.conf
 rmdir /etc/baron/docker-config 2>/dev/null || true
 rm -rf /run/baron-helper
 echo "$M helper-removed (audit log kept in /var/log/baron)"
@@ -135,6 +142,8 @@ export const KNOWN_HELPER_RELEASES: Readonly<Record<string, string>> = Object.fr
   '1.1.0': 'a947b973d348cc43bd81ef3c71e90942ea4553b5b7541d31aeaa4cc88de2ebdb',
   '1.2.0': '9e9c69b4992a5b1777b328815c0e5f7adca1638d73bc045154f837118a5b249e',
   '1.3.0': '0059acbc7a38d5528502a542064c7358f59c5bd95722aa280311ac6058ffcbb5',
+  '1.3.1': '0930c21b6f3886b6b4ed777fe5d99a7930e619a5d57ab56de0119fc8a78b94bb',
+  '1.4.0': '3ddfc1adfb3c5ae035155b64bfe59154f7c7919ef292edee5bef6dfef749ebe2',
 });
 
 export interface HelperProbe {

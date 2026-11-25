@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { renderSite } from '../../src/commands/siteCommands';
 import { HELPER_SHA256, HELPER_SOURCE } from '../../src/helper/helperSource.generated';
-import { HELPER_INSTALL_SCRIPT } from '../../src/helper/scripts';
+import { HELPER_INSTALL_SCRIPT, HELPER_REMOVE_SCRIPT } from '../../src/helper/scripts';
 import { CATALOG, checkArgs, helperArgv, OP_HELPER_INSTALL, OP_H_SITE_CREATE, OP_H_SITE_LOG, OP_H_SITE_REMOVE, OP_H_SITE_START } from '../../src/ops/catalog';
 import { checkSiteName, SITE_NAME_RE, SiteRecord, TIERS } from '../../src/sites/model';
 import { SiteService } from '../../src/sites/SiteService';
@@ -107,6 +107,12 @@ suite('4e: helper installation transport', () => {
     assert.equal(createHash('sha256').update(gunzipSync(Buffer.from(arg, 'base64'))).digest('hex'), HELPER_SHA256);
     assert.match(HELPER_INSTALL_SCRIPT, /printf %s "\$1" \| base64 -d \| gzip -dc > "\$tmp"\nsha="\$\(sha256sum "\$tmp"/);
     assert.ok(Buffer.from(HELPER_SOURCE).toString('base64').length > 96000, 'uncompressed it would no longer fit (why gzip is used)');
+  });
+
+  test('installation protects running builds / site creations from needrestart (automatic security updates)', () => {
+    assert.match(HELPER_INSTALL_SCRIPT, /\$nrconf\{override_rc\}\{qr\(\^baron-\(build\|site\)-\)\} = 0;/);
+    assert.match(HELPER_INSTALL_SCRIPT, /mv -f "\$t" \/etc\/needrestart\/conf\.d\/baron\.conf/);
+    assert.match(HELPER_REMOVE_SCRIPT, /\/etc\/needrestart\/conf\.d\/baron\.conf/, 'removed with the helper');
   });
 });
 

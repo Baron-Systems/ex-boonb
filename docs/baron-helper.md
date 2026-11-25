@@ -1,4 +1,4 @@
-# baron-helper — reference (0.7.0-4e, helper 1.4.0, policy 5)
+# baron-helper — reference (0.7.1-4e, helper 1.4.1, policy 5)
 
 The **only** way the Baron SSH account reaches Docker on a managed server. Source: `helper/baron-helper.py` (Python ≥ 3.10,
 standard library only). The extension embeds the exact source and its sha256 (`src/helper/helperSource.generated.ts`).
@@ -32,6 +32,7 @@ privileged or host-namespace containers, and no user-supplied Dockerfile, compos
 | `/etc/baron/docker-config/` | root:root | 0700 | **must stay empty** (checked on every call; any content → the helper refuses to run) |
 | `/etc/sudoers.d/baron-helper` | root:root | 0440 | the rule below (validated with `visudo -cf` before install) |
 | `/var/log/baron/helper.jsonl` | root:root | 0600 | append-only audit (logrotate weekly, 12 kept) |
+| `/etc/needrestart/conf.d/baron.conf` | root:root | 0644 | (Ubuntu with needrestart) never restart `baron-build-*` / `baron-site-*` after automatic updates — a restart would cancel a running build or site creation |
 | `/run/baron-helper/dockercfg/` | root | 0700 | per-call / per-build empty Docker configs for `imagetools-inspect`, builds and `builder-prune` (tmpfs; removed after use, also after failure or cancellation) |
 | `/var/lib/baron/build/<hash12>/` | root | 0700 | per build: `status.json`, `build.log`, rendered `Dockerfile`, `manifest.json`. Sources, key copies and `spec.json` are removed after success, failure and cancellation |
 | `/var/lib/baron/buildx/` | root | 0700 | buildx state of the dedicated builder (`BUILDX_CONFIG`) — keeps `docker-config` empty |
@@ -174,7 +175,7 @@ extension keeps its own local audit log. Use one SSH key per developer so access
 | State | Condition | Allowed |
 |---|---|---|
 | `helper-verified` | every integrity check passes | all operations above |
-| `helper-outdated` | a genuine previous release (exact known checksum: 1.0.0, 1.1.0, 1.2.0, 1.3.0) | read-only via the docker group if still a member, else nothing; offer upgrade |
+| `helper-outdated` | a genuine previous release (exact known checksum: 1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.3.1, 1.4.0) | read-only via the docker group if still a member, else nothing; offer upgrade |
 | `legacy-group` | no helper, account in the docker group | **read-only**: inventory, live events, logs, preflight, builder resolution |
 | `helper-integrity-failed` | helper present, any check fails | read-only via the docker group if still a member, else nothing |
 | `none` | no helper, not in the docker group | nothing; offer "Install Baron Helper…" |
@@ -306,8 +307,13 @@ own user, with privileges on that database only; Frappe creates both.
   API. Both files are deleted in every case.
 - It never appears on a command line, in the audit log, in a container configuration or in the journal; the VM test
   scans all of these.
-- Database root passwords are generated on the server and stay in root-only files. Dropping an Economy database passes
-  the root password through the environment, not the command line.
+- **No MariaDB root password ever reaches a site container** (since 1.4.1). Application code runs in the site image,
+  including install hooks during creation. So the helper creates the site's database and user itself, with a random
+  password of their own and privileges on that database only. It runs `docker exec -i` in the database container,
+  with the root password in the environment and the SQL on stdin. Frappe then creates the site with `setup_db=False`,
+  using only the site's own credentials. The VM test scans every application container (files, environment,
+  configuration) for both root passwords.
+- Database root passwords are generated on the server and stay in root-only files. They are never on a command line.
 
 **Lifecycle.**
 - `site-create` runs in the unit `baron-site-<slug>`, so it survives SSH disconnects. Its steps:

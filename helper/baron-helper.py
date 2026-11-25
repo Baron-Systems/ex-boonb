@@ -27,7 +27,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 POLICY_VERSION = 5
 
 # ---------------------------------------------------------------- paths / test root
@@ -1691,8 +1691,10 @@ volumes:
       com.baronsystems.managed: "true"
 '''
 
-# Runs once inside a throw-away container of the site image: common config + new site + apps. Secrets come from a
-# root-written file mounted read-only (never on a command line); the file is deleted by the helper afterwards.
+# Runs once inside a throw-away container of the site image: common config + new site + apps. The database and its user
+# already exist (created by the helper); this container gets ONLY the site's own database password, never a MariaDB root
+# password — application code runs here (install hooks). Secrets come from a root-written file mounted read-only (never
+# on a command line); the file is deleted by the helper afterwards.
 SITE_SETUP_SCRIPT = r'''
 import json, os, sys
 cfg = json.load(open("/run/baron/setup.json"))
@@ -1704,8 +1706,8 @@ json.dump(common, open("common_site_config.json", "w"), indent=1)
 import frappe
 from frappe.installer import _new_site
 frappe.init(cfg["site"], new_site=True)
-_new_site(None, cfg["site"], db_root_username="root", db_root_password=cfg["dbRoot"], admin_password=cfg["admin"],
-          install_apps=cfg["apps"], db_type="mariadb", db_host="db", mariadb_user_host_login_scope="%")
+_new_site(cfg["dbName"], cfg["site"], admin_password=cfg["admin"], install_apps=cfg["apps"], db_type="mariadb", db_host="db",
+          db_user=cfg["dbName"], db_password=cfg["dbPassword"], setup_db=False)
 print("@@SITE@@ created")
 '''
 
@@ -1860,6 +1862,25 @@ def _db_ready(container, log, seconds=180):
     raise Refused("db", EX_INTERNAL, "MariaDB did not become ready")
 
 
+def _sql(container, root_pw, sql):
+    """Run SQL as MariaDB root inside a database container: the password through the environment, the SQL (which may
+    contain the new user's password) on stdin — neither appears on a command line."""
+    p = subprocess.run([DOCKER, "exec", "-i", "-e", "MYSQL_PWD", container, "mariadb", "-uroot"], input=sql.encode(),
+                       env=dict(DOCKER_ENV, MYSQL_PWD=root_pw), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=CHANGE_TIMEOUT,
+                       close_fds=True, cwd="/")
+    if p.returncode != 0:
+        raise Refused("db", EX_INTERNAL, "database setup failed: " + p.stdout.decode("utf-8", "replace").strip()[-200:])
+
+
+def _create_site_db(container, root_pw):
+    """The site's own database and user (privileges on that database only), like Frappe would create them."""
+    name, pw = "_" + secrets.token_hex(8), _secret()
+    _sql(container, root_pw, "CREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"
+                             "CREATE USER '%s'@'%%' IDENTIFIED BY '%s';\n"
+                             "GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%';\nFLUSH PRIVILEGES;\n" % (name, name, pw, name, name))
+    return name, pw
+
+
 def _ensure_shared_db(registry, log):
     os.makedirs(MARIADB_DIR + "/secrets", mode=0o700, exist_ok=True)
     pw = MARIADB_DIR + "/secrets/root_password"
@@ -1937,10 +1958,13 @@ def v_site_run(cfg, uid, pos, opts, audit):
         else:
             db_root = open(d + "/secrets/db_root_password").read().strip()
             _db_ready(doc["project"] + "-db-1", log)
-        _set_site(site, step="create site")
+        _set_site(site, step="create database")
+        db_name, db_pw = _create_site_db(SHARED_DB if doc["mode"] == "economy" else doc["project"] + "-db-1", db_root)
+        del db_root
+        _set_site(site, step="create site", dbName=db_name)
         admin = (_read_json(d + "/secrets/setup-admin.json") or {}).get("admin")
         with os.fdopen(os.open(setup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w") as f:
-            json.dump({"site": site, "dbRoot": db_root, "admin": admin, "apps": doc["apps"]}, f)
+            json.dump({"site": site, "dbName": db_name, "dbPassword": db_pw, "admin": admin, "apps": doc["apps"]}, f)
         os.chown(setup, 1000, 1000) if not ROOT else None
         os.chmod(setup, 0o400)
         if _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "run", "--rm", "--no-deps",
@@ -2050,10 +2074,11 @@ def v_site_remove(cfg, uid, pos, opts, audit):
             rc, o, e = docker(["cp", "%s:%s/sites/%s/private/backups/." % (cid.decode().strip(), BENCH, site), backup], 1800)
             if rc != 0 or not os.listdir(backup):
                 raise Refused("backup", EX_INTERNAL, "could not copy the backup off the site; nothing was removed")
-        site_cfg = _site_config(site) if delete and doc["mode"] == "economy" else {}
+        site_cfg = _site_config(site) if delete and doc["mode"] == "economy" and not doc.get("dbName") else {}
         if doc["mode"] == "economy":
             docker(["network", "disconnect", "-f", doc["project"] + "_site", SHARED_DB], CHANGE_TIMEOUT)
-            name, user = site_cfg.get("db_name"), site_cfg.get("db_user") or site_cfg.get("db_name")
+            name = site_cfg.get("db_name") or doc.get("dbName")
+            user = site_cfg.get("db_user") or name
             if delete and re.fullmatch(r"_[0-9a-f]{16}", str(name)) and re.fullmatch(r"_[0-9a-f]{16}", str(user)) and _shared_db_exists():
                 env = dict(DOCKER_ENV, MYSQL_PWD=open(MARIADB_DIR + "/secrets/root_password").read().strip())
                 rc, o, e = docker(["exec", "-e", "MYSQL_PWD", SHARED_DB, "mariadb", "-uroot", "-e",
