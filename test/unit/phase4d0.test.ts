@@ -46,13 +46,15 @@ suite('4d.0: helper source, catalog and invocation', () => {
     assert.equal(HELPER_VERSION, /^VERSION = "([0-9.]+)"$/m.exec(src)![1]);
   });
 
-  test('catalog helper verbs are exactly the helper verb table (15 fixed operations, no keys)', () => {
-    const verbsBlock = /VERBS = \{([\s\S]*?)\n\}/.exec(HELPER_SOURCE)![1];
-    const pyVerbs = [...verbsBlock.matchAll(/^\s+"([a-z-]+)":/gm)].map((m) => m[1]).sort();
+  test('catalog helper verbs are exactly the helper verb table (15 + 5 build operations; build-run is internal)', () => {
+    const verbsBlock = [...HELPER_SOURCE.matchAll(/^VERBS(?: = |\.update\()\{([\s\S]*?)\n\}/gm)].map((m) => m[1]).join('\n');
+    const all = [...verbsBlock.matchAll(/^\s+"([a-z-]+)": \("([a-z]+)"/gm)];
+    assert.deepEqual(all.filter((m) => m[2] === 'internal').map((m) => m[1]), ['build-run'], 'only build-run is internal (refused through sudo)');
+    const pyVerbs = all.filter((m) => m[2] !== 'internal').map((m) => m[1]).sort();
     const tsVerbs = [...CATALOG.values()].filter((o) => o.helper).map((o) => o.helper!.verb);
     assert.deepEqual([...new Set(tsVerbs)].sort(), pyVerbs);
     assert.doesNotMatch(OP_BUILDER_RESOLVE_H.script, /baron-helper|docker/);
-    assert.equal(pyVerbs.length, 15, '7 read + 7 docker change + exec-shell');
+    assert.equal(pyVerbs.length, 20, '7 read + 7 docker change + exec-shell + build-start/status/log/cancel + builder-prune');
     assert.doesNotMatch(verbsBlock, /challenge|approval|ticket|signed|exec-authorize/);
     assert.doesNotMatch(HELPER_SOURCE, /verify_approval|ed25519|openssl|nonce/i, 'no signing machinery left in the helper');
     for (const o of CATALOG.values()) {

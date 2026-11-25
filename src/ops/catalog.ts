@@ -10,7 +10,7 @@ import {
   KEY_ROTATE_SCRIPT,
   KEYS_STATUS_SCRIPT,
 } from '../apps/gitScripts';
-import { HTTPS_SOURCE_RE, IMAGE_REGISTRY_RE } from '../core/config/sources';
+import { HTTPS_SOURCE_RE, IMAGE_REF_RE, IMAGE_REGISTRY_RE } from '../core/config/sources';
 import { BUILDER_RESOLVE_HELPER_SCRIPT, BUILDER_RESOLVE_SCRIPT, PROFILE_READ_SCRIPT, PROFILE_SAVE_SCRIPT, PROFILES_LIST_SCRIPT } from '../profiles/profileScripts';
 import { HELPER_INSTALL_SCRIPT, HELPER_PROBE_SCRIPT, HELPER_REMOVE_SCRIPT } from '../helper/scripts';
 import { HELPER_PATH } from '../helper/protocol';
@@ -100,6 +100,9 @@ export const P = {
   nodeMajor: { name: 'node major', re: /^\d{2}$/ },
   imageRegistry: { name: 'image registry', re: IMAGE_REGISTRY_RE },
   httpsSource: { name: 'source URL', re: HTTPS_SOURCE_RE },
+  imageRefTag: { name: 'image reference', re: IMAGE_REF_RE },
+  buildRevision: { name: 'revision', re: /^[1-9]\d{0,5}$/ },
+  hash12: { name: 'build id', re: /^[0-9a-f]{12}$/ },
   fullId: { name: 'full id', re: /^[a-f0-9]{64}$/ },
   uuid: { name: 'uuid', re: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/ },
   kid: { name: 'key id', re: /^[0-9a-f]{8}$/ },
@@ -549,6 +552,35 @@ export const OP_H_EXEC_SHELL = hop({
   helper: H('exec-shell', (a) => ({ pos: [a[0]], flags: a[1] ? { user: a[1] } : ({} as Record<string, string>) })),
 });
 
+// ---------- Phase 4d: image builds (helper verbs; the helper renders the Dockerfile from its own template) ----------
+
+/**
+ * Start building baron/frappe:<hash12> from a SAVED profile revision. Args: profile id, revision, then the build sources
+ * (image registry, Node dist URL, PyPI index, npm registry, Debian mirror, BuildKit image). Returns at once; the build runs
+ * in a systemd unit on the server.
+ */
+export const OP_H_BUILD_START = hop({
+  id: 'helper.build-start',
+  title: 'Build Frappe image',
+  risk: 'change',
+  params: [P.profileId, P.buildRevision, P.imageRegistry, P.httpsSource, P.httpsSource, P.httpsSource, P.httpsSource, P.imageRefTag],
+  timeoutMs: 180_000,
+  display: (a) => `sudo -n ${HELPER_PATH} build-start ${a[0]} ${a[1]}  (→ baron/frappe:<hash12>, Dockerfile from the helper's template; sources ${a[2]}, ${a[3]}, ${a[4]}, ${a[5]}, ${a[6]}; BuildKit ${a[7]})`,
+  helper: H('build-start'),
+});
+export const OP_H_BUILD_STATUS = hop({ id: 'helper.build-status', title: 'Build status', risk: 'read', params: [P.hash12], timeoutMs: 30_000, display: hdisplay('build-status'), helper: H('build-status') });
+export const OP_H_BUILD_LOG = hop({
+  id: 'helper.build-log',
+  title: 'Build log',
+  risk: 'read',
+  params: [P.hash12, P.flag],
+  timeoutMs: 0,
+  display: (a) => `sudo -n ${HELPER_PATH} build-log ${a[0]}${a[1] === '1' ? ' --follow' : ''}`,
+  helper: H('build-log', (a) => ({ pos: [a[0]], flags: a[1] === '1' ? { follow: true as const } : ({} as Record<string, string | true>) }), true),
+});
+export const OP_H_BUILD_CANCEL = hop({ id: 'helper.build-cancel', title: 'Cancel image build', risk: 'change', params: [P.hash12], timeoutMs: 180_000, display: (a) => `sudo -n ${HELPER_PATH} build-cancel ${a[0]}  (→ systemctl stop baron-build-${a[0]}; temporary files removed)`, helper: H('build-cancel') });
+export const OP_H_BUILDER_PRUNE = hop({ id: 'helper.builder-prune', title: 'Clear the build cache', risk: 'destructive', params: [], timeoutMs: 660_000, display: () => `sudo -n ${HELPER_PATH} builder-prune  (→ docker buildx prune --builder baron-builder --all --force; images are kept)`, helper: H('builder-prune') });
+
 /** Read-only integrity probe (as the SSH user). */
 export const OP_HELPER_PROBE = op({
   id: 'helper.probe',
@@ -611,7 +643,7 @@ export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
     OP_CONTAINER_RM, OP_IMAGE_RM, OP_NETWORK_RM, OP_VOLUME_RM,
     OP_H_VERSION, OP_H_DOCKER_INFO, OP_H_INVENTORY, OP_H_EVENTS, OP_H_LOGS, OP_H_IMAGETOOLS, OP_H_AUDIT_TAIL,
     OP_H_CONTAINER_START, OP_H_CONTAINER_STOP, OP_H_CONTAINER_RESTART, OP_H_CONTAINER_RM, OP_H_IMAGE_RM, OP_H_NETWORK_RM,
-    OP_H_VOLUME_RM, OP_H_EXEC_SHELL,
+    OP_H_VOLUME_RM, OP_H_EXEC_SHELL, OP_H_BUILD_START, OP_H_BUILD_STATUS, OP_H_BUILD_LOG, OP_H_BUILD_CANCEL, OP_H_BUILDER_PRUNE,
     OP_HELPER_PROBE, OP_HELPER_INSTALL, OP_HELPER_REMOVE, OP_BUILDER_RESOLVE_H,
   ].map((o) => [o.id, o]),
 );

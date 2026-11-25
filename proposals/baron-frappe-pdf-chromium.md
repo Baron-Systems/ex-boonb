@@ -5,9 +5,9 @@ Status: **prepared for review — NOT pushed, NOT merged.**
 | | |
 |---|---|
 | Base | `Baron-Systems/frappe` `version-16+` @ `c0d0425d871958beac117dde17f16e5fa6730f83` |
-| Local branch | `baron/pdf-chromium` (scratch clone), commit `58ad616` |
-| Patch file | `proposals/baron-frappe-pdf-chromium.patch` (sha256 `f51074d770a712b8f9d717721762c75e95c52f51f164c4774205f9a0dce2d4f8`) |
-| Size | 5 files, +110 / −10 (incl. new test file) |
+| Local branch | `baron/pdf-chromium` (scratch clone), 5 commits `58ad616` … `d8b0ff9` |
+| Patch file | `proposals/baron-frappe-pdf-chromium.patch` = `git diff c0d0425d..d8b0ff9` (sha256 `f2b908c570b418ab346b2d0b4cd69a5c4352348ca7c35febb6167e855a25364a`) |
+| Size | 9 files, +224 / −16 (incl. tests) |
 | Independent of | the version patch (16.23.0 → 16.19.0); both apply cleanly on the same base |
 
 ## Problem (verified in the source)
@@ -62,7 +62,22 @@ Baron ERP (`trade` @ `1e2ff9a9`) has no other PDF entry point: grep for `get_pdf
    - `get_pdf` uses Chromium and never calls pdfkit when wkhtmltopdf is absent;
    - no download for a missing configured path or a missing install.
 
-Verified here so far: the patch compiles (`py_compile`). It has **not been run** yet; that needs a site, which is the Phase 4d isolated environment.
+Phase 4d ran the patch on a real site (see "Fixes found by testing" and "Results" below).
+
+## Fixes found by testing (commits 2–5)
+
+The first version (`58ad616`) generated PDFs, but the matrix below found five real defects in the Chromium path. All five
+already existed upstream; wkhtmltopdf had been hiding them.
+
+| Commit | Defect | Fix |
+|---|---|---|
+| `cec119e` | No page numbers in Chromium header/footer: `clone_and_update()` is defined only by print_designer's JS | defined in `chrome_pdf_header_footer.html` (only when print_designer has not defined it): one header/footer copy per page, filling `.page`/`.frompage`/`.topage` (and `page_info_*`); test |
+| `69d4853` | Body-only Chromium PDFs ignored `password` and `output` (bulk print merged nothing; password not applied) | `pdf_merge` returns or appends body-only output and encrypts when a password is given; test |
+| `14b3d73` | `orientation: Landscape` ignored (always portrait). Chromium processes outlived their worker (orphans) | landscape swaps the page size; Linux: Chromium is started with `setpriv --pdeathsig TERM` so it ends with its parent; test |
+| `d8b0ff9` | Letter head header hidden and footer shrunk: the template used a negative margin on `.letter-head`/`.letter-head-footer`, and screen vs print padding differed | no negative margins; body padding 0; one 1 mm `.wrapper` padding in all media |
+
+Zombie Chromium processes in containers whose PID 1 does not reap children are prevented by the image itself: Baron
+images run `tini` as PID 1 (Phase 4d template).
 
 ## Known limits and follow-ups (for review)
 
@@ -93,3 +108,26 @@ The smoke test runs **without internet access**, so any download attempt fails v
 | Regression | On an image that *does* include wkhtmltopdf (control), behaviour is unchanged |
 
 Fonts for the image (part of 4d, not this patch): Debian `fonts-noto-core` (includes Noto Naskh Arabic / Noto Sans Arabic) and `fonts-dejavu-core`. The versions are recorded in the build manifest.
+
+## Results (Phase 4d smoke test, test VM, offline, 2026-11-25) — deferred: the user applies the change after the project
+
+The test-only overlay image was `baron/frappe:<hash12>` with this patch (`d8b0ff9`). The site ran with Baron ERP and
+had no internet access.
+
+| Check | Result |
+|---|---|
+| Engine | `chrome`; no wkhtmltopdf; `/usr/bin/chromium` (Debian 156); no `<bench>/chromium` before or after |
+| Standard format, 60-item invoice | 4 pages. On every page: header, document number, "Page X of Y". Private letter-head image present |
+| Custom Jinja RTL format | Arabic title and customer extracted; `NotoNaskhArabic` embedded |
+| Bulk print (3 invoices) | 4 + 1 + 1 = 6 pages merged |
+| Email attachment (`attach_print`) | valid PDF |
+| Report export (landscape) | 842 × 596 pt |
+| Page sizes | A4 596 × 842, Letter 613 × 791 |
+| Password | encrypted. The wrong password fails; the right one opens it; Arabic text readable |
+| Statement of Accounts | portrait: 1 PDF; landscape: 1 PDF (landscape) |
+| Chromium after the jobs | 0 processes, 0 zombies (`tini` as PID 1) |
+| Chromium peak memory | ~1.2 GB for one worker process |
+
+Observation: the PDF generator logs "Attempted Unauthorized File Access" for `favicon.ico` and for the original `src`
+of the private letter-head image. That image is already inlined, so it does appear in the PDF; the blocked request is
+only log noise and could be suppressed in a later revision.

@@ -39,3 +39,17 @@ Source analysed: Baron-Systems/frappe `version-16+` at c0d0425 (+ local patch co
 The restore flow must read the backup header version and compare it with the target framework version *before* running
 `bench restore`; when it is a "downgrade", explain why (for this case: label correction, same code base) and require
 explicit confirmation before passing `--force`. Never pass `--force` silently.
+
+## Results of the Phase 4d isolated test (test VM only, 2026-11-25) — deferred: the user applies the change after the project
+
+Image `baron/frappe:<hash12>` (16.23.0) + this patch applied in a test-only overlay image, same site and data, offline:
+
+| Step | Result |
+|---|---|
+| `frappe.__version__` in the overlay | 16.19.0 |
+| `migrate` of the site created on 16.23.0 (with 3 submitted invoices) | rc 0; Installed Applications frappe = 16.19.0; invoices = 3; erpnext 16.20.1 |
+| Restore of a 16.23.0 backup without `--force` | downgrade prompt → "Aborted!" (rc 1), as predicted |
+| Same restore with `--force` | rc 0 |
+| Baron apps' minimum Frappe | Baron ERP `trade`: `frappe >=16.0.0,<17.0.0` → unaffected (the only confirmed Baron app) |
+
+Items 4 (backup after the fix, restore without prompt) and file checksums were not part of this run.

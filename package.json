@@ -2,7 +2,7 @@
   "name": "baron-frappe-manager",
   "displayName": "Baron Frappe Manager",
   "description": "Private tool to manage Frappe sites on remote Docker VPS servers over SSH.",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "publisher": "baron-systems",
   "private": true,
   "license": "SEE LICENSE IN LICENSE.txt",
@@ -363,6 +363,36 @@
         "title": "Remove Baron Helper…",
         "category": "Baron",
         "icon": "$(trash)"
+      },
+      {
+        "command": "baron.profiles.buildImage",
+        "title": "Build Image…",
+        "category": "Baron",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "baron.profiles.buildStatus",
+        "title": "Show Image / Build Status",
+        "category": "Baron",
+        "icon": "$(info)"
+      },
+      {
+        "command": "baron.profiles.buildLog",
+        "title": "Show Build Log",
+        "category": "Baron",
+        "icon": "$(output)"
+      },
+      {
+        "command": "baron.profiles.cancelBuild",
+        "title": "Cancel Image Build…",
+        "category": "Baron",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "baron.builder.prune",
+        "title": "Clear Build Cache…",
+        "category": "Baron",
+        "icon": "$(trash)"
       }
     ],
     "menus": {
@@ -693,6 +723,36 @@
           "command": "baron.helper.remove",
           "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
           "group": "9_danger@2"
+        },
+        {
+          "command": "baron.profiles.buildImage",
+          "when": "view == baron.servers && viewItem == profile",
+          "group": "inline@2"
+        },
+        {
+          "command": "baron.profiles.buildImage",
+          "when": "view == baron.servers && viewItem == profile",
+          "group": "2_image@1"
+        },
+        {
+          "command": "baron.profiles.buildStatus",
+          "when": "view == baron.servers && viewItem == profile",
+          "group": "2_image@2"
+        },
+        {
+          "command": "baron.profiles.buildLog",
+          "when": "view == baron.servers && viewItem == profile",
+          "group": "2_image@3"
+        },
+        {
+          "command": "baron.profiles.cancelBuild",
+          "when": "view == baron.servers && viewItem == profile",
+          "group": "2_image@4"
+        },
+        {
+          "command": "baron.builder.prune",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "3_tools@4"
         }
       ],
       "editor/title": [
@@ -873,6 +933,18 @@
           "default": "https://registry.npmjs.org",
           "scope": "application",
           "markdownDescription": "npm-compatible registry used when building images (from Phase 4d). `https://` only, no credentials. Application-scoped."
+        },
+        "baron.sources.debianMirror": {
+          "type": "string",
+          "default": "https://deb.debian.org/debian",
+          "scope": "application",
+          "markdownDescription": "Debian archive mirror used inside image builds (Phase 4d). `https://` only, no credentials. Security updates come from `<mirror>-security`. Application-scoped."
+        },
+        "baron.sources.buildkitImage": {
+          "type": "string",
+          "default": "docker.io/moby/buildkit:buildx-stable-1",
+          "scope": "application",
+          "markdownDescription": "BuildKit image for Baron's dedicated builder (Phase 4d), as `<registry>/<name>:<tag>`. Baron resolves and pins its digest when the builder is created. Application-scoped."
         }
       }
     }
@@ -886,13 +958,14 @@
     "test:unit": "npm run compile-tests && mocha --ui tdd \"out/test/unit/**/*.test.js\"",
     "test:integration": "npm run build && npm run compile-tests && node out/test/integration/runTests.js",
     "test": "npm run test:unit && npm run test:integration",
-    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-frappe-manager-0.5.2-4d0.vsix",
+    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-frappe-manager-0.6.0-4d.vsix",
     "test:vm": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm. node out/test/integration/runTests.js",
     "test:vm4a": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4a node out/test/integration/runTests.js",
     "test:vm4b": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4b node out/test/integration/runTests.js",
     "test:vm4c": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4c node out/test/integration/runTests.js",
     "test:helper": "python3 -m unittest discover -s test/helper",
-    "test:vm4d0": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4d0 node out/test/integration/runTests.js"
+    "test:vm4d0": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4d0 node out/test/integration/runTests.js",
+    "test:vm4d": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4d. node out/test/integration/runTests.js"
   },
   "devDependencies": {
     "@eslint/js": "9.14.0",

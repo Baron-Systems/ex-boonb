@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { BaronApi } from '../../src/extension';
+import { HELPER_VERSION } from '../../src/helper/helperSource.generated';
 import { sudoersFor } from '../../src/helper/scripts';
 import { ScriptedPrompter } from './scripted';
 
@@ -182,7 +183,7 @@ async function until(cond: () => boolean | Promise<boolean>, ms: number, what: s
     await vscode.commands.executeCommand('baron.helper.install', sid);
     const after = api.helper.get(sid)!;
     assert.equal(after.state, 'helper-verified');
-    assert.equal(after.version, '1.2.0');
+    assert.equal(after.version, HELPER_VERSION);
     assert.match(root('baron-test-docker', 'ls /etc/baron/approval.json 2>&1 || true'), /No such file/);
     notes.push(`2b 0.5.1 → ${st.state} ("${st.problems[0]}"); install → ${after.version} verified; approval.json removed`);
   });

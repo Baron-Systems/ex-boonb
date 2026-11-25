@@ -20,6 +20,10 @@ export interface BuildSources {
   pypiIndexUrl: string;
   /** npm-compatible registry used for JavaScript dependencies when building images. */
   npmRegistry: string;
+  /** Debian archive mirror (same layout as deb.debian.org/debian; security updates from `<mirror>-security`). */
+  debianMirror: string;
+  /** BuildKit image for Baron's dedicated builder (`<registry>/<name>:<tag>`; Baron pins its digest when creating the builder). */
+  buildkitImage: string;
 }
 
 export const DEFAULT_SOURCES: Readonly<BuildSources> = {
@@ -27,9 +31,14 @@ export const DEFAULT_SOURCES: Readonly<BuildSources> = {
   nodeDistUrl: 'https://nodejs.org/dist',
   pypiIndexUrl: 'https://pypi.org/simple',
   npmRegistry: 'https://registry.npmjs.org',
+  debianMirror: 'https://deb.debian.org/debian',
+  buildkitImage: 'docker.io/moby/buildkit:buildx-stable-1',
 };
 
-export const SOURCE_KEYS = ['imageRegistry', 'nodeDistUrl', 'pypiIndexUrl', 'npmRegistry'] as const;
+export const SOURCE_KEYS = ['imageRegistry', 'nodeDistUrl', 'pypiIndexUrl', 'npmRegistry', 'debianMirror', 'buildkitImage'] as const;
+
+/** `<registry>/<path>:<tag>` (Docker reference subset; no digest, no credentials). */
+export const IMAGE_REF_RE = /^(?=.{1,250}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)+:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 
 /** host[:port][/path...] — lowercase, Docker reference grammar subset. No scheme, no tag, no credentials. */
 export const IMAGE_REGISTRY_RE = /^(?=.{1,200}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$/;
@@ -54,6 +63,8 @@ const LABELS: Record<keyof BuildSources, string> = {
   nodeDistUrl: 'baron.sources.nodeDistUrl',
   pypiIndexUrl: 'baron.sources.pypiIndexUrl',
   npmRegistry: 'baron.sources.npmRegistry',
+  debianMirror: 'baron.sources.debianMirror',
+  buildkitImage: 'baron.sources.buildkitImage',
 };
 
 /** Reads `baron.sources.*`. Unset/empty → default. Set but invalid → reported in `errors` (and the default is NOT used). */
@@ -66,9 +77,14 @@ export function readSources(get: <T>(key: string) => T | undefined): { sources: 
       continue;
     }
     const v = raw.trim().replace(/\/+$/, '');
-    const err = k === 'imageRegistry' ? checkImageRegistry(v) : checkHttpsSource(LABELS[k], v);
+    const err =
+      k === 'imageRegistry'
+        ? checkImageRegistry(v)
+        : k === 'buildkitImage'
+          ? IMAGE_REF_RE.test(v) ? undefined : 'BuildKit image: <registry>/<name>:<tag>, lowercase, without digest or credentials.'
+          : checkHttpsSource(LABELS[k], v);
     if (err) {
-      errors.push(k === 'imageRegistry' ? `${LABELS[k]}: ${err}` : err);
+      errors.push(k === 'imageRegistry' || k === 'buildkitImage' ? `${LABELS[k]}: ${err}` : err);
     } else {
       sources[k] = v;
     }

@@ -6,8 +6,8 @@ id git >/dev/null 2>&1 || useradd -m -d /srv/git -s /usr/bin/git-shell git
 install -d -o git -g git -m 0700 /srv/git/.ssh
 install -o git -g git -m 0600 /dev/null /srv/git/.ssh/authorized_keys
 
-mkrepo() { # name pkg_dir required_apps(json-ish) extra_branch(0/1) [frappe_dep] [requires_python]
-  local name=$1 pkg=$2 req=$3 dev=$4 fdep=${5:->=16.0.0,<17.0.0} rpy=${6:->=3.14,<3.15} w
+mkrepo() { # name pkg_dir required_apps(json-ish) extra_branch(0/1) [frappe_dep] [requires_python] [buildable(0/1)]
+  local name=$1 pkg=$2 req=$3 dev=$4 fdep=${5:->=16.0.0,<17.0.0} rpy=${6:->=3.14,<3.15} bld=${7:-0} w
   rm -rf "/srv/git/$name.git"
   w=$(mktemp -d)
   cd "$w"
@@ -18,6 +18,10 @@ mkrepo() { # name pkg_dir required_apps(json-ish) extra_branch(0/1) [frappe_dep]
   printf 'app_name = "%s"\napp_title = "Test %s"\nrequired_apps = [%s]\n' "$pkg" "$pkg" "$req" > "$pkg/hooks.py"
   printf 'Test\n' > "$pkg/modules.txt"
   printf '[project]\nname = "%s"\nrequires-python = "%s"\n\n[tool.bench.frappe-dependencies]\nfrappe = "%s"\n' "$pkg" "$rpy" "$fdep" > pyproject.toml
+  if [ "$bld" = 1 ]; then # installable with pip (Phase 4d image builds)
+    printf '[build-system]\nrequires = ["setuptools>=68"]\nbuild-backend = "setuptools.build_meta"\n\n[project]\nname = "%s"\nversion = "1.0.0"\nrequires-python = "%s"\n\n[tool.setuptools]\npackages = ["%s"]\n\n[tool.bench.frappe-dependencies]\nfrappe = "%s"\n' "$pkg" "$rpy" "$pkg" "$fdep" > pyproject.toml
+    printf 'Baron Private\n' > "$pkg/modules.txt"; mkdir -p "$pkg/baron_private"; : > "$pkg/baron_private/__init__.py"
+  fi
   git add -A; git commit -qm "initial"
   printf '# v2\n' >> README.md; git add -A; git commit -qm "second on main"
   if [ "$dev" = 1 ]; then git checkout -qb dev; printf '# dev\n' >> README.md; git add -A; git commit -qm "dev only"; git checkout -q main; fi
@@ -36,4 +40,5 @@ mkrepo cyc_a cyc_a '"frappe", "cyc_b"' 0
 mkrepo cyc_b cyc_b '"frappe", "cyc_a"' 0
 # Local stand-in for an ERP variant that needs a NEWER framework (package "erpnext", frappe >=16.60.0): no external repository.
 mkrepo erp_upstream erpnext '"frappe"' 0 '>=16.60.0,<17.0.0'
+mkrepo private_build private_build '"frappe"' 0 '>=16.0.0,<17.0.0' '>=3.14,<3.15' 1
 echo "git server ready: $(ls /srv/git | tr '\n' ' ')"

@@ -59,6 +59,8 @@ import { ServerStore } from './core/config/serverStore';
 import { readSettings } from './core/config/settings';
 import { readSources } from './core/config/sources';
 import { describeAccess, HelperService } from './helper/HelperService';
+import { BuildService } from './build/BuildService';
+import { buildImage, cancelBuild, pruneBuilder, showBuildLog, showBuildStatus } from './commands/buildCommands';
 import { Logger } from './core/logger';
 import { Redactor } from './core/redactor';
 import { PreflightService } from './preflight/PreflightService';
@@ -97,6 +99,7 @@ export interface BaronApi {
   appsTree: AppsTreeProvider;
   profiles: ProfileService;
   helper: HelperService;
+  build: BuildService;
   commandIds: readonly string[];
   setPrompter(p: Prompter | undefined): void;
 }
@@ -188,11 +191,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
   const docker = new DockerService(store, connections, gate, logger, () => settings().monitorIntervalSec, helper);
   dockerRef = docker;
   const logs = new LogManager(connections, logger, (id) => helper.readVia(id));
+  const build = new BuildService(store, connections, gate, helper, logger, () => readSources((key) => vscode.workspace.getConfiguration('baron').get(key)));
   const docs = new DocProvider();
   const jobs = new JobMonitor(connections, logger, storageDir);
   const jobOutput = vscode.window.createOutputChannel('Baron Jobs');
+  const buildOutput = vscode.window.createOutputChannel('Baron Build');
   context.subscriptions.push(
     jobOutput,
+    buildOutput,
     logs,
     docs,
     vscode.workspace.registerTextDocumentContentProvider(LOG_SCHEME, logs),
@@ -356,6 +362,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     prompter,
     syncKnownHosts: () => connections.syncKnownHosts(),
   };
+  const buildDeps = { servers: store, profiles, build, docs, prompter, output: buildOutput, syncKnownHosts: () => connections.syncKnownHosts() };
   const sidArg = (arg: unknown) => {
     const a = arg as { serverId?: string; p?: { id?: string } } | undefined;
     return a?.p?.id ? { serverId: a.serverId, profileId: a.p.id } : arg;
@@ -399,6 +406,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     registry.add({ id: 'baron.jobs.show', handler: (arg) => showJobs(deps, arg) }),
     registry.add({ id: 'baron.audit.show', handler: () => showAudit(deps) }),
     registry.add({ id: 'baron.profiles.new', handler: (arg) => newProfile(profileDeps, arg) }),
+    registry.add({ id: 'baron.profiles.buildImage', handler: (arg) => buildImage(buildDeps, arg) }),
+    registry.add({ id: 'baron.profiles.buildStatus', handler: (arg) => showBuildStatus(buildDeps, arg) }),
+    registry.add({ id: 'baron.profiles.buildLog', handler: (arg) => showBuildLog(buildDeps, arg) }),
+    registry.add({ id: 'baron.profiles.cancelBuild', handler: (arg) => cancelBuild(buildDeps, arg) }),
+    registry.add({ id: 'baron.builder.prune', handler: (arg) => pruneBuilder(buildDeps, (arg as { serverId?: string })?.serverId ? arg : { serverId: (arg as { id?: string })?.id ?? (typeof arg === 'string' ? arg : undefined) }) }),
     registry.add({ id: 'baron.profiles.show', handler: (arg) => showProfile(profileDeps, sidArg(arg)) }),
     registry.add({ id: 'baron.profiles.validate', handler: (arg) => validateProfile(profileDeps, sidArg(arg)) }),
     registry.add({ id: 'baron.profiles.newRevision', handler: (arg) => newRevision(profileDeps, sidArg(arg)) }),
@@ -556,6 +568,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     appsTree,
     profiles,
     helper,
+    build,
     commandIds: registry.registeredIds,
     setPrompter: (p) => {
       prompterOverride = p;

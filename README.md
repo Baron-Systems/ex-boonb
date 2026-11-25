@@ -3,7 +3,7 @@
 إضافة VS Code خاصة لإدارة سيرفرات VPS تعمل بـ Docker ونشر مواقع Frappe عليها عبر SSH.
 لا تعتمد على أي خدمة خارجية أو SaaS أو rtCamp، وليست منشورة على Marketplace.
 
-> **الحالة الحالية: Phase 3 (إدارة Docker).** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
+> **الحالة الحالية: Phase 4d (بناء صور Frappe على السيرفر).** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
 > وتدير الحاويات والموارد. **كل عملية تغيّر السيرفر** تعرض الأمر والهدف ودرجة الخطورة والأثر، ولا تُنفَّذ إلا بموافقتك الصريحة.
 
 ## ما يعمل الآن
@@ -90,9 +90,29 @@
 - **الأوامر:** `Install / Upgrade Baron Helper…` و `Check Docker Access` و `Show Server Audit Log` و `Remove Baron Helper…`.
 - المرجع الكامل في الملف `docs/baron-helper.md` في المستودع.
 
+### Phase 4d: بناء صورة Frappe على السيرفر
+
+- **مصدر البناء:** Profile محفوظ (المراجعة الأخيرة أو مراجعة محددة) ← `Build Image…` من القائمة اليمنى للـ Profile.
+- **ما يفعله السيرفر عبر الأداة:**
+  - يتحقق من المراجعة.
+  - يجلب الـ commits المثبتة (مع deploy key للتطبيقات الخاصة).
+  - يولّد الـ Dockerfile من قالبه الخاص.
+  - يبني `baron/frappe:<hash12>` على builder مخصص وشبكة بناء مقيّدة.
+  - يتحقق من الصورة ويكتب manifest.
+- **إعادة الاستخدام:** إن وُجدت الصورة نفسها تُستخدم فورًا.
+- **أثناء البناء:** يعمل في وحدة systemd على السيرفر، فإغلاق VS Code أو انقطاع SSH لا يوقفه. السجل الحي في قناة Output باسم «Baron Build».
+- **الأوامر:** `Build Image…` و `Show Image / Build Status` و `Show Build Log` و `Cancel Image Build…` و `Clear Build Cache…` (بتأكيد مكتوب).
+- **الصورة:**
+  - Python 3.14 داخل الصورة، بلا `bench` CLI.
+  - Chromium من Debian مع خطوط عربية، بلا wkhtmltopdf.
+  - مستخدم غير root، و `tini` كـ PID 1.
+  - بلا compilers.
+- **شبكة البناء:** الإنترنت العام فقط. العناوين الخاصة و metadata السحابة والسيرفر نفسه ممنوعة، وكذلك IPv6.
+- التفاصيل في الملفين `docs/image-build.md` و `docs/baron-helper.md` في المستودع.
+
 ### الأوامر (`Ctrl+Shift+P` ← `Baron:`)
 
-`Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
+`Build Image…` · `Show Image / Build Status` · `Show Build Log` · `Cancel Image Build…` · `Clear Build Cache…` · `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
 
 أوامر الحاويات والموارد (Start، Stop، Restart، Logs، Shell، Remove) تظهر في القائمة اليمنى لكل عنصر في الشجرة حسب حالته. أوامر الـ Log (Filter، Stop، Save) تظهر في شريط عنوان مستند الـ Log.
 
@@ -114,6 +134,8 @@
 | `baron.sources.nodeDistUrl` | `https://nodejs.org/dist` | مصدر Node (نفس بنية nodejs.org/dist)، مع التحقق بـ SHA256 دائمًا |
 | `baron.sources.pypiIndexUrl` | `https://pypi.org/simple` | فهرس Python للبناء (يُستخدم من Phase 4d) |
 | `baron.sources.npmRegistry` | `https://registry.npmjs.org` | مستودع npm للبناء (يُستخدم من Phase 4d) |
+| `baron.sources.debianMirror` | `https://deb.debian.org/debian` | mirror لـ Debian داخل الصورة (التحديثات الأمنية من `<mirror>-security`) |
+| `baron.sources.buildkitImage` | `docker.io/moby/buildkit:buildx-stable-1` | صورة BuildKit للـ builder المخصص (digest يُثبّت عند الإنشاء) |
 
 إعدادات `baron.sources.*`:
 - على مستوى التطبيق فقط، فلا يستطيع أي workspace أو مستودع تغيير مصادر البناء.
@@ -121,6 +143,7 @@
 - القيمة غير الصالحة **خطأ صريح**، ولا يحدث رجوع صامت إلى Docker Hub.
 - هوية الـ Profile مبنية على المحتوى (digest وSHA256)، فالـ mirror الأمين يعطي نفس الـ hash.
 - Baron لا يخزّن بيانات دخول أي Registry.
+- المصدر الخاص على عنوان داخلي (مثل `10.x` أو `192.168.x`) مسموح للبناء على ذلك العنوان والمنفذ فقط. لا يُقبل مصدر يشير إلى loopback أو metadata أو السيرفر نفسه.
 
 ## الأمان والتخزين
 
@@ -194,6 +217,9 @@ npm run test:vm                 # 17 اختبارًا: Docker حقيقي، وت�
 npm run test:vm4a               # 13 اختبارًا: تهيئة السيرفر وحالة Baron (الآلة النظيفة)
 npm run test:vm4b               # 14 اختبارًا: Deploy Keys و git.check (خادم Git خاص على الآلة الأولى)
 npm run test:vm4c               # Framework Profiles (الآلة الأولى: Docker + خادم Git)
+npm run test:vm4d0              # Baron Helper (الآلة الأولى، و 22.04 إن وُجدت)
+test/vm/baron-vms.sh create-build && test/vm/baron-vms.sh reset baron-test-build
+npm run test:vm4d               # بناء الصور: آلة البناء baron-test-build (8 GB / 4 CPU / 80 GB)
 test/vm/baron-vms.sh destroy    # حذف الآلتين (يطلب تأكيدًا)
 ```
 

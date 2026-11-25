@@ -1,4 +1,4 @@
-# baron-helper — reference (0.5.2-4d0, helper 1.2.0, policy 3)
+# baron-helper — reference (0.6.0-4d, helper 1.3.0, policy 4)
 
 The **only** way the Baron SSH account reaches Docker on a managed server. Source: `helper/baron-helper.py` (Python ≥ 3.10,
 standard library only). The extension embeds the exact source and its sha256 (`src/helper/helperSource.generated.ts`).
@@ -32,7 +32,9 @@ privileged or host-namespace containers, and no user-supplied Dockerfile, compos
 | `/etc/baron/docker-config/` | root:root | 0700 | **must stay empty** (checked on every call; any content → the helper refuses to run) |
 | `/etc/sudoers.d/baron-helper` | root:root | 0440 | the rule below (validated with `visudo -cf` before install) |
 | `/var/log/baron/helper.jsonl` | root:root | 0600 | append-only audit (logrotate weekly, 12 kept) |
-| `/run/baron-helper/dockercfg/` | root | 0700 | per-call empty Docker configs of `imagetools-inspect` (tmpfs; removed after use) |
+| `/run/baron-helper/dockercfg/` | root | 0700 | per-call / per-build empty Docker configs for `imagetools-inspect`, builds and `builder-prune` (tmpfs; removed after use, also after failure or cancellation) |
+| `/var/lib/baron/build/<hash12>/` | root | 0700 | per build: `status.json`, `build.log`, rendered `Dockerfile`, `manifest.json`. Sources, key copies and `spec.json` are removed after success, failure and cancellation |
+| `/var/lib/baron/buildx/` | root | 0700 | buildx state of the dedicated builder (`BUILDX_CONFIG`) — keeps `docker-config` empty |
 
 The installation removes `/etc/baron/approval.json` left by 0.5.0/0.5.1.
 
@@ -63,16 +65,18 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
   or extra arguments → exit 64.
 - **Docker execution.** Docker runs as `/usr/bin/docker` with an argv list (never a shell). The environment is
   **rebuilt**: `PATH=/usr/sbin:/usr/bin:/sbin:/bin`, `DOCKER_CONFIG=/etc/baron/docker-config` (empty), `LC_ALL=C`,
-  `HOME=/root`. `imagetools-inspect` uses a fresh empty per-call `DOCKER_CONFIG` that is removed afterwards.
+  `HOME=/root`. `imagetools-inspect`, every build and `builder-prune` use a fresh empty per-call `DOCKER_CONFIG` that is
+  removed afterwards (buildx writes state such as `.token_seed` into its config directory; `/etc/baron/docker-config`
+  must stay empty).
 - **Self-check on every call.** The program, config and their directories must be root-owned, not group/other
   writable, and not symlinks; `docker-config` 0700 **and empty**; `/usr/bin/docker` root-owned and not group/other
   writable. The caller's `SUDO_UID` must equal the configured uid.
 - **Limits.** Reads time out after 30 s, changes after 120 s, streams after 12 h at most. Output is capped at 16 MiB.
 - **Exit codes.** 0 ok · 64 invalid request · 65 policy refusal · 69 Docker unavailable · 70 internal/integrity · 75 busy.
 
-## Allowed operations (15)
+## Allowed operations (20 + 1 internal)
 
-### Read — 7
+### Read — 9
 
 | Verb | Arguments | Docker argv |
 |---|---|---|
@@ -83,8 +87,10 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `logs` | `<id>` `<tail>` `[--since <s>]` `[--follow]` | `logs --timestamps --tail <tail> [--since <s>] [--follow] -- <id>` (stream when `--follow`) |
 | `imagetools-inspect` | `<registry-prefix>` `<logical-image>` | `buildx imagetools inspect <prefix>/<image> --format {{.Manifest.Digest}}` (per-call empty config; cloud-metadata names and obfuscated IP forms refused) |
 | `audit-tail` | `<n>` | – (last n audit records) |
+| `build-status` | `<hash12>` | – (status, unit state, manifest of a build) |
+| `build-log` | `<hash12>` `[--follow]` | – (the build log; follows until the build ends) |
 
-### Change / destructive (UI approval in the extension) — 8
+### Change / destructive (UI approval in the extension) — 11
 
 | Verb | Risk | Arguments | Docker argv | Checks |
 |---|---|---|---|---|
@@ -96,11 +102,17 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `network-rm` | destructive | `<id>` | `network rm -- <id>` | predefined `bridge`/`host`/`none` refused |
 | `volume-rm` | destructive | `<name>` | `volume rm -- <name>` | never `--force` |
 | `exec-shell` | change | `<id>` `[--user frappe]` | `exec -it [--user frappe] -- <id> /bin/sh -c '<fixed: bash if present, else sh>'` | running, exact id, **exec policy** |
+| `build-start` | change | `<profile>` `<rev>` `<registry>` `<nodeDist>` `<pypi>` `<npm>` `<debian>` `<buildkitImage>` | – (starts the systemd unit `baron-build-<hash12>` running `build-run`) | saved revision verified; image exists → reused; disk ≥ 15 GiB and RAM ≥ 1.5 GiB; source hosts checked (below) |
+| `build-cancel` | change | `<hash12>` | `systemctl stop baron-build-<hash12>` (KillMode=mixed: the whole cgroup) | temporary files removed |
+| `builder-prune` | destructive | – | `buildx prune --builder baron-builder --all --force` | images and manifests are kept; never automatic |
+
+**Internal:** `build-run <hash12>` runs only inside the unit started by `build-start` (refused when called through sudo, i.e. with
+`SUDO_UID`, or outside systemd). See "Image builds" below.
 
 **Not available in any form:** `run`, `create`, `cp`, `commit`, `export`, `import`, `load`, `save`, `push`, `pull`,
-`tag`, `build`, `compose`, `plugin`, `swarm`, `service`, `secret`, `context`, `system prune`, `update`, `network create/connect`,
-`exec` with an arbitrary command, and any caller-supplied Docker flag. Build verbs (4d) and compose/site verbs (4e) are
-reserved and will be added only with their own approval.
+`tag`, `build` with a caller-supplied Dockerfile/context/flag, `compose`, `plugin`, `swarm`, `service`, `secret`, `context`,
+`system prune`, `update`, `network create/connect`, `exec` with an arbitrary command, and any caller-supplied Docker flag.
+Compose/site verbs (4e) are reserved and will be added only with their own approval.
 
 ## Argument grammar
 
@@ -115,6 +127,11 @@ reserved and will be added only with their own approval.
 | `<logical-image>` | `python:[0-9]{1,2}.[0-9]{1,2}-slim-trixie` |
 | `<n>` | `[1-9][0-9]{0,3}` |
 | `--user` | `frappe` only |
+| `<profile>` | `p-[a-z0-9][a-z0-9-]{1,38}[a-z0-9]` (an existing profile directory) |
+| `<rev>` | `[1-9][0-9]{0,5}` |
+| `<hash12>` | `[0-9a-f]{12}` |
+| `<nodeDist>` `<pypi>` `<npm>` `<debian>` | `https://host[:port][/path]`, no credentials, query or fragment |
+| `<buildkitImage>` | `registry/path:tag` (lowercase registry, no digest) |
 
 ## Exec policy
 
@@ -133,8 +150,9 @@ A shell is refused (exit 65, with the reason) in a container that:
 
 | Someone has | Result |
 |---|---|
-| SSH access to `baron` (a developer) | the 15 fixed operations, each confirmed in their extension; no root, no `docker run`, no privileged/host shells |
-| Shell as `baron` without the extension | the same 15 operations by calling the helper directly — nothing more (no confirmation dialog, but still audited on the server) |
+| SSH access to `baron` (a developer) | the 20 fixed operations, each confirmed in their extension; no root, no `docker run`, no privileged/host shells |
+| Shell as `baron` without the extension | the same 20 operations by calling the helper directly — nothing more (no confirmation dialog, but still audited on the server) |
+| Write access to a repository used in a profile | its code runs only inside BuildKit build containers, on the restricted build network (below) — never on the host |
 | Root on the server | out of scope |
 | Tampered helper / config / sudoers / group / docker-config | detected on connect (sha256, owners, modes, symlinks, `sudo -n -l`, groups, socket mode) → read-only, never auto-repaired; the helper itself refuses to run; "Install Baron Helper" (sudo password) rewrites Baron's files |
 | Unrestricted `NOPASSWD: ALL` or other passwordless rules of the account | reported as a persistent warning |
@@ -147,13 +165,95 @@ extension keeps its own local audit log. Use one SSH key per developer so access
 | State | Condition | Allowed |
 |---|---|---|
 | `helper-verified` | every integrity check passes | all operations above |
-| `helper-outdated` | a genuine previous release (exact known checksum: 1.0.0, 1.1.0) | read-only via the docker group if still a member, else nothing; offer upgrade |
+| `helper-outdated` | a genuine previous release (exact known checksum: 1.0.0, 1.1.0, 1.2.0) | read-only via the docker group if still a member, else nothing; offer upgrade |
 | `legacy-group` | no helper, account in the docker group | **read-only**: inventory, live events, logs, preflight, builder resolution |
 | `helper-integrity-failed` | helper present, any check fails | read-only via the docker group if still a member, else nothing |
 | `none` | no helper, not in the docker group | nothing; offer "Install Baron Helper…" |
 
 The restriction is enforced in the operation layer, before any confirmation is shown. Baron never installs the helper
 silently and never falls back to direct Docker access.
+
+## Image builds (Phase 4d)
+
+Only from a **saved profile revision** (`/opt/baron/profiles/<id>/rev-N.json`, Phase 4c). The helper:
+
+1. **Verifies** the revision again (schema, every field's grammar, the sha256 of its hash input). Only Python 3.14 and amd64
+   are accepted (what the template supports).
+2. **Fetches** each repository itself, as root, at the exact pinned commit, into `/var/lib/baron/build/<hash12>/src/apps/<name>`.
+   - Git runs isolated: no system or global config, a fixed `known_hosts`, and no prompts.
+   - Private apps use a **copy** of their deploy key (4b), which is deleted right after the fetch.
+   - Nothing from the developer's computer is used.
+3. **Renders the Dockerfile** from its own embedded template (`baron-builder/1`). A Dockerfile is never accepted from a
+   developer or a repository. The template uses:
+   - the base image pinned by the profile's digest;
+   - the Node tarball checked against the profile's sha256;
+   - pip, npm and Debian from the given sources;
+   - no `bench` CLI (`python -m frappe.utils.bench_helper frappe build --production`);
+   - a runtime stage without compilers: user `frappe` (1000), Debian Chromium, Noto Arabic fonts, MariaDB client, `file`,
+     `tini` as PID 1, and no wkhtmltopdf.
+4. **Builds** with
+   `docker buildx build --builder baron-builder --load --provenance=false --sbom=false --network default`.
+   - The build runs in the transient systemd unit `baron-build-<hash12>` (`KillMode=mixed`, 3 h maximum), so it survives
+     SSH disconnects.
+   - The builder is a dedicated `docker-container` buildx builder. Its BuildKit image digest is pinned at creation, it has
+     no `security.insecure` entitlement, and its state lives in `BUILDX_CONFIG=/var/lib/baron/buildx`.
+     buildx always allows `network.host` for container builders. Their "host" network is the BuildKit container's own
+     network, which here is `baron-build`, behind the same firewall. The entitlement is used only if the client passes
+     `--allow network.host` and the Dockerfile asks for `RUN --network=host`. Baron does neither; the VM test checks both.
+5. **Verifies** the image with `--network none --read-only --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges`:
+   - Python 3.14 and every app importable;
+   - Chromium present and wkhtmltopdf absent;
+   - Arabic fonts, `tini` and `setpriv` present;
+   - no compilers.
+6. **Writes `manifest.json`** with:
+   - the commits, base digest, Node file and sha256, and Yarn;
+   - pip freeze, Debian package versions and `yarn.lock` hashes;
+   - the sources, BuildKit version, network policy and timings;
+   - `reproducible: false` (Python dependencies are resolved at build time).
+7. **Cleans up** in every case (success, failure, cancellation): the sources, key copies and `spec.json`. The build cache
+   is kept; it is cleared only with `builder-prune`.
+
+The image is tagged `baron/frappe:<hash12>`. If the tag already exists with the same profile hash label, `build-start`
+reuses it and builds nothing.
+
+### Build network (decision B: public internet only)
+
+Build containers run on the bridge network `baron-build` (`10.210.255.0/24`, bridge `baron-build0`, **IPv6 off**). The
+iptables chain `BARON-BUILD` (jumped to from `DOCKER-USER`) **logs and drops** traffic to:
+
+| Range | What |
+|---|---|
+| 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 | private networks (other containers, LAN, VPC) |
+| 127.0.0.0/8 | loopback |
+| 169.254.0.0/16 | link-local, cloud metadata (169.254.169.254) |
+| 100.64.0.0/10 | CGNAT |
+| 224.0.0.0/4, 240.0.0.0/4, 0.0.0.0/8 | multicast, reserved |
+
+- `INPUT -s 10.210.255.0/24 -j DROP` closes **the server itself** to builds, on all of its addresses.
+- The kernel log prefix is `BARON-BUILD-DROP` (rate-limited to 30/min).
+- Name resolution works (Docker's resolver). The rules act on the address actually connected to, so a public name that
+  resolves to a private address (rebinding) is blocked too.
+- Rules are added idempotently and never flushed while another build may run. Other containers and networks are not
+  affected.
+- An existing `baron-build` network with IPv6 or another subnet is refused, never reused.
+
+**Private sources configured on purpose** (a registry, mirror or index on a private address, set in
+`baron.sources.*`) get a narrow exception: `-d <ip>/32 -p tcp --dport <port> -j RETURN`, only for that address and port.
+`build-start` refuses (exit 65), before anything runs, a source that resolves to any of these:
+- loopback;
+- link-local or metadata;
+- multicast or reserved;
+- the build subnet;
+- one of the server's own addresses.
+
+### Lifecycle
+
+| | |
+|---|---|
+| Status / log | `build-status`, `build-log [--follow]`. The log is root-written; developers read it only through the helper |
+| Cancel | `build-cancel` stops the unit. `build-run` then SIGKILLs its client process groups (buildx, git): the closed BuildKit session cancels the solve and its RUN processes. Any rest of the cgroup is killed by systemd (`KillMode=mixed`). Temporary files are removed |
+| Resources | refused when free disk < 15 GiB or available memory < 1.5 GiB |
+| Images in use | never deleted by the build verbs. `image-rm` never uses `--force`. Site references come in 4e |
 
 ## Commands
 

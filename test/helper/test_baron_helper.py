@@ -57,6 +57,10 @@ CORPUS = [
 ]
 
 
+def canonical(o):
+    return json.dumps(o, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
 class HelperEnv:
     def __init__(self):
         self.root = tempfile.mkdtemp(prefix="baron-helper-test-")
@@ -97,9 +101,10 @@ class HelperEnv:
             "BARON_HELPER_TEST_SESSION": self.session,
         }
 
-    def run(self, *args, stdin=b"", timeout=30):
+    def run(self, *args, stdin=b"", timeout=30, extra_env=None):
         # Executed through its shebang exactly as sudo runs it in production (regression: "-I -S" in a shebang is ONE argument).
-        p = subprocess.run([self.helper] + list(args), input=stdin, capture_output=True, env=self.env(), timeout=timeout)
+        env = dict(self.env(), **(extra_env or {}))
+        p = subprocess.run([self.helper] + list(args), input=stdin, capture_output=True, env=env, timeout=timeout)
         return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
 
     def docker_calls(self):
@@ -253,6 +258,268 @@ class TestExecPolicy(Base):
         self.assertEqual(self.h.docker_calls()[-1][:4], ["exec", "-it", "--", CID])
         self.assertEqual(self.h.run("exec-shell", CID, "--user", "root")[0], 64, "only --user frappe exists")
         self.assertEqual(self.h.run("exec-shell", CID, "sh", "-c", "id")[0], 64, "no command can be given")
+
+
+def _git(*args, cwd=None):
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x"}
+    return subprocess.run(["git"] + list(args), cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def make_repo(path, name):
+    os.makedirs(os.path.join(path, name), exist_ok=True)
+    with open(os.path.join(path, "pyproject.toml"), "w") as f:
+        f.write('[project]\nname = "%s"\n' % name)
+    with open(os.path.join(path, name, "__init__.py"), "w") as f:
+        f.write('__version__ = "16.0.0"\n')
+    _git("init", "-q", path)
+    _git("add", "-A", cwd=path)
+    _git("commit", "-q", "-m", "init", cwd=path)
+    return _git("rev-parse", "HEAD", cwd=path)
+
+
+SOURCES = ["docker.io/library", "https://nodejs.org/dist", "https://pypi.org/simple", "https://registry.npmjs.org",
+           "https://deb.debian.org/debian", "docker.io/moby/buildkit:buildx-stable-1"]
+
+
+class TestBuild(Base):
+    def setUp(self):
+        super().setUp()
+        repos = os.path.join(self.h.root, "repos")
+        self.fw_commit = make_repo(os.path.join(repos, "frappe"), "frappe")
+        self.erp_commit = make_repo(os.path.join(repos, "erpnext"), "erpnext")
+        self.priv_commit = make_repo(os.path.join(repos, "private_app"), "private_app")
+        dd = os.path.join(self.h.root, "opt/baron/secrets/deploy")
+        os.makedirs(dd)
+        self.key_secret = "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKE-DEPLOY-KEY-MATERIAL-123\n-----END OPENSSH PRIVATE KEY-----\n"
+        with open(os.path.join(dd, "private-app"), "w") as f:
+            f.write(self.key_secret)
+        os.chmod(os.path.join(dd, "private-app"), 0o600)
+        self.repos = repos
+        st = json.load(open(self.h.state))
+        st["verify"] = {"python": "3.14.10", "apps": {"frappe": "16.23.0", "erpnext": "16.20.1", "private_app": "1.0"}, "uid": 1000,
+                        "chromium": "Chromium 156.0 built on Debian", "node": "v24.22.3", "wkhtmltopdf": None, "arabicFonts": ["Noto Naskh Arabic"],
+                        "pip": ["frappe==16.23.0"], "dpkg": ["chromium=156"], "compilers": [], "assets": 7,
+                        "tini": True, "setpriv": True}
+        json.dump(st, open(self.h.state, "w"))
+
+    def profile(self, mutate=None, pid="p-erp-test", rev=1):
+        fw = {"repoUrl": "file://%s/frappe" % self.repos, "branch": "version-16+", "commit": self.fw_commit}
+        apps = [
+            {"appId": "baron-erp", "name": "erpnext", "repoUrl": "file://%s/erpnext" % self.repos, "branch": "trade", "commit": self.erp_commit, "auth": "none",
+             "frappeDependencies": {}, "requiredApps": []},
+            {"appId": "private-app", "name": "private_app", "repoUrl": "file://%s/private_app" % self.repos, "branch": "main", "commit": self.priv_commit,
+             "auth": "deployKey", "frappeDependencies": {}, "requiredApps": []},
+        ]
+        builder = {"version": "baron-builder/1", "arch": "amd64", "baseImage": "python:3.14-slim-trixie", "baseImageDigest": "sha256:" + "1" * 64,
+                   "nodeTarball": {"file": "node-v24.22.3-linux-x64.tar.xz", "sha256": "2" * 64}}
+        runtime = {"python": "3.14", "node": "24"}
+        r = {"schema": 1, "profileId": pid, "name": "ERP test", "revision": rev, "createdAt": "x", "createdBy": "t", "framework": fw, "apps": apps,
+             "runtime": runtime, "builder": builder, "validation": {"checkedAt": "x", "warnings": []}}
+        if mutate:
+            mutate(r)
+        hi = {"builder": {"arch": r["builder"]["arch"], "baseImage": r["builder"]["baseImage"], "baseImageDigest": r["builder"]["baseImageDigest"],
+                          "nodeTarballSha256": r["builder"]["nodeTarball"]["sha256"], "version": r["builder"]["version"]},
+              "framework": {"commit": r["framework"]["commit"], "repo": r["framework"]["repoUrl"]},
+              "apps": [{"commit": a["commit"], "name": a["name"], "repo": a["repoUrl"]} for a in r["apps"]], "runtime": r["runtime"]}
+        r["hashInput"] = hi
+        r["hash"] = hashlib.sha256(canonical(hi).encode()).hexdigest()
+        d = os.path.join(self.h.root, "opt/baron/profiles", pid)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "rev-%d.json" % rev), "w") as f:
+            json.dump(r, f)
+        return r
+
+    def build(self, pid="p-erp-test", rev="1", sources=None):
+        return self.h.run("build-start", pid, rev, *(sources or SOURCES), timeout=120)
+
+    def status(self, h):
+        rc, out, _ = self.h.run("build-status", h)
+        return json.loads(out)
+
+    def test_private_sources_get_a_narrow_exception_metadata_loopback_and_the_server_never(self):
+        r = self.profile()
+        h = r["hash"][:12]
+        dns = {"pypi.lan": ["10.20.0.5"], "registry.lan": ["192.168.50.2"], "meta.example": ["169.254.169.254"], "pub.example": ["203.0.113.7"],
+               "lo.example": ["127.0.0.1"], "subnet.example": ["10.210.255.9"], "own.example": ["10.20.0.99"]}
+        env = {"BARON_HELPER_TEST_DNS": json.dumps(dns), "BARON_HELPER_TEST_OWN": json.dumps(["203.0.113.7", "10.20.0.99"])}
+        src = list(SOURCES)
+        src[2] = "https://pypi.lan/simple"
+        src[0] = "registry.lan:5000/mirror"
+        rc, out, err = self.h.run("build-start", "p-erp-test", "1", *src, extra_env=env, timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        st = self.status(h)
+        self.assertEqual(st.get("state"), "done", (st, out, err))
+        self.assertEqual(st["manifest"]["network"]["allowedSources"], ["10.20.0.5:443", "192.168.50.2:5000"])
+        self.assertFalse(st["manifest"]["network"]["ipv6"])
+        self.assertIn("--ipv6=false", json.load(open(self.h.state))["buildNetworkArgs"])
+        # metadata, loopback, the build subnet and the server's own private address are refused before anything happens
+        for host in ("meta.example", "lo.example", "subnet.example", "own.example"):
+            src = list(SOURCES)
+            src[2] = "https://%s/simple" % host
+            rc, out, err = self.h.run("build-start", "p-erp-test", "1", *src, extra_env=env, timeout=60)
+            self.assertEqual(rc, 65, host + out + err)
+            self.assertIn("builds may never reach", out + err)
+        # a public address needs no exception (and the server itself stays closed through INPUT)
+        src = list(SOURCES)
+        src[4] = "https://pub.example/debian"
+        rc, out, err = self.h.run("build-start", "p-erp-test", "1", *src, extra_env=env, timeout=60)
+        self.assertEqual((rc, json.loads(out)["state"]), (0, "exists"), out + err)
+
+    def test_an_existing_build_network_with_ipv6_or_another_subnet_is_refused(self):
+        self.profile()
+        st = json.load(open(self.h.state))
+        st["buildNetwork"] = "baron-build"
+        st["buildNetworkInspect"] = "true 10.210.255.0/24 fd00::/64 \n"
+        json.dump(st, open(self.h.state, "w"))
+        self.build()
+        s = self.status(self.profile()["hash"][:12])
+        self.assertEqual(s["state"], "failed")
+        self.assertIn("unexpected settings", s["message"])
+
+    def test_build_from_a_saved_profile_renders_the_template_fetches_pinned_sources_and_writes_a_manifest(self):
+        r = self.profile()
+        h = r["hash"][:12]
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        st = self.status(h)
+        self.assertEqual(st["state"], "done", st)
+        man = st["manifest"]
+        self.assertEqual(man["image"], "baron/frappe:" + h)
+        self.assertEqual(man["commits"], {"frappe": self.fw_commit, "erpnext": self.erp_commit, "private_app": self.priv_commit})
+        self.assertEqual(man["base"]["digest"], "sha256:" + "1" * 64)
+        self.assertFalse(man["reproducible"])
+        self.assertIn("Python dependencies are resolved at build time", man["note"])
+        df = open(os.path.join(self.h.root, "last-Dockerfile")).read()
+        self.assertIn("FROM docker.io/library/python:3.14-slim-trixie@sha256:" + "1" * 64 + " AS build", df)
+        self.assertIn("https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz", df)
+        self.assertIn("echo '" + "2" * 64 + "  /tmp/node.tar.xz' | sha256sum -c -", df)
+        self.assertIn("PIP_INDEX_URL=https://pypi.org/simple", df)
+        self.assertIn("-e apps/frappe -e apps/erpnext -e apps/private_app", df)
+        self.assertIn('com.baronsystems.profile-hash="%s"' % r["hash"], df)
+        self.assertNotIn("wkhtmltopdf", df)
+        self.assertEqual(json.load(open(os.path.join(self.h.root, "last-context.json"))), ["erpnext", "frappe", "private_app"], "context = the fetched apps only")
+        d = os.path.join(self.h.root, "var/lib/baron/build", h)
+        self.assertEqual(sorted(os.listdir(d)), ["Dockerfile", "build.log", "manifest.json", "status.json"], "sources, key copies and spec removed")
+        log = open(os.path.join(d, "build.log")).read()
+        self.assertIn("fetched private_app @ " + self.priv_commit, log)
+        for f in ("Dockerfile", "build.log", "manifest.json", "status.json"):
+            self.assertNotIn("FAKE-DEPLOY-KEY-MATERIAL", open(os.path.join(d, f)).read(), f)
+        self.assertEqual(os.listdir(os.path.join(self.h.root, "etc/baron/docker-config")), [], "docker-config stays empty (buildx wrote its token seed elsewhere)")
+        self.assertEqual(os.listdir(os.path.join(self.h.root, "run/baron-helper/dockercfg")), [], "per-build Docker config removed")
+        # second request for the same content: the image is reused
+        rc, out, _ = self.build()
+        self.assertEqual(json.loads(out)["state"], "exists")
+
+    def test_tampered_or_unsupported_profiles_are_refused(self):
+        r = self.profile()
+        path = os.path.join(self.h.root, "opt/baron/profiles/p-erp-test/rev-1.json")
+        doc = json.load(open(path))
+        doc["apps"][0]["commit"] = "f" * 40  # content no longer matches its hash
+        json.dump(doc, open(path, "w"))
+        rc, out, _ = self.build()
+        self.assertEqual(rc, 65, out)
+        self.assertIn("failed verification", out)
+        for mutate, why in [
+            (lambda r: r["runtime"].__setitem__("python", "3.12"), "Python 3.14"),
+            (lambda r: r["builder"].__setitem__("version", "baron-builder/0"), "builder"),
+            (lambda r: r["builder"]["nodeTarball"].__setitem__("file", "node-v24.22.3-linux-arm64.tar.xz"), "linux-x64"),
+            (lambda r: r["apps"][0].__setitem__("repoUrl", "file:///x; touch /tmp/pwned"), "invalid"),
+            (lambda r: r["apps"][0].__setitem__("name", "Erp Next"), "invalid"),
+            (lambda r: r["apps"].append(dict(r["apps"][0])), "twice"),
+            (lambda r: r["apps"][1].__setitem__("appId", "../../etc/shadow"), "access mode"),
+            (lambda r: r["apps"][1].__setitem__("repoUrl", "git@-oProxyCommand=touch:/tmp/pwned"), "invalid"),
+            (lambda r: r["apps"][1].__setitem__("repoUrl", "git@host:-uploadpack=x"), "invalid"),
+            (lambda r: r["apps"][1].__setitem__("repoUrl", "git@host:/srv/../etc/x.git"), "invalid"),
+            (lambda r: r["apps"][1].__setitem__("repoUrl", "ext::sh -c touch% /tmp/pwned"), "invalid"),
+        ]:
+            self.profile(mutate)
+            rc, out, _ = self.build()
+            self.assertEqual(rc, 65, "%s: %s" % (why, out))
+            self.assertIn(why, out)
+        self.assertEqual(self.build("p-nothere", "1")[0], 65)
+        self.assertFalse(os.path.exists("/tmp/pwned"))
+        # every URL form the extension's registry accepts (4b) passes the grammar (regression: scp-like absolute path)
+        for url in ("git@192.168.122.15:/srv/git/private_build.git", "ssh://git@git.example.com:2222/org/app.git", "deploy@git.example.com:org/app"):
+            self.profile(lambda r, u=url: r["apps"][1].__setitem__("repoUrl", u))
+            rc, out, _ = self.build()
+            self.assertNotIn("app entry is invalid", out, url)
+
+    def test_sources_are_validated(self):
+        self.profile()
+        for i, bad in [(2, "http://pypi.org/simple"), (2, "https://user:pw@pypi.org/simple"), (4, "https://deb.debian.org/debian;id"),
+                       (0, "169.254.169.254"), (0, "metadata.google.internal"), (5, "docker.io/moby/buildkit"), (5, "docker.io/moby/buildkit:$(id)")]:
+            src = list(SOURCES)
+            src[i] = bad
+            rc, out, _ = self.build(sources=src)
+            self.assertIn(rc, (64, 65), "%r → %d %s" % (bad, rc, out))
+        self.assertFalse(os.path.exists(os.path.join(self.h.root, "var/lib/baron/build")) and os.listdir(os.path.join(self.h.root, "var/lib/baron/build")))
+
+    def test_failed_build_is_reported_and_cleaned_up(self):
+        r = self.profile()
+        h = r["hash"][:12]
+        st = json.load(open(self.h.state))
+        st["buildMode"] = "fail"
+        json.dump(st, open(self.h.state, "w"))
+        rc, out, _ = self.build()
+        s = self.status(h)
+        self.assertEqual(s["state"], "failed")
+        self.assertIn("docker build failed", s["message"])
+        d = os.path.join(self.h.root, "var/lib/baron/build", h)
+        self.assertEqual(sorted(os.listdir(d)), ["Dockerfile", "build.log", "status.json"])
+        rc, log, _ = self.h.run("build-log", h)
+        self.assertIn("ERROR: failed to solve", log)
+        self.assertIn("FAILED: docker build failed", log)
+
+    def test_verification_failures_fail_the_build(self):
+        for bad in ({"uid": 0}, {"wkhtmltopdf": "/usr/bin/wkhtmltopdf"}, {"compilers": ["/usr/bin/gcc"]}, {"python": "3.12.1"}, {"chromium": "unavailable"}, {"tini": False}, {"arabicFonts": []}):
+            self.h.close()
+            self.h = HelperEnv()
+            self.setUp_repos_again()
+            r = self.profile()
+            st = json.load(open(self.h.state))
+            v = {"python": "3.14.10", "apps": {"frappe": "16", "erpnext": "16", "private_app": "1"}, "uid": 1000, "chromium": "Chromium 156",
+                 "wkhtmltopdf": None, "compilers": [], "arabicFonts": ["Noto Naskh Arabic"], "tini": True, "setpriv": True}
+            v.update(bad)
+            st["verify"] = v
+            json.dump(st, open(self.h.state, "w"))
+            self.build()
+            s = self.status(r["hash"][:12])
+            self.assertEqual(s["state"], "failed", bad)
+            self.assertIn("image verification failed", s["message"])
+
+    def setUp_repos_again(self):
+        TestBuild.setUp.__wrapped__(self) if hasattr(TestBuild.setUp, "__wrapped__") else None
+        repos = os.path.join(self.h.root, "repos")
+        self.fw_commit = make_repo(os.path.join(repos, "frappe"), "frappe")
+        self.erp_commit = make_repo(os.path.join(repos, "erpnext"), "erpnext")
+        self.priv_commit = make_repo(os.path.join(repos, "private_app"), "private_app")
+        dd = os.path.join(self.h.root, "opt/baron/secrets/deploy")
+        os.makedirs(dd, exist_ok=True)
+        with open(os.path.join(dd, "private-app"), "w") as f:
+            f.write(self.key_secret)
+        os.chmod(os.path.join(dd, "private-app"), 0o600)
+        self.repos = repos
+
+    def test_build_run_is_not_callable_through_sudo_and_grammar_is_strict(self):
+        r = self.profile()
+        rc, out, _ = self.h.run("build-run", r["hash"][:12], extra_env={"SUDO_UID": "1000"})
+        self.assertEqual(rc, 65, out)
+        for args in (["build-start", "p-erp-test"], ["build-start", "P-ERP", "1"] + SOURCES, ["build-status", "abc"], ["build-log", "0" * 12, "--tail"],
+                     ["build-cancel", "../../etc"], ["builder-prune", "--all"]):
+            self.assertEqual(self.h.run(*args)[0], 64, args)
+
+    def test_cancel_and_prune(self):
+        r = self.profile()
+        h = r["hash"][:12]
+        self.build()
+        rc, out, _ = self.h.run("build-cancel", h)
+        self.assertEqual(json.loads(out)["state"], "done", "nothing to cancel after completion")
+        self.assertEqual(self.h.run("builder-prune")[0], 0)
+        self.assertIn(["buildx", "prune", "--builder", "baron-builder", "--all", "--force"], self.h.docker_calls())
+        self.assertEqual(os.listdir(os.path.join(self.h.root, "etc/baron/docker-config")), [])
+        self.assertEqual(os.listdir(os.path.join(self.h.root, "run/baron-helper/dockercfg")), [])
+        self.assertEqual(self.h.run("version")[0], 0, "the helper still passes its own integrity check")
 
 
 class TestImagetools(Base):

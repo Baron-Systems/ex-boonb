@@ -3,6 +3,7 @@
 #
 #   test/vm/baron-vms.sh create        download+verify the cloud image, create both VMs, wait for cloud-init, snapshot "clean"
 #   test/vm/baron-vms.sh create-2204   (Phase 4d.0) also create baron-test-2204 (Ubuntu 22.04 + Docker) with snapshot "clean"
+#   test/vm/baron-vms.sh create-build  (Phase 4d) also create baron-test-build (Ubuntu 24.04 + Docker, 8 GB, 4 vCPU, 80 GB)
 #   test/vm/baron-vms.sh reset [vm]    revert VM(s) to the "clean" snapshot (repeatable tests)
 #   test/vm/baron-vms.sh status        state + IP of each VM
 #   test/vm/baron-vms.sh env           print BARON_VM_* variables for the VM integration tests
@@ -12,6 +13,8 @@
 #   baron-test-docker  Docker Engine installed from Docker's official apt repository (independent of Baron)
 #   baron-test-clean   no Docker — target for Baron's "Install Docker" flow
 #   baron-test-2204    Ubuntu 22.04 (host Python 3.10) + Docker — OS/Docker compatibility of baron-helper (optional)
+#   baron-test-build   Ubuntu 24.04 + Docker, 8 GB / 4 vCPU / 80 GB — Frappe image builds (Phase 4d). Reset only when named
+#                      explicitly (`reset baron-test-build`), so the other suites never wait for it.
 # Both: user "baron" (sudo REQUIRES a password), SSH key login only, 4 GB RAM, 2 vCPU, 30 GB disk.
 # Keys/passwords: ~/.local/share/baron-test-vms (0700). Nothing is written to ~/.ssh.
 # Each VM's ed25519 host key is generated here and injected via cloud-init: its fingerprint is the out-of-band reference.
@@ -30,6 +33,8 @@ v() { virsh -c "$CONN" "$@"; }
 VMS=(baron-test-docker baron-test-clean)
 # The 22.04 VM joins reset/status/env only once it exists.
 v dominfo baron-test-2204 >/dev/null 2>&1 && VMS+=(baron-test-2204)
+ALL=("${VMS[@]}")
+v dominfo baron-test-build >/dev/null 2>&1 && ALL+=(baron-test-build)
 
 ensure_state() {
   install -d -m 0700 "$STATE"
@@ -96,19 +101,19 @@ EOF
   fi
 }
 
-create_vm() { # $1 name, $2 docker flag, [$3 base volume, $4 osinfo]
-  local name=$1 base=${3:-$BASE_VOL} osinfo=${4:-ubuntu24.04}
+create_vm() { # $1 name, $2 docker flag, [$3 base volume, $4 osinfo, $5 memory MiB, $6 vcpus, $7 disk]
+  local name=$1 base=${3:-$BASE_VOL} osinfo=${4:-ubuntu24.04} mem=${5:-4096} cpus=${6:-2} disk=${7:-30G}
   if v dominfo "$name" >/dev/null 2>&1; then echo "== $name exists"; return; fi
   echo "== creating $name"
   local seed="$STATE/$name-seed"; rm -rf "$seed"; install -d -m 0700 "$seed"
   user_data "$name" "$2" > "$seed/user-data"
   printf 'instance-id: %s\nlocal-hostname: %s\n' "$name-$(date +%s)" "$name" > "$seed/meta-data"
   xorriso -as mkisofs -quiet -output "$seed/seed.iso" -volid cidata -joliet -rock "$seed/user-data" "$seed/meta-data"
-  v vol-create-as "$POOL" "$name.qcow2" 30G --format qcow2 --backing-vol "$base" --backing-vol-format qcow2 >/dev/null
+  v vol-create-as "$POOL" "$name.qcow2" "$disk" --format qcow2 --backing-vol "$base" --backing-vol-format qcow2 >/dev/null
   v vol-create-as "$POOL" "$name-seed.iso" "$(stat -c %s "$seed/seed.iso")" --format raw >/dev/null
   v vol-upload --pool "$POOL" "$name-seed.iso" "$seed/seed.iso"
   local pooldir; pooldir=$(v pool-dumpxml "$POOL" | sed -n 's:.*<path>\(.*\)</path>.*:\1:p' | head -1)
-  virt-install --connect "$CONN" --name "$name" --memory 4096 --vcpus 2 --osinfo "$osinfo" \
+  virt-install --connect "$CONN" --name "$name" --memory "$mem" --vcpus "$cpus" --osinfo "$osinfo" \
     --disk "path=$pooldir/$name.qcow2,format=qcow2,bus=virtio" \
     --disk "path=$pooldir/$name-seed.iso,device=cdrom" \
     --network network=default,model=virtio --graphics none --noautoconsole --import >/dev/null
@@ -164,16 +169,24 @@ case "${1:-}" in
     snapshot_clean baron-test-2204
     wait_ready baron-test-2204
     ;;
+  create-build)
+    ensure_state; fetch_image
+    create_vm baron-test-build 1 "$BASE_VOL" ubuntu24.04 8192 4 80G
+    wait_ready baron-test-build
+    ssh_vm baron-test-build 'sudo -n true 2>/dev/null; lsb_release -ds; nproc; free -g | head -2; df -h / | tail -1; docker version --format "Docker {{.Server.Version}}"; docker buildx version'
+    snapshot_clean baron-test-build
+    wait_ready baron-test-build
+    ;;
   reset)
     for vm in "${2:-${VMS[@]}}"; do
-      [[ " ${VMS[*]} " == *" $vm "* ]] || { echo "refusing: $vm is not a Baron test VM"; exit 2; }
+      [[ " ${ALL[*]} " == *" $vm "* ]] || { echo "refusing: $vm is not a Baron test VM"; exit 2; }
       echo "== reverting $vm to 'clean'"
       v snapshot-revert "$vm" clean --running --force >/dev/null
     done
     for vm in "${2:-${VMS[@]}}"; do wait_ready "$vm"; done
     ;;
   status)
-    for vm in "${VMS[@]}"; do printf '%-20s %-10s %s\n' "$vm" "$(v domstate "$vm" 2>/dev/null || echo missing)" "$(ip_of "$vm")"; done
+    for vm in "${ALL[@]}"; do printf '%-20s %-10s %s\n' "$vm" "$(v domstate "$vm" 2>/dev/null || echo missing)" "$(ip_of "$vm")"; done
     ;;
   env)
     echo "BARON_VM_KEY=$STATE/id_ed25519"
@@ -185,6 +198,10 @@ case "${1:-}" in
     if [[ " ${VMS[*]} " == *" baron-test-2204 "* ]]; then
       echo "BARON_VM_2204_IP=$(ip_of baron-test-2204)"
       echo "BARON_VM_2204_FP=$(ssh-keygen -lf "$STATE/baron-test-2204-hostkey.pub" | awk '{print $2}')"
+    fi
+    if [[ " ${ALL[*]} " == *" baron-test-build "* ]]; then
+      echo "BARON_VM_BUILD_IP=$(ip_of baron-test-build)"
+      echo "BARON_VM_BUILD_FP=$(ssh-keygen -lf "$STATE/baron-test-build-hostkey.pub" | awk '{print $2}')"
     fi
     ;;
   ssh)
