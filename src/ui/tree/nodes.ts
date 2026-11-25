@@ -3,6 +3,7 @@ import { ServerRecord } from '../../core/model/server';
 import type { ConnState } from '../../transport/ConnectionManager';
 import type { ProfileSummary } from '../../profiles/ProfileService';
 import type { ContainerInfo, ImageInfo, NetworkInfo, VolumeInfo } from '../../docker/inventory';
+import type { SiteRecord } from '../../sites/model';
 
 /**
  * Tree node model. Pure data + a toTreeItem() — the provider decides children.
@@ -34,7 +35,8 @@ export type BaronNode =
   | ImageNode
   | NetworkNode
   | VolumeNode
-  | ProfileNode;
+  | ProfileNode
+  | SiteNode;
 
 export class ServerNode {
   readonly type = 'server' as const;
@@ -262,6 +264,24 @@ export class ProfileNode {
     item.contextValue = 'profile';
     item.iconPath = new vscode.ThemeIcon(this.broken ? 'warning' : 'package', this.broken ? new vscode.ThemeColor('testing.iconFailed') : undefined);
     item.tooltip = Object.entries(this.p.integrity).filter(([, x]) => x.length).map(([n, x]) => `rev ${n}: ${x.join(', ')}`).join('\n') || `${this.p.id} · revisions ${this.p.revisions.join(', ')} · intact`;
+    return item;
+  }
+}
+
+/** Phase 4e: a Baron site. contextValue site.<state> (e.g. site.ready) drives the menus. */
+export class SiteNode {
+  readonly type = 'site' as const;
+  constructor(readonly serverId: string, readonly s: SiteRecord, readonly tunnelPort?: number) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const item = new vscode.TreeItem(this.s.site, vscode.TreeItemCollapsibleState.Collapsed);
+    item.id = `site:${this.serverId}:${this.s.site}`;
+    const running = this.s.services?.filter((c) => c.State === 'running').length;
+    item.description = `${this.s.state}${this.s.state === 'creating' && this.s.step ? ` (${this.s.step})` : ''} · ${this.s.mode} · ${this.s.tier}${this.tunnelPort ? ` · open at 127.0.0.1:${this.tunnelPort}` : ''}${running !== undefined && this.s.services?.length ? ` · ${running}/${this.s.services.length} up` : ''}`;
+    item.contextValue = `site.${this.s.state}`;
+    const icon = { ready: 'globe', creating: 'loading~spin', failed: 'error', removed: 'circle-slash' }[this.s.state] ?? 'globe';
+    item.iconPath = new vscode.ThemeIcon(icon, this.s.state === 'failed' ? new vscode.ThemeColor('testing.iconFailed') : undefined);
+    item.tooltip = `${this.s.site}\n${this.s.image} · ${this.s.project}\n${this.s.message ?? ''}`.trim();
     return item;
   }
 }

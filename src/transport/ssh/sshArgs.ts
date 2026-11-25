@@ -163,3 +163,25 @@ export function resolveArgs(alias: string): string[] {
   }
   return ['-G', alias];
 }
+
+/**
+ * Phase 4e "Open Site": a dedicated ssh process forwarding ONE local port (bound to 127.0.0.1 on this computer) to
+ * 127.0.0.1:<remotePort> on the server. Same pinned host key and authentication as every connection; no shell (-N),
+ * no connection sharing, fails at once when the forward cannot be set up.
+ */
+export function tunnelArgs(s: ServerRecord, paths: SshPaths, tuning: SshTuning, localPort: number, remotePort: number): { args: string[]; destination: string } {
+  const { args, destination } = connectionArgs(s, { knownHostsFile: paths.knownHostsFile }, tuning);
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '-o' && /^(ClearAllForwardings|ControlMaster|ControlPath)=/.test(args[i + 1] ?? '')) {
+      i++;
+      continue;
+    }
+    out.push(args[i]);
+  }
+  return {
+    args: ['-N', ...out, '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ClearAllForwardings=no', '-o', 'ExitOnForwardFailure=yes',
+      '-L', `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`],
+    destination,
+  };
+}

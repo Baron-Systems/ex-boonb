@@ -21,7 +21,7 @@ const REV = {
   apps: [{ appId: 'baron-erp', name: 'erpnext', repoUrl: 'https://github.com/Baron-Systems/erp', branch: 'trade', commit: C('b'), auth: 'none' }],
   runtime: { python: '3.14', node: '24.22.3' },
   builder: {
-    version: 'baron-builder/1',
+    version: 'baron-builder/2',
     arch: 'amd64',
     baseImage: 'python:3.14-slim-trixie',
     baseImageDigest: `sha256:${'1'.repeat(64)}`,

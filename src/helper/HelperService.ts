@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib';
 import { randomUUID } from 'node:crypto';
 import { ServerStore } from '../core/config/serverStore';
 import { BaronError } from '../core/errors';
@@ -163,7 +164,7 @@ export class HelperService {
     await showPlan(`${before.installed ? 'Upgrade Baron Helper' : 'Install Baron Helper'} — ${server.name}`, this.planText(server.name, user, before, removeGroup));
     const password = required(await prompter.input({ title: `sudo password for ${user}@${server.name}`, prompt: 'Used once via stdin; never stored or logged.', password: true }));
     const sudo: SudoMode = { mode: 'password', password };
-    const args = [Buffer.from(HELPER_SOURCE, 'utf8').toString('base64'), HELPER_SHA256, helperServerId, user, removeGroup ? '1' : '0'];
+    const args = [gzipSync(Buffer.from(HELPER_SOURCE, 'utf8'), { level: 9 }).toString('base64'), HELPER_SHA256, helperServerId, user, removeGroup ? '1' : '0'];
     const req = { server, op: OP_HELPER_INSTALL, args, target: `server ${server.name} (Baron Helper ${HELPER_VERSION})`, confirmName: server.name };
     const approval = await this.gate.request({
       ...req,

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fake docker for baron-helper unit tests: appends its argv (JSON) to $FAKE_DOCKER_LOG and returns canned output.
 Containers are described in $FAKE_DOCKER_STATE (JSON: {"containers": {id: inspect-doc}, ...})."""
+import hashlib
 import json
 import os
 import sys
@@ -41,12 +42,86 @@ if argv[:2] == ["container", "inspect"]:
     ids = argv[3:]
     docs = [C[i] for i in ids if i in C]
     done(json.dumps(docs), 0 if len(docs) == len(ids) else 1)
+def hashlib_sha(x):
+    return hashlib.sha256(x.encode()).hexdigest()
+
+
 def save():
     with open(os.path.join(ROOT, "docker-state.json"), "w") as f:
         json.dump(state, f)
 
 
 built = state.setdefault("built", {})
+# ---- Phase 4e: sites (compose projects, shared MariaDB, pulls)
+sites_state = state.setdefault("compose", {})
+if argv[:1] == ["pull"]:
+    state.setdefault("pulled", []).append(argv[-1])
+    save()
+    done(argv[-1] + "\n")
+if argv[:2] == ["image", "inspect"] and any("RepoDigests" in a for a in argv):
+    ref = argv[-1]
+    done("%s@sha256:%s\n" % (ref.rsplit(":", 1)[0], hashlib_sha(ref)) if ref in state.get("pulled", []) else "", 0 if ref in state.get("pulled", []) else 1)
+if argv[:2] == ["network", "ls"] and "-q" in argv:
+    done("".join("n%d\n" % i for i, _ in enumerate(state.get("netSubnets", []))))
+if argv[:2] == ["network", "inspect"] and argv[2] == "--format" and "Subnet" in argv[3] and argv[-1] != "baron-build":
+    done(" ".join(state.get("netSubnets", [])) + "\n")
+if argv[:2] == ["container", "inspect"] and argv[-1] == "baron-mariadb":
+    done("[]", 0 if state.get("sharedDb") else 1)
+if argv[:1] == ["compose"]:
+    proj = argv[argv.index("-p") + 1]
+    rest = argv[argv.index("--project-directory") + 2:]
+    p_state = sites_state.setdefault(proj, {"up": [], "calls": []})
+    p_state["calls"].append(rest)
+    if proj == "baron-mariadb" and rest[:2] == ["up", "-d"]:
+        state["sharedDb"] = True
+    if rest[:1] == ["up"]:
+        p_state["up"] = sorted(set(p_state["up"] + (rest[2:] or ["*"])))
+    if rest[:1] == ["run"]:
+        if "--entrypoint" in rest and "cat" in rest:  # site_config.json
+            save()
+            done(json.dumps({"db_name": "_0123456789abcdef", "db_password": "pw"}) + "\n")
+        src = rest[rest.index("-v") + 1].split(":")[0]
+        with open(src) as f:
+            p_state["setup"] = json.load(f)
+        p_state["setupMode"] = oct(os.stat(src).st_mode & 0o777)
+        save()
+        if state.get("createMode") == "fail":
+            done("frappe.exceptions.ValidationError: boom\n", 1)
+        done("@@SITE@@ created\n")
+    if rest[:1] == ["exec"] and "frappe.app" not in rest and "backup" in rest:
+        save()
+        done("Backup Summary\n", 1 if state.get("backupMode") == "fail" else 0)
+    if rest[:1] == ["exec"]:
+        save()
+        done('{"message":"pong"}\n')
+    if rest[:2] == ["ps", "-q"]:
+        save()
+        done("c" * 64 + "\n")
+    if rest[:1] == ["ps"]:
+        save()
+        done("".join(json.dumps({"Service": s, "Name": proj + "-" + s + "-1", "ID": "x", "State": "running", "Status": "Up", "Health": "", "ExitCode": 0}) + "\n"
+                     for s in ("backend", "frontend")))
+    if rest[:1] == ["down"]:
+        p_state["down"] = rest
+    save()
+    done("")
+if argv[:1] == ["exec"] and "mariadb-admin" in argv:
+    done("mysqld is alive\n")
+if argv[:1] == ["exec"] and "MYSQL_PWD" in argv:
+    state.setdefault("sql", []).append({"sql": argv[-1], "pwdInEnv": bool(os.environ.get("MYSQL_PWD"))})
+    save()
+    done("")
+if argv[:2] == ["network", "connect"] or argv[:2] == ["network", "disconnect"]:
+    state.setdefault("netOps", []).append(argv)
+    save()
+    done("")
+if argv[:1] == ["cp"]:
+    dest = argv[-1]
+    with open(os.path.join(dest, "20261125_000000-site-database.sql.gz"), "w") as f:
+        f.write("backup")
+    done("")
+if argv[:1] == ["run"] and "cat" in argv and argv[-1].endswith("apps.txt"):
+    done("".join(a + "\n" for a in (state.get("verify") or {}).get("apps", {"frappe": 1, "erpnext": 1})))
 if argv[:2] == ["image", "inspect"] and argv[-1].startswith("baron/frappe:"):
     tag = argv[-1].split(":", 1)[1]
     if tag not in built:

@@ -27,8 +27,8 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.3.1"
-POLICY_VERSION = 4
+VERSION = "1.4.0"
+POLICY_VERSION = 5
 
 # ---------------------------------------------------------------- paths / test root
 
@@ -610,7 +610,7 @@ def v_exec_shell(cfg, uid, pos, opts, audit):
 # network may reach the public internet but never private, loopback, link-local (cloud metadata), CGNAT or multicast
 # addresses, nor the server itself (decision B). Temporary files and key copies are removed after every outcome.
 
-TEMPLATE_VERSION = "baron-builder/1"
+TEMPLATE_VERSION = "baron-builder/2"
 BUILD_ROOT = ROOT + "/var/lib/baron/build"
 BUILDX_CONFIG = ROOT + "/var/lib/baron/buildx"
 PROFILES_DIR = ROOT + "/opt/baron/profiles"
@@ -703,7 +703,7 @@ FROM {base} AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
 RUN set -eu; for f in /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list; do [ -f "$f" ] && sed -i -e 's#http://deb.debian.org/debian-security#{debian}-security#g' -e 's#http://deb.debian.org/debian#{debian}#g' "$f"; done; \
     apt-get update && apt-get install -y --no-install-recommends libmariadb3 mariadb-client chromium fonts-noto-core fonts-dejavu-core \
-      libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 git file ca-certificates tini \
+      libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 git file ca-certificates tini nginx \
     && fc-cache -f && rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/bin/node /usr/local/bin/node
 RUN useradd -m -u 1000 -s /bin/bash frappe
@@ -734,9 +734,9 @@ print(json.dumps({
   "wkhtmltopdf": run("sh", "-c", "command -v wkhtmltopdf || true") or None,
   "arabicFonts": sorted(set(f.split(",")[0] for f in fonts.splitlines() if f)),
   "pip": sorted(run(os.path.join(sys.prefix, "bin", "pip"), "freeze", "--all").splitlines()),
-  "dpkg": run("dpkg-query", "-W", "-f", "${Package}=${Version}\n", "chromium", "fonts-noto-core", "fonts-dejavu-core", "mariadb-client", "libmariadb3", "git", "tini", "file").splitlines(),
+  "dpkg": run("dpkg-query", "-W", "-f", "${Package}=${Version}\n", "chromium", "fonts-noto-core", "fonts-dejavu-core", "mariadb-client", "libmariadb3", "git", "tini", "file", "nginx").splitlines(),
   "compilers": [p for p in ("/usr/bin/gcc", "/usr/bin/cc", "/usr/bin/make") if os.path.exists(p)],
-  "tini": os.path.exists("/usr/bin/tini"), "setpriv": os.path.exists("/usr/bin/setpriv"),
+  "tini": os.path.exists("/usr/bin/tini"), "setpriv": os.path.exists("/usr/bin/setpriv"), "nginx": os.path.exists("/usr/sbin/nginx"),
   "assets": len(glob.glob("assets/*")),
 }))
 '''
@@ -1216,7 +1216,7 @@ def v_build_run(cfg, uid, pos, opts, audit):
             problems.append("compilers in the runtime image")
         if not ver.get("arabicFonts"):
             problems.append("Arabic fonts missing")
-        for tool in ("tini", "setpriv"):
+        for tool in ("tini", "setpriv", "nginx"):
             if not ver.get(tool):
                 problems.append(tool + " missing")
         if set(ver.get("apps", {})) != set(n for n, *_ in repos):
@@ -1355,6 +1355,722 @@ def v_builder_prune(cfg, uid, pos, opts, audit):
     return 0 if rc == 0 else EX_INTERNAL
 
 
+# ---------------------------------------------------------------- Phase 4e: sites
+# A site = one Docker Compose project "baron-<slug>" rendered from the template below, from one Baron image
+# (baron/frappe:<hash12>, builder baron-builder/2). Everything about a site is root-owned under /var/lib/baron: the
+# caller chooses only validated values (name, image, mode, tier, apps); compose files are never accepted from anyone.
+SITES_ROOT = ROOT + "/var/lib/baron/sites"
+SITE_BACKUPS = ROOT + "/var/lib/baron/backups"
+MARIADB_DIR = ROOT + "/var/lib/baron/mariadb"
+STATE_PATH = ROOT + "/var/lib/baron/state.json"
+SITE_POOL = "10.210.0.0/16"  # /27 per site; 10.210.255.0/24 is the build network
+SITE_PORTS = range(18000, 19000)  # frontend published on 127.0.0.1 only (opened through an SSH tunnel)
+SHARED_DB = "baron-mariadb"
+REDIS_IMAGE = "redis:7.4-alpine"
+MARIADB_IMAGE = "mariadb:11.8"
+BENCH = "/home/frappe/frappe-bench"
+# per tier: gunicorn workers, memory limits (MiB) and the estimate used by the free-memory check
+TIERS = {
+    "small": {"workers": 2, "backend": 768, "worker": 640, "db": 1024, "buffer": "256M", "estimate": {"economy": 1100, "isolated": 1500}},
+    "medium": {"workers": 4, "backend": 1280, "worker": 768, "db": 1536, "buffer": "512M", "estimate": {"economy": 1600, "isolated": 2100}},
+    "large": {"workers": 8, "backend": 2304, "worker": 1024, "db": 2048, "buffer": "1G", "estimate": {"economy": 2800, "isolated": 3300}},
+}
+SITE_RESERVE = 256 * 1024 ** 2
+
+RE.update({
+    # the final domain (lowercase, at least one dot); it is also the Frappe site name and cannot change later
+    "site": re.compile(r"(?=.{4,63}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+"),
+    "mode": re.compile(r"economy|isolated"),
+    "tier": re.compile(r"small|medium|large"),
+    "apps": re.compile(r"none|[a-z][a-z0-9_]{1,62}(?:,[a-z][a-z0-9_]{1,62}){0,19}"),
+})
+
+VERBS.update({
+    "site-list": ("read", [], {}),
+    "site-status": ("read", ["site"], {}),
+    "site-log": ("read", ["site"], {"--follow": None}),
+    "site-create": ("change", ["site", "hash12", "mode", "tier", "apps", "registry"], {}),  # stdin: {"adminPassword": …}
+    "site-run": ("internal", ["site"], {}),
+    "site-start": ("change", ["site"], {}),
+    "site-stop": ("change", ["site"], {}),
+    "site-restart": ("change", ["site"], {}),
+    "site-remove": ("destructive", ["site"], {"--delete-data": None}),
+})
+
+
+def _slug(site):
+    return site.replace(".", "-")
+
+
+def _site_dir(site):
+    return "%s/%s" % (SITES_ROOT, _slug(site))
+
+
+def _site(site):
+    return _read_json(_site_dir(site) + "/site.json")
+
+
+def _set_site(name, **kw):
+    doc = _site(name) or {}
+    doc.update(kw, updatedAt=_now_iso())
+    _write_json(_site_dir(name) + "/site.json", doc, 0o644)
+    return doc
+
+
+def _site_unit(site):
+    return "baron-site-" + _slug(site)
+
+
+def _unit_running(unit):
+    if ROOT:
+        return unit in os.environ.get("BARON_HELPER_TEST_UNITS", "").split(",")
+    return subprocess.run([SYSTEMCTL, "is-active", "--quiet", unit + ".service"], stdin=subprocess.DEVNULL, close_fds=True).returncode == 0
+
+
+class _Lock:
+    def __init__(self, path):
+        self.path = path
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *_):
+        fcntl.flock(self.fd, fcntl.LOCK_UN)
+        os.close(self.fd)
+
+
+def _compose(site, args, timeout=CHANGE_TIMEOUT, env=None):
+    d = _site_dir(site)
+    return docker(["compose", "-p", "baron-" + _slug(site), "-f", d + "/compose.yaml", "--project-directory", d] + args, timeout, env=env)
+
+
+def _secret():
+    return secrets.token_hex(24)
+
+
+def _allocate(site):
+    """Subnet /27 and local port for a new site, recorded in state.json (under the sites lock)."""
+    st = _read_json(STATE_PATH) or {}
+    sites = st.setdefault("sites", {})
+    used_nets = {v["subnet"] for v in sites.values()}
+    rc, o, _ = docker(["network", "ls", "-q"], READ_TIMEOUT)
+    ids = o.decode().split()
+    if ids:
+        rc, o, _ = docker(["network", "inspect", "--format", "{{range .IPAM.Config}}{{.Subnet}} {{end}}"] + ids, READ_TIMEOUT)
+        for s in o.decode().split():
+            used_nets.add(s)
+    existing = [ipaddress.ip_network(n, strict=False) for n in used_nets if ":" not in n]
+    build = ipaddress.ip_network(BUILD_SUBNET)
+    subnet = next((n for n in ipaddress.ip_network(SITE_POOL).subnets(new_prefix=27)
+                   if not n.overlaps(build) and not any(n.overlaps(e) for e in existing)), None)
+    used_ports = {v["port"] for v in sites.values()}
+    port = next((p for p in SITE_PORTS if p not in used_ports and _port_free(p)), None)
+    if subnet is None or port is None:
+        raise Refused("resources", EX_POLICY, "no free site network or port left on this server")
+    sites[site] = {"subnet": str(subnet), "port": port}
+    _write_json(STATE_PATH, st, 0o600)
+    return str(subnet), port
+
+
+def _release(site):
+    st = _read_json(STATE_PATH) or {}
+    if st.get("sites", {}).pop(site, None) is not None:
+        _write_json(STATE_PATH, st, 0o600)
+
+
+def _port_free(port):
+    if ROOT:
+        return True
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _image_apps(h):
+    """Apps inside a Baron image built by this template version (labels checked; apps.txt read offline)."""
+    rc, o, _ = docker(["image", "inspect", "--format", "{{json .Config.Labels}}", "baron/frappe:" + h], READ_TIMEOUT)
+    if rc != 0:
+        raise Refused("not-found", EX_POLICY, "image baron/frappe:%s does not exist on this server (build it first)" % h)
+    labels = json.loads(o or b"{}") or {}
+    if labels.get("com.baronsystems.role") != "frappe-image" or labels.get("com.baronsystems.profile-hash", "")[:12] != h:
+        raise Refused("policy", EX_POLICY, "baron/frappe:%s is not a Baron image" % h)
+    if labels.get("com.baronsystems.builder") != TEMPLATE_VERSION:
+        raise Refused("policy", EX_POLICY, "baron/frappe:%s was built by %s; sites need %s (new profile revision, then Build Image)"
+                      % (h, labels.get("com.baronsystems.builder"), TEMPLATE_VERSION))
+    rc, o, _ = docker(["run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                       "--entrypoint", "cat", "baron/frappe:" + h, BENCH + "/sites/apps.txt"], 120)
+    apps = [a.strip() for a in o.decode().splitlines() if a.strip()]
+    if rc != 0 or "frappe" not in apps or not all(APP_NAME.fullmatch(a) for a in apps):
+        raise Refused("policy", EX_POLICY, "could not read the applications of baron/frappe:" + h)
+    return apps
+
+
+def _pin(registry, image, log):
+    """Pull <registry>/<image> and return its repo digest (compose then uses the digest, never a moving tag)."""
+    ref = "%s/%s" % (registry, image)
+    if _run_logged(log, [DOCKER, "pull", "-q", ref], DOCKER_ENV, 900) != 0:
+        raise Refused("pull", EX_INTERNAL, "could not pull " + ref)
+    rc, o, _ = docker(["image", "inspect", "--format", "{{range .RepoDigests}}{{println .}}{{end}}", ref], READ_TIMEOUT)
+    repo = ref.rsplit(":", 1)[0]
+    # Docker records Docker Hub digests under the short name (redis@sha256:…): keep the full reference we pulled
+    digests = [d.split("@", 1)[1] for d in o.decode().split() if re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", d)]
+    if rc != 0 or not digests:
+        raise Refused("pull", EX_INTERNAL, "no digest for " + ref)
+    return repo + "@" + digests[0]
+
+
+NGINX_CONF = r'''# Rendered by baron-helper for {site} — do not edit.
+worker_processes 1;
+pid /tmp/nginx.pid;
+error_log /dev/stderr warn;
+events {{ worker_connections 1024; }}
+http {{
+  include /etc/nginx/mime.types;
+  default_type application/octet-stream;
+  access_log /dev/stdout;
+  client_body_temp_path /tmp/nginx-body; proxy_temp_path /tmp/nginx-proxy; fastcgi_temp_path /tmp/nginx-fcgi;
+  uwsgi_temp_path /tmp/nginx-uwsgi; scgi_temp_path /tmp/nginx-scgi;
+  client_max_body_size 50m;
+  sendfile on; keepalive_timeout 65; server_tokens off;
+  upstream backend {{ server backend:8000; }}
+  upstream socketio {{ server websocket:9000; }}
+  server {{
+    listen 8080;
+    server_name _;
+    root {bench}/sites;
+    proxy_buffer_size 128k; proxy_buffers 4 256k; proxy_busy_buffers_size 256k;
+    add_header X-Frame-Options "SAMEORIGIN";
+    add_header X-Content-Type-Options nosniff;
+    location /assets {{ try_files $uri =404; add_header Cache-Control "max-age=31536000"; }}
+    location ~ ^/protected/(.*) {{ internal; try_files /{site}/$1 =404; }}
+    location /socket.io {{
+      proxy_http_version 1.1;
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection "upgrade";
+      proxy_set_header X-Frappe-Site-Name {site};
+      proxy_set_header Origin $scheme://$http_host;
+      proxy_set_header Host $host;
+      proxy_pass http://socketio;
+    }}
+    location / {{
+      rewrite ^(.+)/$ $1 permanent;
+      rewrite ^(.+)/index\.html$ $1 permanent;
+      rewrite ^(.+)\.html$ $1 permanent;
+      location ~ ^/files/.*\.(htm|html|svg|xml) {{ add_header Content-disposition "attachment"; try_files /{site}/public/$uri @webserver; }}
+      try_files /{site}/public/$uri @webserver;
+    }}
+    location @webserver {{
+      proxy_http_version 1.1;
+      proxy_set_header X-Forwarded-For $remote_addr;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_set_header X-Frappe-Site-Name {site};
+      proxy_set_header Host $host;
+      proxy_set_header X-Use-X-Accel-Redirect True;
+      proxy_read_timeout 120;
+      proxy_redirect off;
+      proxy_pass http://backend;
+    }}
+  }}
+}}
+'''
+
+COMPOSE = r'''# Rendered by baron-helper ({template}) for {site} — do not edit. Mode {mode}, tier {tier}.
+name: baron-{slug}
+x-app: &app
+  image: baron/frappe:{h}
+  restart: unless-stopped
+  user: "1000:1000"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  networks: [site]
+  volumes:
+    - sites:{bench}/sites
+    - logs:{bench}/logs
+  labels: &labels
+    com.baronsystems.managed: "true"
+    com.baronsystems.site: "{site}"
+x-svc: &svc
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  networks: [site]
+  labels: *labels
+services:
+  backend:
+    <<: *app
+    command: ["gunicorn", "-b", "0.0.0.0:8000", "-w", "{workers}", "--timeout", "120", "--graceful-timeout", "30",
+              "--max-requests", "5000", "--max-requests-jitter", "500", "--preload", "frappe.app:application"]
+    mem_limit: {mem_backend}m
+  websocket:
+    <<: *app
+    command: ["node", "{bench}/apps/frappe/socketio.js"]
+    working_dir: {bench}
+    mem_limit: 256m
+  worker:
+    <<: *app
+    command: ["python", "-m", "frappe.utils.bench_helper", "frappe", "worker", "--queue", "short,default,long"]
+    mem_limit: {mem_worker}m
+  scheduler:
+    <<: *app
+    command: ["python", "-m", "frappe.utils.bench_helper", "frappe", "schedule"]
+    mem_limit: 384m
+  frontend:
+    <<: *app
+    command: ["nginx", "-e", "/dev/stderr", "-c", "/etc/baron/nginx.conf", "-g", "daemon off;"]
+    volumes:
+      - sites:{bench}/sites:ro
+      - ./nginx.conf:/etc/baron/nginx.conf:ro
+    ports: ["127.0.0.1:{port}:8080"]
+    depends_on: [backend, websocket]
+    mem_limit: 128m
+  redis-cache:
+    <<: *svc
+    image: {redis}
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru", "--save", "", "--appendonly", "no"]
+    mem_limit: 192m
+  redis-queue:
+    <<: *svc
+    image: {redis}
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes: [redis-queue:/data]
+    mem_limit: 192m
+{db}networks:
+  site:
+    driver: bridge
+    ipam:
+      config: [{{subnet: "{subnet}"}}]
+    labels: *labels
+volumes:
+  sites: {{labels: *labels}}
+  logs: {{labels: *labels}}
+  redis-queue: {{labels: *labels}}
+{db_volume}'''
+
+COMPOSE_DB = r'''  db:
+    <<: *svc
+    image: {mariadb}
+    environment:
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_root
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--skip-character-set-client-handshake",
+              "--innodb-buffer-pool-size={buffer}"]
+    volumes:
+      - db:/var/lib/mysql
+      - ./secrets/db_root_password:/run/secrets/db_root:ro
+    mem_limit: {mem_db}m
+'''
+
+SHARED_DB_COMPOSE = r'''# Rendered by baron-helper — shared MariaDB for Economy sites. Do not edit.
+name: baron-mariadb
+services:
+  db:
+    image: {mariadb}
+    container_name: baron-mariadb
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_root
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--skip-character-set-client-handshake",
+              "--innodb-buffer-pool-size=512M"]
+    volumes:
+      - data:/var/lib/mysql
+      - ./secrets/root_password:/run/secrets/db_root:ro
+    mem_limit: 1536m
+    labels:
+      com.baronsystems.managed: "true"
+      com.baronsystems.role: "shared-mariadb"
+volumes:
+  data:
+    labels:
+      com.baronsystems.managed: "true"
+'''
+
+# Runs once inside a throw-away container of the site image: common config + new site + apps. Secrets come from a
+# root-written file mounted read-only (never on a command line); the file is deleted by the helper afterwards.
+SITE_SETUP_SCRIPT = r'''
+import json, os, sys
+cfg = json.load(open("/run/baron/setup.json"))
+os.chdir("/home/frappe/frappe-bench/sites")
+common = {"db_host": "db", "db_port": 3306, "redis_cache": "redis://redis-cache:6379", "redis_queue": "redis://redis-queue:6379",
+          "redis_socketio": "redis://redis-queue:6379", "socketio_port": 9000, "default_site": cfg["site"],
+          "webserver_port": 8000}
+json.dump(common, open("common_site_config.json", "w"), indent=1)
+import frappe
+from frappe.installer import _new_site
+frappe.init(cfg["site"], new_site=True)
+_new_site(None, cfg["site"], db_root_username="root", db_root_password=cfg["dbRoot"], admin_password=cfg["admin"],
+          install_apps=cfg["apps"], db_type="mariadb", db_host="db", mariadb_user_host_login_scope="%")
+print("@@SITE@@ created")
+'''
+
+
+def _site_estimate(mode, tier):
+    return TIERS[tier]["estimate"][mode] * 1024 ** 2
+
+
+def v_site_list(cfg, uid, pos, opts, audit):
+    sites = []
+    if os.path.isdir(SITES_ROOT):
+        for slug in sorted(os.listdir(SITES_ROOT)):
+            doc = _read_json("%s/%s/site.json" % (SITES_ROOT, slug))
+            if isinstance(doc, dict):
+                doc["unitActive"] = _unit_running(_site_unit(doc["site"]))
+                sites.append(doc)
+    out({"ok": True, "sites": sites})
+
+
+def v_site_status(cfg, uid, pos, opts, audit):
+    site = pos[0]
+    doc = _site(site)
+    if not doc:
+        raise Refused("not-found", EX_POLICY, "no site " + site)
+    doc["unitActive"] = _unit_running(_site_unit(site))
+    if doc.get("state") == "creating" and not doc["unitActive"] and not ROOT:
+        doc["state"], doc["message"] = "failed", "the creation unit is no longer running (server restarted or the unit was killed)"
+    has_compose = os.path.exists(_site_dir(site) + "/compose.yaml")
+    rc, o, _ = _compose(site, ["ps", "-a", "--format", "json"], READ_TIMEOUT) if doc.get("state") != "removed" and has_compose else (1, b"", b"")
+    text = o.decode().strip()
+    try:
+        rows = json.loads(text) if text.startswith("[") else [json.loads(l) for l in text.splitlines() if l.strip()]
+    except ValueError:
+        rows = []
+    services = []
+    for c in rows:
+        services.append({k: c.get(k) for k in ("Service", "Name", "ID", "State", "Status", "Health", "ExitCode")})
+    doc["services"] = services
+    out(dict(doc, ok=True))
+
+
+def v_site_log(cfg, uid, pos, opts, audit):
+    site = pos[0]
+    if not _site(site):
+        raise Refused("not-found", EX_POLICY, "no site " + site)
+    path = _site_dir(site) + "/create.log"
+    pos_, checks = 0, 0
+    deadline = time.monotonic() + STREAM_MAX_SECONDS
+    while True:
+        try:
+            with open(path, "rb") as f:
+                f.seek(pos_)
+                chunk = f.read(1 << 20)
+        except FileNotFoundError:
+            chunk = b""
+        if chunk:
+            pos_ += len(chunk)
+            sys.stdout.write(chunk.decode("utf-8", "replace"))
+            sys.stdout.flush()
+            continue
+        if not opts.get("--follow") or (_site(site) or {}).get("state") != "creating" or time.monotonic() > deadline:
+            return 0
+        checks += 1
+        if checks % 5 == 0 and not _unit_running(_site_unit(site)):
+            time.sleep(1)
+            if (_site(site) or {}).get("state") == "creating" and not _unit_running(_site_unit(site)):
+                sys.stdout.write("\n[baron] the creation unit is no longer running\n")
+                return 0
+        r, _, _ = select.select([0], [], [], 1.0)
+        if r and not os.read(0, 4096):
+            return 0
+
+
+def _read_admin_password():
+    data = b""
+    while len(data) < 4096:
+        r, _, _ = select.select([0], [], [], 10.0)
+        if not r:
+            break
+        chunk = os.read(0, 4096)
+        if not chunk:
+            break
+        data += chunk
+    try:
+        pw = json.loads(data.decode()).get("adminPassword")
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        pw = None
+    if not isinstance(pw, str) or not 8 <= len(pw) <= 128 or not all(0x20 <= ord(ch) < 0x7f for ch in pw):
+        raise Refused("bad-argument", EX_USAGE, "the Administrator password must be 8–128 printable ASCII characters (sent on stdin)")
+    return pw
+
+
+def v_site_create(cfg, uid, pos, opts, audit):
+    site, h, mode, tier, apps_arg, registry = pos
+    audit.set(site=site, hash12=h, mode=mode, tier=tier)
+    problem = registry_host_problem(registry)
+    if problem:
+        raise Refused("policy", EX_POLICY, "image registry: " + problem)
+    admin = _read_admin_password()
+    image_apps = _image_apps(h)
+    apps = [] if apps_arg == "none" else apps_arg.split(",")
+    for a in apps:
+        if a == "frappe" or a not in image_apps or apps.count(a) > 1:
+            raise Refused("policy", EX_POLICY, "app %s cannot be installed from baron/frappe:%s (available: %s)"
+                          % (a, h, ", ".join(x for x in image_apps if x != "frappe") or "none"))
+    with _Lock(SITES_ROOT + "/.lock"):
+        if os.path.lexists(_site_dir(site)):
+            raise Refused("exists", EX_POLICY, "a site named %s already exists on this server" % site)
+        _, avail = _disk_ok()
+        need = _site_estimate(mode, tier) + SITE_RESERVE + (0 if mode == "isolated" or _shared_db_exists() else 1536 * 1024 ** 2)
+        if avail and avail < need:
+            raise Refused("resources", EX_POLICY, "not enough available memory for this site: %d MiB available, about %d MiB needed (%s, %s)"
+                          % (avail // 1024 ** 2, need // 1024 ** 2, mode, tier))
+        free, _ = _disk_ok()
+        if free < 5 * 1024 ** 3:
+            raise Refused("resources", EX_POLICY, "not enough free disk for a site: %.1f GiB free, 5 GiB needed" % (free / 1024 ** 3))
+        subnet, port = _allocate(site)
+        d = _site_dir(site)
+        os.makedirs(d + "/secrets", mode=0o700)
+        os.chmod(d, 0o700)
+        _write_json(d + "/secrets/setup-admin.json", {"admin": admin}, 0o600)
+        _set_site(site, site=site, slug=_slug(site), image="baron/frappe:" + h, hash12=h, mode=mode, tier=tier, apps=apps,
+                  registry=registry, subnet=subnet, port=port, state="creating", step="queued", createdBy=uid, createdAt=_now_iso(),
+                  project="baron-" + _slug(site), template=TEMPLATE_VERSION)
+    if ROOT:
+        p = subprocess.run([HELPER_PATH, "site-run", site], env=dict(os.environ), stdin=subprocess.DEVNULL, close_fds=True)
+        out({"ok": p.returncode == 0, "site": site, "state": (_site(site) or {}).get("state")})
+        return 0
+    cmd = [SYSTEMD_RUN, "--unit=" + _site_unit(site), "--description=Baron site " + site, "--collect", "--quiet",
+           "--property=KillMode=mixed", "--property=TimeoutStopSec=60", "--property=RuntimeMaxSec=3600",
+           "--setenv=LC_ALL=C", "--", HELPER_PATH, "site-run", site]
+    p = subprocess.run(cmd, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, close_fds=True)
+    if p.returncode != 0:
+        _set_site(site, state="failed", message="could not start the creation unit: " + p.stdout.decode("utf-8", "replace")[-300:])
+        raise Refused("start-failed", EX_INTERNAL, "could not start the site creation unit")
+    out({"ok": True, "site": site, "state": "creating", "port": port, "unit": _site_unit(site)})
+
+
+def _shared_db_exists():
+    return docker(["container", "inspect", SHARED_DB], READ_TIMEOUT)[0] == 0
+
+
+def _db_ready(container, log, seconds=180):
+    """mariadb-admin ping over TCP answers 'alive' without credentials ('Access denied' also means the server is up). TCP,
+    because on first start the image runs a temporary init server without networking that answers on the socket."""
+    for _ in range(seconds // 2):
+        rc, o, e = docker(["exec", container, "mariadb-admin", "ping", "--protocol=tcp", "-h", "127.0.0.1", "--connect-timeout=2"], READ_TIMEOUT)
+        if b"alive" in o + e or (b"Access denied" in o + e):
+            return
+        time.sleep(2)
+    raise Refused("db", EX_INTERNAL, "MariaDB did not become ready")
+
+
+def _ensure_shared_db(registry, log):
+    os.makedirs(MARIADB_DIR + "/secrets", mode=0o700, exist_ok=True)
+    pw = MARIADB_DIR + "/secrets/root_password"
+    if not os.path.exists(pw):
+        with os.fdopen(os.open(pw, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w") as f:
+            f.write(_secret())
+    if not os.path.exists(MARIADB_DIR + "/compose.yaml"):
+        with open(MARIADB_DIR + "/compose.yaml", "w") as f:
+            f.write(SHARED_DB_COMPOSE.format(mariadb=_pin(registry, MARIADB_IMAGE, log)))
+    if _run_logged(log, [DOCKER, "compose", "-p", "baron-mariadb", "-f", MARIADB_DIR + "/compose.yaml", "--project-directory", MARIADB_DIR,
+                         "up", "-d"], DOCKER_ENV, 600) != 0:
+        raise Refused("db", EX_INTERNAL, "could not start the shared MariaDB")
+    _db_ready(SHARED_DB, log)
+    return open(pw).read().strip()
+
+
+def _render_site(doc, redis, mariadb):
+    t = TIERS[doc["tier"]]
+    db = ""
+    if doc["mode"] == "isolated":
+        db = COMPOSE_DB.format(mariadb=mariadb, buffer=t["buffer"], mem_db=t["db"])
+    return COMPOSE.format(template=TEMPLATE_VERSION, site=doc["site"], slug=doc["slug"], mode=doc["mode"], tier=doc["tier"], h=doc["hash12"],
+                          bench=BENCH, workers=t["workers"], mem_backend=t["backend"], mem_worker=t["worker"], port=doc["port"], redis=redis,
+                          db=db, subnet=doc["subnet"], db_volume="  db: {labels: *labels}\n" if doc["mode"] == "isolated" else "")
+
+
+def v_site_run(cfg, uid, pos, opts, audit):
+    site = pos[0]
+    if os.environ.get("SUDO_UID") is not None or (not ROOT and not os.environ.get("INVOCATION_ID")):
+        raise Refused("caller", EX_POLICY, "site-run is started by site-create only")
+    doc = _site(site)
+    if not doc or doc.get("state") != "creating":
+        raise Refused("not-found", EX_POLICY, "no site being created: " + site)
+    d = _site_dir(site)
+    audit.set(site=site)
+    fd = os.open(d + "/create.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o640)
+    log = os.fdopen(fd, "a", buffering=1, encoding="utf-8", errors="replace")
+    setup = run_dir("site-setup") + "/" + secrets.token_hex(8) + ".json"
+
+    def on_term(*_):
+        for c in list(_children):
+            try:
+                os.killpg(c.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        raise _Cancelled()
+
+    signal.signal(signal.SIGTERM, on_term)
+    t0 = time.time()
+    try:
+        log.write("Baron site %s — %s, %s, image %s — %s\n" % (site, doc["mode"], doc["tier"], doc["image"], _now_iso()))
+        _set_site(site, step="pull images")
+        redis = _pin(doc["registry"], REDIS_IMAGE, log)
+        mariadb = _pin(doc["registry"], MARIADB_IMAGE, log)
+        with open(d + "/nginx.conf", "w") as f:
+            f.write(NGINX_CONF.format(site=site, bench=BENCH))
+        os.chmod(d + "/nginx.conf", 0o644)
+        if doc["mode"] == "isolated":
+            pw = d + "/secrets/db_root_password"
+            with os.fdopen(os.open(pw, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w") as f:
+                f.write(_secret())
+        with open(d + "/compose.yaml", "w") as f:
+            f.write(_render_site(doc, redis, mariadb))
+        _set_site(site, step="start services", images={"redis": redis, "mariadb": mariadb})
+        services = ["redis-cache", "redis-queue"] + (["db"] if doc["mode"] == "isolated" else [])
+        if _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "up", "-d"] + services,
+                       DOCKER_ENV, 600) != 0:
+            raise Refused("compose", EX_INTERNAL, "could not start the site services")
+        if doc["mode"] == "economy":
+            _set_site(site, step="shared database")
+            db_root = _ensure_shared_db(doc["registry"], log)
+            rc, o, e = docker(["network", "connect", "--alias", "db", doc["project"] + "_site", SHARED_DB], CHANGE_TIMEOUT)
+            if rc != 0 and b"already exists" not in o + e:
+                raise Refused("network", EX_INTERNAL, "could not connect the shared MariaDB to the site network")
+        else:
+            db_root = open(d + "/secrets/db_root_password").read().strip()
+            _db_ready(doc["project"] + "-db-1", log)
+        _set_site(site, step="create site")
+        admin = (_read_json(d + "/secrets/setup-admin.json") or {}).get("admin")
+        with os.fdopen(os.open(setup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w") as f:
+            json.dump({"site": site, "dbRoot": db_root, "admin": admin, "apps": doc["apps"]}, f)
+        os.chown(setup, 1000, 1000) if not ROOT else None
+        os.chmod(setup, 0o400)
+        if _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "run", "--rm", "--no-deps",
+                             "-T", "-v", setup + ":/run/baron/setup.json:ro", "backend", "python", "-c", SITE_SETUP_SCRIPT], DOCKER_ENV, 1800) != 0:
+            raise Refused("create", EX_INTERNAL, "Frappe could not create the site (see the creation log)")
+        _set_site(site, step="start site")
+        if _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "up", "-d"],
+                       DOCKER_ENV, 600) != 0:
+            raise Refused("compose", EX_INTERNAL, "could not start the site")
+        _set_site(site, step="health check")
+        ok = False
+        for _ in range(60):
+            rc, o, _ = _compose(site, ["exec", "-T", "backend", "python", "-c",
+                                       "import urllib.request as u; print(u.urlopen(u.Request('http://frontend:8080/api/method/ping', "
+                                       "headers={'Host': '%s'}), timeout=10).read().decode())" % site], READ_TIMEOUT)
+            if rc == 0 and b"pong" in o:
+                ok = True
+                break
+            time.sleep(3)
+        if not ok:
+            raise Refused("health", EX_INTERNAL, "the site does not answer /api/method/ping")
+        _set_site(site, state="ready", step="done", message="", createdIn=round(time.time() - t0), finishedAt=_now_iso())
+        log.write("DONE %s in %ss — open it with Open Site (SSH tunnel to 127.0.0.1:%s)\n" % (site, round(time.time() - t0), doc["port"]))
+        return 0
+    except _Cancelled:
+        _set_site(site, state="failed", step="cancelled", message="creation cancelled", finishedAt=_now_iso())
+        log.write("CANCELLED\n")
+        return 0
+    except Refused as e:
+        _set_site(site, state="failed", message=e.message, finishedAt=_now_iso())
+        log.write("FAILED: %s\n" % e.message)
+        raise
+    finally:
+        _rm(setup)
+        _rm(d + "/secrets/setup-admin.json")
+        log.close()
+
+
+def _site_ready(site):
+    doc = _site(site)
+    if not doc:
+        raise Refused("not-found", EX_POLICY, "no site " + site)
+    if doc.get("state") == "creating" and _unit_running(_site_unit(site)):
+        raise Refused("busy", EX_BUSY, "the site is still being created")
+    return doc
+
+
+def v_site_action(action):
+    def handler(cfg, uid, pos, opts, audit):
+        site = pos[0]
+        doc = _site_ready(site)
+        if doc.get("state") != "ready":
+            raise Refused("policy", EX_POLICY, "the site is %s; %s needs a ready site" % (doc.get("state"), action))
+        audit.set(site=site)
+        if doc["mode"] == "economy" and action != "stop":
+            docker(["start", SHARED_DB], CHANGE_TIMEOUT)
+        rc, o, e = _compose(site, [action], 300)
+        sys.stdout.write((o + e).decode("utf-8", "replace")[-2000:])
+        out({"ok": rc == 0, "site": site, "action": action})
+        return 0 if rc == 0 else EX_INTERNAL
+    return handler
+
+
+def _site_config(site):
+    """The site's own site_config.json, read from its volume by a throw-away container (works when the site is stopped)."""
+    rc, o, _ = _compose(site, ["run", "--rm", "--no-deps", "-T", "--entrypoint", "cat", "backend", "%s/sites/%s/site_config.json" % (BENCH, site)], 300)
+    try:
+        return json.loads(o.decode()) if rc == 0 else {}
+    except ValueError:
+        return {}
+
+
+def v_site_remove(cfg, uid, pos, opts, audit):
+    """A ready site: backup first (kept in /var/lib/baron/backups/<slug>/), then containers and network are removed; the
+    data volumes are kept. --delete-data also removes the volumes and the site's database and database user (also for a
+    site removed earlier with its data kept, or one whose creation failed)."""
+    site = pos[0]
+    delete = bool(opts.get("--delete-data"))
+    audit.set(site=site, deleteData=delete)
+    with _Lock(SITES_ROOT + "/.lock"):
+        doc = _site(site)
+        if not doc:
+            raise Refused("not-found", EX_POLICY, "no site " + site)
+        if doc.get("state") == "removed" and not delete:
+            raise Refused("policy", EX_POLICY, "the site was already removed (data kept); use --delete-data to delete its data")
+        if _unit_running(_site_unit(site)):
+            subprocess.run([SYSTEMCTL, "stop", _site_unit(site) + ".service"], stdin=subprocess.DEVNULL, capture_output=True, timeout=120, close_fds=True)
+            doc = _site(site)
+        if not os.path.exists(_site_dir(site) + "/compose.yaml"):  # failed before anything was started: only the record exists
+            _release(site)
+            _rm(_site_dir(site))
+            out({"ok": True, "site": site, "backup": None, "dataDeleted": True})
+            return 0
+        backup = None
+        if doc.get("state") == "ready":
+            if doc["mode"] == "economy":
+                docker(["start", SHARED_DB], CHANGE_TIMEOUT)
+            _compose(site, ["up", "-d"], 300)
+            rc, o, e = _compose(site, ["exec", "-T", "backend", "python", "-m", "frappe.utils.bench_helper", "frappe", "--site", site,
+                                       "backup", "--with-files"], 1800)
+            if rc != 0:
+                raise Refused("backup", EX_INTERNAL, "the backup before removal failed; nothing was removed: "
+                              + (o + e).decode("utf-8", "replace").strip()[-300:])
+            backup = "%s/%s/%s" % (SITE_BACKUPS, _slug(site), time.strftime("%Y%m%d-%H%M%S", time.gmtime()))
+            os.makedirs(backup, mode=0o700)
+            rc, cid, _ = _compose(site, ["ps", "-q", "backend"], READ_TIMEOUT)
+            rc, o, e = docker(["cp", "%s:%s/sites/%s/private/backups/." % (cid.decode().strip(), BENCH, site), backup], 1800)
+            if rc != 0 or not os.listdir(backup):
+                raise Refused("backup", EX_INTERNAL, "could not copy the backup off the site; nothing was removed")
+        site_cfg = _site_config(site) if delete and doc["mode"] == "economy" else {}
+        if doc["mode"] == "economy":
+            docker(["network", "disconnect", "-f", doc["project"] + "_site", SHARED_DB], CHANGE_TIMEOUT)
+            name, user = site_cfg.get("db_name"), site_cfg.get("db_user") or site_cfg.get("db_name")
+            if delete and re.fullmatch(r"_[0-9a-f]{16}", str(name)) and re.fullmatch(r"_[0-9a-f]{16}", str(user)) and _shared_db_exists():
+                env = dict(DOCKER_ENV, MYSQL_PWD=open(MARIADB_DIR + "/secrets/root_password").read().strip())
+                rc, o, e = docker(["exec", "-e", "MYSQL_PWD", SHARED_DB, "mariadb", "-uroot", "-e",
+                                   "DROP DATABASE IF EXISTS `%s`; DROP USER IF EXISTS '%s'@'%%';" % (name, user)], CHANGE_TIMEOUT, env=env)
+                if rc != 0:
+                    raise Refused("db", EX_INTERNAL, "could not drop the site database: " + (o + e).decode("utf-8", "replace")[-200:])
+        rc, o, e = _compose(site, ["down", "--remove-orphans"] + (["-v"] if delete else []), 600)
+        if rc != 0:
+            raise Refused("compose", EX_INTERNAL, "could not remove the site containers: " + (o + e).decode("utf-8", "replace")[-300:])
+        _release(site)
+        if delete:
+            _rm(_site_dir(site))
+        else:
+            _set_site(site, state="removed", step="removed", message="containers removed; data volumes kept", removedAt=_now_iso())
+    out({"ok": True, "site": site, "backup": backup, "dataDeleted": delete})
+
+
 HANDLERS = {
     "version": v_version,
     "docker-info": v_docker_info,
@@ -1377,6 +2093,15 @@ HANDLERS = {
     "build-log": v_build_log,
     "build-cancel": v_build_cancel,
     "builder-prune": v_builder_prune,
+    "site-list": v_site_list,
+    "site-status": v_site_status,
+    "site-log": v_site_log,
+    "site-create": v_site_create,
+    "site-run": v_site_run,
+    "site-start": v_site_action("start"),
+    "site-stop": v_site_action("stop"),
+    "site-restart": v_site_action("restart"),
+    "site-remove": v_site_remove,
 }
 
 
@@ -1405,6 +2130,9 @@ def main(argv):
         sys.stdout.flush()
         return e.rc
     except Exception as e:  # never leak a traceback with paths/values
+        if ROOT and os.environ.get("BARON_HELPER_TEST_TRACE"):  # unprivileged tests only
+            import traceback
+            traceback.print_exc()
         audit.write("failed", EX_INTERNAL, "internal:" + type(e).__name__)
         sys.stdout.write(json.dumps({"ok": False, "code": "internal", "message": type(e).__name__}) + "\n")
         return EX_INTERNAL

@@ -98,7 +98,7 @@ class HelperEnv:
         return {
             "BARON_HELPER_TEST_ROOT": self.root, "BARON_HELPER_TEST_DOCKER": self.docker,
             "FAKE_DOCKER_LOG": self.log, "FAKE_DOCKER_STATE": self.state, "PATH": "/usr/bin:/bin",
-            "BARON_HELPER_TEST_SESSION": self.session,
+            "BARON_HELPER_TEST_SESSION": self.session, "BARON_HELPER_TEST_TRACE": "1",
         }
 
     def run(self, *args, stdin=b"", timeout=30, extra_env=None):
@@ -300,7 +300,7 @@ class TestBuild(Base):
         st["verify"] = {"python": "3.14.10", "apps": {"frappe": "16.23.0", "erpnext": "16.20.1", "private_app": "1.0"}, "uid": 1000,
                         "chromium": "Chromium 156.0 built on Debian", "node": "v24.22.3", "wkhtmltopdf": None, "arabicFonts": ["Noto Naskh Arabic"],
                         "pip": ["frappe==16.23.0"], "dpkg": ["chromium=156"], "compilers": [], "assets": 7,
-                        "tini": True, "setpriv": True}
+                        "tini": True, "setpriv": True, "nginx": True}
         json.dump(st, open(self.h.state, "w"))
 
     def profile(self, mutate=None, pid="p-erp-test", rev=1):
@@ -311,7 +311,7 @@ class TestBuild(Base):
             {"appId": "private-app", "name": "private_app", "repoUrl": "file://%s/private_app" % self.repos, "branch": "main", "commit": self.priv_commit,
              "auth": "deployKey", "frappeDependencies": {}, "requiredApps": []},
         ]
-        builder = {"version": "baron-builder/1", "arch": "amd64", "baseImage": "python:3.14-slim-trixie", "baseImageDigest": "sha256:" + "1" * 64,
+        builder = {"version": "baron-builder/2", "arch": "amd64", "baseImage": "python:3.14-slim-trixie", "baseImageDigest": "sha256:" + "1" * 64,
                    "nodeTarball": {"file": "node-v24.22.3-linux-x64.tar.xz", "sha256": "2" * 64}}
         runtime = {"python": "3.14", "node": "24"}
         r = {"schema": 1, "profileId": pid, "name": "ERP test", "revision": rev, "createdAt": "x", "createdBy": "t", "framework": fw, "apps": apps,
@@ -479,7 +479,7 @@ class TestBuild(Base):
             r = self.profile()
             st = json.load(open(self.h.state))
             v = {"python": "3.14.10", "apps": {"frappe": "16", "erpnext": "16", "private_app": "1"}, "uid": 1000, "chromium": "Chromium 156",
-                 "wkhtmltopdf": None, "compilers": [], "arabicFonts": ["Noto Naskh Arabic"], "tini": True, "setpriv": True}
+                 "wkhtmltopdf": None, "compilers": [], "arabicFonts": ["Noto Naskh Arabic"], "tini": True, "setpriv": True, "nginx": True}
             v.update(bad)
             st["verify"] = v
             json.dump(st, open(self.h.state, "w"))
@@ -637,3 +637,174 @@ class TestAudit(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+ADMIN = "Admin-Pass-Secret-123"
+SITE_SOURCES = "docker.io/library"
+
+
+class TestSites(TestBuild):
+    """Phase 4e: sites through the helper (compose projects rendered from the helper's template)."""
+
+    def image(self):
+        r = self.profile()
+        self.assertEqual(self.build()[0], 0)
+        return r["hash"][:12]
+
+    def create(self, site, h, mode="economy", tier="small", apps="erpnext", password=ADMIN, extra_env=None):
+        stdin = json.dumps({"adminPassword": password}).encode() if password is not None else b""
+        rc, out, err = self.h.run("site-create", site, h, mode, tier, apps, SITE_SOURCES, stdin=stdin, timeout=120, extra_env=extra_env)
+        return rc, out, err
+
+    def site_dir(self, site):
+        return os.path.join(self.h.root, "var/lib/baron/sites", site.replace(".", "-"))
+
+    def fake(self):
+        return json.load(open(self.h.state))
+
+    def test_economy_site_from_the_template_password_only_through_a_root_file(self):
+        h = self.image()
+        rc, out, err = self.create("erp.example.com", h)
+        self.assertEqual(rc, 0, out + err)
+        rc, out, _ = self.h.run("site-status", "erp.example.com")
+        st = json.loads(out)
+        self.assertEqual(st["state"], "ready", st)
+        self.assertEqual((st["mode"], st["tier"], st["apps"], st["port"], st["subnet"]), ("economy", "small", ["erpnext"], 18000, "10.210.0.0/27"))
+        d = self.site_dir("erp.example.com")
+        compose = open(os.path.join(d, "compose.yaml")).read()
+        for want in ('image: baron/frappe:%s' % h, '"127.0.0.1:18000:8080"', 'subnet: "10.210.0.0/27"', "redis@sha256:", '"-w", "2"',
+                     "mem_limit: 768m", 'cap_drop: [ALL]', 'user: "1000:1000"', "no-new-privileges:true", "restart: unless-stopped",
+                     "name: baron-erp-example-com", 'com.baronsystems.site: "erp.example.com"'):
+            self.assertIn(want, compose)
+        self.assertNotIn("  db:\n", compose, "economy: no own database")
+        self.assertNotIn(ADMIN, compose)
+        self.assertIn("proxy_set_header X-Frappe-Site-Name erp.example.com;", open(os.path.join(d, "nginx.conf")).read())
+        f = self.fake()
+        proj = f["compose"]["baron-erp-example-com"]
+        self.assertEqual(proj["setup"]["admin"], ADMIN)
+        self.assertEqual(proj["setup"]["apps"], ["erpnext"])
+        self.assertEqual(len(proj["setup"]["dbRoot"]), 48)
+        self.assertEqual(proj["setupMode"], "0o400")
+        self.assertTrue(f["sharedDb"])
+        self.assertIn(["network", "connect", "--alias", "db", "baron-erp-example-com_site", "baron-mariadb"], f["netOps"])
+        self.assertTrue(os.path.exists(os.path.join(self.h.root, "var/lib/baron/mariadb/compose.yaml")))
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.h.root, "var/lib/baron/mariadb/secrets/root_password")).st_mode), 0o600)
+        # the password is never on a command line, in the audit or left on disk
+        self.assertNotIn(ADMIN, open(self.h.log).read())
+        self.assertNotIn(ADMIN, self.h.audit_raw())
+        self.assertEqual(os.listdir(os.path.join(self.h.root, "run/baron-helper/site-setup")), [])
+        self.assertFalse(os.path.exists(os.path.join(d, "secrets/setup-admin.json")))
+        for root_, _dirs, files in os.walk(os.path.join(self.h.root, "var/lib/baron")):
+            for name in files:
+                with open(os.path.join(root_, name), "rb") as fh:
+                    self.assertNotIn(ADMIN.encode(), fh.read(), name)
+        rc, out, _ = self.h.run("site-list")
+        self.assertEqual([s["site"] for s in json.loads(out)["sites"]], ["erp.example.com"])
+
+    def test_isolated_site_gets_its_own_database_network_and_port(self):
+        h = self.image()
+        self.assertEqual(self.create("a.example.com", h)[0], 0)
+        rc, out, err = self.create("b.example.com", h, mode="isolated", tier="medium", apps="none")
+        self.assertEqual(rc, 0, out + err)
+        st = json.loads(self.h.run("site-status", "b.example.com")[1])
+        self.assertEqual((st["state"], st["port"], st["subnet"], st["apps"]), ("ready", 18001, "10.210.0.32/27", []))
+        d = self.site_dir("b.example.com")
+        compose = open(os.path.join(d, "compose.yaml")).read()
+        self.assertIn("  db:\n", compose)
+        self.assertIn("mariadb@sha256:", compose)
+        self.assertIn("--innodb-buffer-pool-size=512M", compose)
+        self.assertIn('"-w", "4"', compose)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(d, "secrets/db_root_password")).st_mode), 0o600)
+        self.assertEqual(self.fake()["compose"]["baron-b-example-com"]["setup"]["apps"], [])
+
+    def test_existing_networks_are_skipped(self):
+        h = self.image()
+        st = self.fake()
+        st["netSubnets"] = ["10.210.0.0/24", "172.17.0.0/16"]
+        json.dump(st, open(self.h.state, "w"))
+        self.assertEqual(self.create("c.example.com", h)[0], 0)
+        self.assertEqual(json.loads(self.h.run("site-status", "c.example.com")[1])["subnet"], "10.210.1.0/27")
+
+    def test_refusals_before_anything_is_created(self):
+        h = self.image()
+        for bad in ("Erp.example.com", "localhost", "-a.example.com", "a..example.com", "erp.example.com;id", "e" * 70 + ".com"):
+            rc, out, _ = self.create(bad, h)
+            self.assertEqual(rc, 64, bad + out)
+        for apps, why in (("hrms", "cannot be installed"), ("frappe", "cannot be installed"), ("erpnext,erpnext", "cannot be installed")):
+            rc, out, _ = self.create("x.example.com", h, apps=apps)
+            self.assertEqual(rc, 65, out)
+            self.assertIn(why, out)
+        for pw in (None, "short", "x" * 129, "tab\tpw-123456"):
+            rc, out, _ = self.create("x.example.com", h, password=pw)
+            self.assertEqual(rc, 64, out)
+            self.assertIn("Administrator password", out)
+        rc, out, _ = self.create("x.example.com", "0" * 12)
+        self.assertEqual(rc, 65)
+        self.assertIn("does not exist", out)
+        st = self.fake()
+        st["built"][h]["labels"]["com.baronsystems.builder"] = "baron-builder/1"
+        json.dump(st, open(self.h.state, "w"))
+        rc, out, _ = self.create("x.example.com", h)
+        self.assertEqual(rc, 65)
+        self.assertIn("sites need baron-builder/2", out)
+        self.assertFalse(os.path.exists(self.site_dir("x.example.com")))
+        self.assertEqual(self.h.run("site-run", "x.example.com", extra_env={"SUDO_UID": "1000"})[0], 65)
+
+    def test_a_failed_creation_is_reported_and_leaves_no_secret(self):
+        h = self.image()
+        st = self.fake()
+        st["createMode"] = "fail"
+        json.dump(st, open(self.h.state, "w"))
+        self.create("f.example.com", h)
+        st = json.loads(self.h.run("site-status", "f.example.com")[1])
+        self.assertEqual(st["state"], "failed")
+        self.assertIn("could not create the site", st["message"])
+        self.assertEqual(os.listdir(os.path.join(self.h.root, "run/baron-helper/site-setup")), [])
+        self.assertFalse(os.path.exists(os.path.join(self.site_dir("f.example.com"), "secrets/setup-admin.json")))
+        self.assertIn("FAILED", self.h.run("site-log", "f.example.com")[1])
+        self.assertEqual(self.h.run("site-start", "f.example.com")[0], 65, "actions need a ready site")
+
+    def test_start_stop_restart_and_remove_with_backup_then_delete_data(self):
+        h = self.image()
+        self.assertEqual(self.create("r.example.com", h)[0], 0)
+        for a in ("stop", "start", "restart"):
+            rc, out, _ = self.h.run("site-" + a, "r.example.com")
+            self.assertEqual(rc, 0, out)
+        calls = self.fake()["compose"]["baron-r-example-com"]["calls"]
+        self.assertIn(["stop"], calls)
+        self.assertIn(["restart"], calls)
+        rc, out, _ = self.h.run("site-remove", "r.example.com")
+        self.assertEqual(rc, 0, out)
+        res = json.loads(out.strip().splitlines()[-1])
+        self.assertFalse(res["dataDeleted"])
+        self.assertTrue(os.listdir(res["backup"]), "backup kept")
+        p = self.fake()["compose"]["baron-r-example-com"]
+        self.assertEqual(p["down"], ["down", "--remove-orphans"], "volumes kept")
+        self.assertEqual(json.loads(self.h.run("site-status", "r.example.com")[1])["state"], "removed")
+        self.assertNotIn("r.example.com", (json.load(open(os.path.join(self.h.root, "var/lib/baron/state.json"))).get("sites") or {}))
+        self.assertEqual(self.h.run("site-remove", "r.example.com")[0], 65, "already removed")
+        rc, out, _ = self.h.run("site-remove", "r.example.com", "--delete-data")
+        self.assertEqual(rc, 0, out)
+        f = self.fake()
+        self.assertEqual(f["compose"]["baron-r-example-com"]["down"], ["down", "--remove-orphans", "-v"])
+        self.assertEqual(f["sql"][-1]["sql"], "DROP DATABASE IF EXISTS `_0123456789abcdef`; DROP USER IF EXISTS '_0123456789abcdef'@'%';")
+        self.assertTrue(f["sql"][-1]["pwdInEnv"], "root password through the environment, not the command line")
+        self.assertNotIn(open(os.path.join(self.h.root, "var/lib/baron/mariadb/secrets/root_password")).read().strip(), open(self.h.log).read())
+        self.assertFalse(os.path.exists(self.site_dir("r.example.com")))
+        self.assertEqual(self.create("r.example.com", h)[0], 0, "the name can be used again")
+
+    def test_a_failed_backup_removes_nothing(self):
+        h = self.image()
+        self.assertEqual(self.create("k.example.com", h)[0], 0)
+        st = self.fake()
+        st["backupMode"] = "fail"
+        json.dump(st, open(self.h.state, "w"))
+        rc, out, _ = self.h.run("site-remove", "k.example.com", "--delete-data")
+        self.assertEqual(rc, 70, out)
+        self.assertIn("nothing was removed", out)
+        self.assertNotIn("down", self.fake()["compose"]["baron-k-example-com"])
+        self.assertEqual(json.loads(self.h.run("site-status", "k.example.com")[1])["state"], "ready")
+
+
+for _name in [n for n in dir(TestBuild) if n.startswith("test_")]:
+    setattr(TestSites, _name, None)  # the site tests reuse the build fixture, not the build tests

@@ -19,8 +19,10 @@ import {
   SectionKind,
   SectionNode,
   ServerNode,
+  SiteNode,
   VolumeNode,
 } from './nodes';
+import type { SiteRecord } from '../../sites/model';
 
 import { describeAccess, HelperStatus } from '../../helper/HelperService';
 
@@ -44,6 +46,8 @@ export interface TreeSources {
   baron?: (serverId: string) => InspectResult | undefined;
   profiles?: (serverId: string) => ProfileSummary[] | undefined;
   helper?: (serverId: string) => HelperStatus | undefined;
+  sites?: (serverId: string) => SiteRecord[] | undefined;
+  tunnelPort?: (serverId: string, site: string) => number | undefined;
 }
 
 const GB = 1024 ** 3;
@@ -110,6 +114,17 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
           new InfoNode(`${pid}:h`, 'Hash', l.hash, 'shield'),
         ];
       }
+      case 'site': {
+        const x = node.s;
+        const sid = `site:${node.serverId}:${x.site}`;
+        return [
+          new InfoNode(`${sid}:img`, 'Image', x.image, 'file-binary'),
+          new InfoNode(`${sid}:apps`, 'Applications', ['frappe', ...x.apps].join(', '), 'extensions'),
+          new InfoNode(`${sid}:mode`, 'Mode / size', `${x.mode} · ${x.tier}`, 'settings'),
+          new InfoNode(`${sid}:net`, 'Network', `${x.subnet} · 127.0.0.1:${x.port} on the server`, 'plug'),
+          ...(x.message ? [new InfoNode(`${sid}:msg`, 'Message', x.message, 'warning')] : []),
+        ];
+      }
       case 'containerGroup':
         return node.containers.map((c) => new ContainerNode(node.serverId, c));
       default:
@@ -144,12 +159,19 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
       return INFRA_SECTIONS.map((s) => new SectionNode(server.id, s.kind, s.label, s.icon));
     }
     if (node.kind === 'sites') {
+      const list = this.src.sites?.(server.id);
       const existing = report?.facts.benchConfigs ?? [];
+      const benches = existing.map((p, i) => new InfoNode(`bench:${server.id}:${i}`, p.replace(/\/sites\/common_site_config\.json$/, ''),
+        'existing bench (not managed by Baron)', 'folder-library'));
+      if (!list) {
+        return [new PlaceholderNode(`ph:${server.id}:sites`, 'Connect to list sites', 'Sites are read from the server through Baron Helper.',
+          { title: 'Refresh Sites', command: 'baron.sites.refresh', arguments: [{ serverId: server.id }] }), ...benches];
+      }
       return [
-        new PlaceholderNode(`ph:${server.id}:sites`, 'Baron-managed sites arrive in Phase 4',
-          'Creating and managing sites is part of the Deployment Engine (Phase 4).'),
-        ...existing.map((p, i) => new InfoNode(`bench:${server.id}:${i}`, p.replace(/\/sites\/common_site_config\.json$/, ''),
-          'existing bench (not managed by Baron)', 'folder-library')),
+        ...(list.length ? list.map((x) => new SiteNode(server.id, x, this.src.tunnelPort?.(server.id, x.site)))
+          : [new PlaceholderNode(`ph:${server.id}:sites-empty`, 'No sites yet — New Site…', 'Create one from a built image.',
+            { title: 'New Site', command: 'baron.sites.new', arguments: [{ serverId: server.id }] })]),
+        ...benches,
       ];
     }
     const inv = this.src.docker?.(server.id);

@@ -8,7 +8,7 @@ import { parseGitUrl } from '../apps/model';
  */
 export const PROFILE_SCHEMA = 1;
 /** Bump whenever the Dockerfile / build procedure of 4d changes: it is part of the hash. */
-export const BUILDER_VERSION = 'baron-builder/1';
+export const BUILDER_VERSION = 'baron-builder/2';
 export const DEFAULT_FRAMEWORK = { repoUrl: 'https://github.com/Baron-Systems/frappe', branch: 'version-16+' } as const;
 export const DEFAULT_PYTHON = '3.14';
 export const DEFAULT_NODE_MAJOR = '24';

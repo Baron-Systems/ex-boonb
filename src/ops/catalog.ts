@@ -14,6 +14,7 @@ import { HTTPS_SOURCE_RE, IMAGE_REF_RE, IMAGE_REGISTRY_RE } from '../core/config
 import { BUILDER_RESOLVE_HELPER_SCRIPT, BUILDER_RESOLVE_SCRIPT, PROFILE_READ_SCRIPT, PROFILE_SAVE_SCRIPT, PROFILES_LIST_SCRIPT } from '../profiles/profileScripts';
 import { HELPER_INSTALL_SCRIPT, HELPER_PROBE_SCRIPT, HELPER_REMOVE_SCRIPT } from '../helper/scripts';
 import { HELPER_PATH } from '../helper/protocol';
+import { SITE_NAME_RE } from '../sites/model';
 
 /**
  * The complete catalog of remote operations. ConnectionManager refuses anything not in this catalog.
@@ -53,6 +54,8 @@ export interface HelperVerb {
   /** Positional arguments and flags for the helper (exactly what is signed). */
   readonly build: (args: readonly string[]) => { pos: string[]; flags: Record<string, string | true> };
   readonly stream?: boolean;
+  /** The operation takes one secret JSON document on stdin (never on the command line). Only site-create. */
+  readonly secretStdin?: boolean;
 }
 
 /** argv for the helper: positionals, then flags (`--name value` or bare `--name`). */
@@ -103,6 +106,11 @@ export const P = {
   imageRefTag: { name: 'image reference', re: IMAGE_REF_RE },
   buildRevision: { name: 'revision', re: /^[1-9]\d{0,5}$/ },
   hash12: { name: 'build id', re: /^[0-9a-f]{12}$/ },
+  /** Site name = the final domain (lowercase, at least one dot). Same rule as the helper. */
+  siteName: { name: 'site name', re: SITE_NAME_RE },
+  siteMode: { name: 'mode', re: /^(economy|isolated)$/ },
+  siteTier: { name: 'size', re: /^(small|medium|large)$/ },
+  siteApps: { name: 'applications', re: /^(none|[a-z][a-z0-9_]{1,62}(,[a-z][a-z0-9_]{1,62}){0,19})$/ },
   fullId: { name: 'full id', re: /^[a-f0-9]{64}$/ },
   uuid: { name: 'uuid', re: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/ },
   kid: { name: 'key id', re: /^[0-9a-f]{8}$/ },
@@ -492,8 +500,8 @@ export const OP_VOLUME_RM = op({
 
 const hop = (o: Omit<OpSpec, 'sudo' | 'script'> & { helper: HelperVerb }): OpSpec =>
   op({ ...o, sudo: false, script: '' });
-const H = (verb: string, build: HelperVerb['build'] = (a) => ({ pos: [...a], flags: {} }), stream = false): HelperVerb =>
-  Object.freeze({ verb, build, stream });
+const H = (verb: string, build: HelperVerb['build'] = (a) => ({ pos: [...a], flags: {} }), stream = false, secretStdin = false): HelperVerb =>
+  Object.freeze({ verb, build, stream, ...(secretStdin ? { secretStdin } : {}) });
 const hdisplay = (verb: string) => (a: readonly string[]) => `sudo -n ${HELPER_PATH} ${verb}${a.length ? ' ' + a.join(' ') : ''}`;
 
 export const OP_H_VERSION = hop({ id: 'helper.version', title: 'Helper version', risk: 'read', params: [], timeoutMs: 30_000, display: hdisplay('version'), helper: H('version') });
@@ -581,6 +589,39 @@ export const OP_H_BUILD_LOG = hop({
 export const OP_H_BUILD_CANCEL = hop({ id: 'helper.build-cancel', title: 'Cancel image build', risk: 'change', params: [P.hash12], timeoutMs: 180_000, display: (a) => `sudo -n ${HELPER_PATH} build-cancel ${a[0]}  (→ systemctl stop baron-build-${a[0]}; temporary files removed)`, helper: H('build-cancel') });
 export const OP_H_BUILDER_PRUNE = hop({ id: 'helper.builder-prune', title: 'Clear the build cache', risk: 'destructive', params: [], timeoutMs: 660_000, display: () => `sudo -n ${HELPER_PATH} builder-prune  (→ docker buildx prune --builder baron-builder --all --force; images are kept)`, helper: H('builder-prune') });
 
+export const OP_H_SITE_LIST = hop({ id: 'helper.site-list', title: 'List sites', risk: 'read', params: [], timeoutMs: 60_000, display: hdisplay('site-list'), helper: H('site-list') });
+export const OP_H_SITE_STATUS = hop({ id: 'helper.site-status', title: 'Site status', risk: 'read', params: [P.siteName], timeoutMs: 60_000, display: hdisplay('site-status'), helper: H('site-status') });
+export const OP_H_SITE_LOG = hop({
+  id: 'helper.site-log',
+  title: 'Site creation log',
+  risk: 'read',
+  params: [P.siteName, P.flag],
+  timeoutMs: 0,
+  display: (a) => `sudo -n ${HELPER_PATH} site-log ${a[0]}${a[1] === '1' ? ' --follow' : ''}`,
+  helper: H('site-log', (a) => ({ pos: [a[0]], flags: a[1] === '1' ? { follow: true as const } : ({} as Record<string, string | true>) }), true),
+});
+export const OP_H_SITE_CREATE = hop({
+  id: 'helper.site-create',
+  title: 'Create site',
+  risk: 'change',
+  params: [P.siteName, P.hash12, P.siteMode, P.siteTier, P.siteApps, P.imageRegistry],
+  timeoutMs: 180_000,
+  display: (a) => `sudo -n ${HELPER_PATH} site-create ${a.join(' ')}  (Administrator password on stdin; compose project baron-${a[0].replace(/\./g, '-')} from the helper's template)`,
+  helper: H('site-create', undefined, false, true),
+});
+export const OP_H_SITE_START = hop({ id: 'helper.site-start', title: 'Start site', risk: 'change', params: [P.siteName], timeoutMs: 360_000, display: hdisplay('site-start'), helper: H('site-start') });
+export const OP_H_SITE_STOP = hop({ id: 'helper.site-stop', title: 'Stop site', risk: 'change', params: [P.siteName], timeoutMs: 360_000, display: hdisplay('site-stop'), helper: H('site-stop') });
+export const OP_H_SITE_RESTART = hop({ id: 'helper.site-restart', title: 'Restart site', risk: 'change', params: [P.siteName], timeoutMs: 360_000, display: hdisplay('site-restart'), helper: H('site-restart') });
+export const OP_H_SITE_REMOVE = hop({
+  id: 'helper.site-remove',
+  title: 'Remove site',
+  risk: 'destructive',
+  params: [P.siteName, P.flag],
+  timeoutMs: 3_600_000,
+  display: (a) => `sudo -n ${HELPER_PATH} site-remove ${a[0]}${a[1] === '1' ? ' --delete-data' : ''}  (backup first; containers and network removed${a[1] === '1' ? '; volumes, database and database user DELETED' : '; data volumes kept'})`,
+  helper: H('site-remove', (a) => ({ pos: [a[0]], flags: a[1] === '1' ? { 'delete-data': true as const } : ({} as Record<string, string | true>) })),
+});
+
 /** Read-only integrity probe (as the SSH user). */
 export const OP_HELPER_PROBE = op({
   id: 'helper.probe',
@@ -643,7 +684,8 @@ export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
     OP_CONTAINER_RM, OP_IMAGE_RM, OP_NETWORK_RM, OP_VOLUME_RM,
     OP_H_VERSION, OP_H_DOCKER_INFO, OP_H_INVENTORY, OP_H_EVENTS, OP_H_LOGS, OP_H_IMAGETOOLS, OP_H_AUDIT_TAIL,
     OP_H_CONTAINER_START, OP_H_CONTAINER_STOP, OP_H_CONTAINER_RESTART, OP_H_CONTAINER_RM, OP_H_IMAGE_RM, OP_H_NETWORK_RM,
-    OP_H_VOLUME_RM, OP_H_EXEC_SHELL, OP_H_BUILD_START, OP_H_BUILD_STATUS, OP_H_BUILD_LOG, OP_H_BUILD_CANCEL, OP_H_BUILDER_PRUNE,
+    OP_H_VOLUME_RM, OP_H_EXEC_SHELL, OP_H_BUILD_START, OP_H_BUILD_STATUS, OP_H_BUILD_LOG, OP_H_BUILD_CANCEL, OP_H_BUILDER_PRUNE, OP_H_SITE_LIST, OP_H_SITE_STATUS, OP_H_SITE_LOG, OP_H_SITE_CREATE,
+    OP_H_SITE_START, OP_H_SITE_STOP, OP_H_SITE_RESTART, OP_H_SITE_REMOVE,
     OP_HELPER_PROBE, OP_HELPER_INSTALL, OP_HELPER_REMOVE, OP_BUILDER_RESOLVE_H,
   ].map((o) => [o.id, o]),
 );

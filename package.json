@@ -2,7 +2,7 @@
   "name": "baron-frappe-manager",
   "displayName": "Baron Frappe Manager",
   "description": "Private tool to manage Frappe sites on remote Docker VPS servers over SSH.",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "publisher": "baron-systems",
   "private": true,
   "license": "SEE LICENSE IN LICENSE.txt",
@@ -393,6 +393,60 @@
         "title": "Clear Build Cache…",
         "category": "Baron",
         "icon": "$(trash)"
+      },
+      {
+        "command": "baron.sites.new",
+        "title": "New Site…",
+        "category": "Baron",
+        "icon": "$(add)"
+      },
+      {
+        "command": "baron.sites.refresh",
+        "title": "Refresh Sites",
+        "category": "Baron",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "baron.sites.open",
+        "title": "Open Site",
+        "category": "Baron",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "baron.sites.status",
+        "title": "Show Site Status",
+        "category": "Baron",
+        "icon": "$(info)"
+      },
+      {
+        "command": "baron.sites.log",
+        "title": "Show Site Creation Log",
+        "category": "Baron",
+        "icon": "$(output)"
+      },
+      {
+        "command": "baron.sites.start",
+        "title": "Start Site",
+        "category": "Baron",
+        "icon": "$(debug-start)"
+      },
+      {
+        "command": "baron.sites.stop",
+        "title": "Stop Site",
+        "category": "Baron",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "baron.sites.restart",
+        "title": "Restart Site",
+        "category": "Baron",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "baron.sites.remove",
+        "title": "Remove Site…",
+        "category": "Baron",
+        "icon": "$(trash)"
       }
     ],
     "menus": {
@@ -753,6 +807,61 @@
           "command": "baron.builder.prune",
           "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
           "group": "3_tools@4"
+        },
+        {
+          "command": "baron.sites.new",
+          "when": "view == baron.servers && viewItem == section.sites",
+          "group": "inline@1"
+        },
+        {
+          "command": "baron.sites.refresh",
+          "when": "view == baron.servers && viewItem == section.sites",
+          "group": "inline@2"
+        },
+        {
+          "command": "baron.sites.new",
+          "when": "view == baron.servers && viewItem == section.sites",
+          "group": "1_site@1"
+        },
+        {
+          "command": "baron.sites.open",
+          "when": "view == baron.servers && viewItem == site.ready",
+          "group": "inline@1"
+        },
+        {
+          "command": "baron.sites.open",
+          "when": "view == baron.servers && viewItem == site.ready",
+          "group": "1_site@1"
+        },
+        {
+          "command": "baron.sites.status",
+          "when": "view == baron.servers && viewItem =~ /^site\\./",
+          "group": "1_site@2"
+        },
+        {
+          "command": "baron.sites.log",
+          "when": "view == baron.servers && viewItem =~ /^site\\./",
+          "group": "1_site@3"
+        },
+        {
+          "command": "baron.sites.start",
+          "when": "view == baron.servers && viewItem == site.ready",
+          "group": "2_lifecycle@1"
+        },
+        {
+          "command": "baron.sites.stop",
+          "when": "view == baron.servers && viewItem == site.ready",
+          "group": "2_lifecycle@2"
+        },
+        {
+          "command": "baron.sites.restart",
+          "when": "view == baron.servers && viewItem == site.ready",
+          "group": "2_lifecycle@3"
+        },
+        {
+          "command": "baron.sites.remove",
+          "when": "view == baron.servers && viewItem =~ /^site\\.(ready|failed|removed)$/",
+          "group": "9_danger@1"
         }
       ],
       "editor/title": [
@@ -958,14 +1067,15 @@
     "test:unit": "npm run compile-tests && mocha --ui tdd \"out/test/unit/**/*.test.js\"",
     "test:integration": "npm run build && npm run compile-tests && node out/test/integration/runTests.js",
     "test": "npm run test:unit && npm run test:integration",
-    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-frappe-manager-0.6.1-4d.vsix",
+    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-frappe-manager-0.7.0-4e.vsix",
     "test:vm": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm. node out/test/integration/runTests.js",
     "test:vm4a": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4a node out/test/integration/runTests.js",
     "test:vm4b": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4b node out/test/integration/runTests.js",
     "test:vm4c": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4c node out/test/integration/runTests.js",
     "test:helper": "python3 -m unittest discover -s test/helper",
     "test:vm4d0": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4d0 node out/test/integration/runTests.js",
-    "test:vm4d": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4d. node out/test/integration/runTests.js"
+    "test:vm4d": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4d. node out/test/integration/runTests.js",
+    "test:vm4e": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4e node out/test/integration/runTests.js"
   },
   "devDependencies": {
     "@eslint/js": "9.14.0",

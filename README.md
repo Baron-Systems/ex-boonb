@@ -3,7 +3,7 @@
 إضافة VS Code خاصة لإدارة سيرفرات VPS تعمل بـ Docker ونشر مواقع Frappe عليها عبر SSH.
 لا تعتمد على أي خدمة خارجية أو SaaS أو rtCamp، وليست منشورة على Marketplace.
 
-> **الحالة الحالية: Phase 4d (بناء صور Frappe على السيرفر).** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
+> **الحالة الحالية: Phase 4e (إنشاء المواقع).** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
 > وتدير الحاويات والموارد. **كل عملية تغيّر السيرفر** تعرض الأمر والهدف ودرجة الخطورة والأثر، ولا تُنفَّذ إلا بموافقتك الصريحة.
 
 ## ما يعمل الآن
@@ -110,9 +110,29 @@
 - **شبكة البناء:** الإنترنت العام فقط. العناوين الخاصة و metadata السحابة والسيرفر نفسه ممنوعة، وكذلك IPv6.
 - التفاصيل في الملفين `docs/image-build.md` و `docs/baron-helper.md` في المستودع.
 
+### Phase 4e: إنشاء المواقع
+
+- **New Site…** تحت **Sites** في السيرفر. الخطوات:
+  1. اختيار صورة مبنية.
+  2. الاسم، وهو **الدومين النهائي** ولا يمكن تغييره لاحقًا.
+  3. النمط: **Economy** (MariaDB مشترك، وقاعدة ومستخدم لكل موقع) أو **Isolated** (MariaDB خاص بالموقع).
+  4. الحجم: Small / Medium / Large.
+  5. التطبيقات.
+  6. كلمة مرور Administrator، تُستخدم مرة واحدة ولا تُخزَّن.
+- **مكوّنات الموقع:** كل موقع Compose project مستقل، فيه backend و frontend (nginx) و websocket و worker و scheduler واثنتان من Redis.
+  - شبكة خاصة بالموقع.
+  - حدود ذاكرة لكل حاوية.
+  - يعود الموقع للعمل تلقائيًا بعد إعادة تشغيل السيرفر.
+- **Open Site:** يفتح الموقع في متصفحك عبر نفق SSH. لا شيء مكشوف للإنترنت قبل Phase 5 (الدومين و HTTPS).
+- **أوامر أخرى:** Start / Stop / Restart، و Status، و Creation Log.
+- **Remove Site…:**
+  - يأخذ backup كاملًا أولًا ويحتفظ به.
+  - حذف البيانات تأكيد ثانٍ منفصل.
+- التفاصيل في الملف `docs/sites.md` في المستودع.
+
 ### الأوامر (`Ctrl+Shift+P` ← `Baron:`)
 
-`Build Image…` · `Show Image / Build Status` · `Show Build Log` · `Cancel Image Build…` · `Clear Build Cache…` · `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
+`New Site…` · `Open Site` · `Show Site Status` · `Show Site Creation Log` · `Start / Stop / Restart Site` · `Remove Site…` · `Build Image…` · `Show Image / Build Status` · `Show Build Log` · `Cancel Image Build…` · `Clear Build Cache…` · `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
 
 أوامر الحاويات والموارد (Start، Stop، Restart، Logs، Shell، Remove) تظهر في القائمة اليمنى لكل عنصر في الشجرة حسب حالته. أوامر الـ Log (Filter، Stop، Save) تظهر في شريط عنوان مستند الـ Log.
 
@@ -220,6 +240,7 @@ npm run test:vm4c               # Framework Profiles (الآلة الأولى: D
 npm run test:vm4d0              # Baron Helper (الآلة الأولى، و 22.04 إن وُجدت)
 test/vm/baron-vms.sh create-build && test/vm/baron-vms.sh reset baron-test-build
 npm run test:vm4d               # بناء الصور: آلة البناء baron-test-build (8 GB / 4 CPU / 80 GB)
+npm run test:vm4e               # المواقع: على آلة البناء (تبني صورة ثم تنشئ المواقع)
 test/vm/baron-vms.sh destroy    # حذف الآلتين (يطلب تأكيدًا)
 ```
 

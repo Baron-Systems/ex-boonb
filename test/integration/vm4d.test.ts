@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import type { BuildStatus } from '../../src/build/BuildService';
 import type { BaronApi } from '../../src/extension';
 import { HELPER_VERSION } from '../../src/helper/helperSource.generated';
+import { BUILDER_VERSION } from '../../src/profiles/model';
 import { Answer, ScriptedPrompter } from './scripted';
 
 /**
@@ -176,7 +177,7 @@ async function until<T>(f: () => Promise<T | undefined | false>, ms: number, wha
     assert.doesNotMatch(cmd, /--allow|network[= ]host|security/, 'the build never requests an entitlement');
     assert.doesNotMatch(root(`cat /var/lib/baron/build/${erpH}/Dockerfile`), /--network=|--security=/);
     assert.equal(root(`docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' ${BK}`).trim(), 'baron-build');
-    assert.match(root(`head -3 /var/lib/baron/build/${erpH}/Dockerfile`), /Rendered by baron-helper \(baron-builder\/1\)/);
+    assert.match(root(`head -3 /var/lib/baron/build/${erpH}/Dockerfile`), new RegExp(`Rendered by baron-helper \\(${BUILDER_VERSION.replace('/', '\\/')}\\)`));
     const audit = serverAudit().filter((e) => e.hash12 === erpH);
     assert.ok(audit.some((e) => e.verb === 'build-start') && audit.some((e) => e.verb === 'build-run'));
     notes.push(`2 build ${erpH}: ${mins} min (timings ${JSON.stringify(m.timings)}); ${(m.sizeBytes / 1024 ** 3).toFixed(2)} GiB; Python ${m.verify.python}; ${Object.entries(m.verify.apps).map(([a, v]) => `${a} ${v}`).join(', ')}; ${m.verify.chromium}; fonts ${m.verify.arabicFonts!.join(', ')}; node ${m.verify.node}; BuildKit ${m.buildkit['BuildKit version']}\n  commits ${JSON.stringify(m.commits)}\n  log tail:\n${log.trim().split('\n').slice(-6).join('\n')}`);

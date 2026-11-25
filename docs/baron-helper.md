@@ -1,4 +1,4 @@
-# baron-helper — reference (0.6.1-4d, helper 1.3.1, policy 4)
+# baron-helper — reference (0.7.0-4e, helper 1.4.0, policy 5)
 
 The **only** way the Baron SSH account reaches Docker on a managed server. Source: `helper/baron-helper.py` (Python ≥ 3.10,
 standard library only). The extension embeds the exact source and its sha256 (`src/helper/helperSource.generated.ts`).
@@ -74,9 +74,9 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 - **Limits.** Reads time out after 30 s, changes after 120 s, streams after 12 h at most. Output is capped at 16 MiB.
 - **Exit codes.** 0 ok · 64 invalid request · 65 policy refusal · 69 Docker unavailable · 70 internal/integrity · 75 busy.
 
-## Allowed operations (20 + 1 internal)
+## Allowed operations (28 + 2 internal)
 
-### Read — 9
+### Read — 12
 
 | Verb | Arguments | Docker argv |
 |---|---|---|
@@ -89,8 +89,11 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `audit-tail` | `<n>` | – (last n audit records) |
 | `build-status` | `<hash12>` | – (status, unit state, manifest of a build) |
 | `build-log` | `<hash12>` `[--follow]` | – (the build log; follows until the build ends) |
+| `site-list` | – | – (every site record + whether its creation unit runs) |
+| `site-status` | `<site>` | `compose -p baron-<slug> ps -a --format json` + the site record |
+| `site-log` | `<site>` `[--follow]` | – (the creation log; follows until the creation ends or its unit is gone) |
 
-### Change / destructive (UI approval in the extension) — 11
+### Change / destructive (UI approval in the extension) — 16
 
 | Verb | Risk | Arguments | Docker argv | Checks |
 |---|---|---|---|---|
@@ -105,9 +108,12 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `build-start` | change | `<profile>` `<rev>` `<registry>` `<nodeDist>` `<pypi>` `<npm>` `<debian>` `<buildkitImage>` | – (starts the systemd unit `baron-build-<hash12>` running `build-run`) | saved revision verified; image exists → reused; disk ≥ 15 GiB and RAM ≥ 1.5 GiB; source hosts checked (below) |
 | `build-cancel` | change | `<hash12>` | `systemctl stop baron-build-<hash12>` (KillMode=mixed: the whole cgroup) | temporary files removed |
 | `builder-prune` | destructive | – | `buildx prune --builder baron-builder --all --force` | images and manifests are kept; never automatic |
+| `site-create` | change | `<site>` `<hash12>` `<mode>` `<tier>` `<apps>` `<registry>`; **stdin** `{"adminPassword"}` | – (starts the unit `baron-site-<slug>` running `site-run`) | image is a Baron image of the current template; apps exist in it; name free; memory and disk checked |
+| `site-start` / `site-stop` / `site-restart` | change | `<site>` | `compose -p baron-<slug> start\|stop\|restart` | site ready; Economy: the shared MariaDB is started first |
+| `site-remove` | destructive | `<site>` `[--delete-data]` | backup (`frappe backup --with-files`, copied to `/var/lib/baron/backups/<slug>/<UTC time>`), `compose down [-v]`; with `--delete-data` also `DROP DATABASE`/`DROP USER` in the shared MariaDB | the backup must succeed or nothing is removed |
 
-**Internal:** `build-run <hash12>` runs only inside the unit started by `build-start` (refused when called through sudo, i.e. with
-`SUDO_UID`, or outside systemd). See "Image builds" below.
+**Internal:** `build-run <hash12>` and `site-run <site>` run only inside the units started by `build-start` / `site-create`
+(refused when called through sudo, i.e. with `SUDO_UID`, or outside systemd). See "Image builds" and "Sites" below.
 
 **Not available in any form:** `run`, `create`, `cp`, `commit`, `export`, `import`, `load`, `save`, `push`, `pull`,
 `tag`, `build` with a caller-supplied Dockerfile/context/flag, `compose`, `plugin`, `swarm`, `service`, `secret`, `context`,
@@ -132,6 +138,9 @@ Compose/site verbs (4e) are reserved and will be added only with their own appro
 | `<hash12>` | `[0-9a-f]{12}` |
 | `<nodeDist>` `<pypi>` `<npm>` `<debian>` | `https://host[:port][/path]`, no credentials, query or fragment |
 | `<buildkitImage>` | `registry/path:tag` (lowercase registry, no digest) |
+| `<site>` | the final domain: lowercase, at least one dot, 4–63 characters (`erp.example.com`) |
+| `<mode>` / `<tier>` | `economy`\|`isolated` / `small`\|`medium`\|`large` |
+| `<apps>` | `none` or up to 20 comma-separated app names (`[a-z][a-z0-9_]{1,62}`) |
 
 ## Exec policy
 
@@ -150,8 +159,8 @@ A shell is refused (exit 65, with the reason) in a container that:
 
 | Someone has | Result |
 |---|---|
-| SSH access to `baron` (a developer) | the 20 fixed operations, each confirmed in their extension; no root, no `docker run`, no privileged/host shells |
-| Shell as `baron` without the extension | the same 20 operations by calling the helper directly — nothing more (no confirmation dialog, but still audited on the server) |
+| SSH access to `baron` (a developer) | the 28 fixed operations, each confirmed in their extension; no root, no `docker run`, no privileged/host shells |
+| Shell as `baron` without the extension | the same 28 operations by calling the helper directly — nothing more (no confirmation dialog, but still audited on the server) |
 | Write access to a repository used in a profile | its code runs only inside BuildKit build containers, on the restricted build network (below) — never on the host |
 | Root on the server | out of scope |
 | Tampered helper / config / sudoers / group / docker-config | detected on connect (sha256, owners, modes, symlinks, `sudo -n -l`, groups, socket mode) → read-only, never auto-repaired; the helper itself refuses to run; "Install Baron Helper" (sudo password) rewrites Baron's files |
@@ -183,7 +192,7 @@ Only from a **saved profile revision** (`/opt/baron/profiles/<id>/rev-N.json`, P
    - Git runs isolated: no system or global config, a fixed `known_hosts`, and no prompts.
    - Private apps use a **copy** of their deploy key (4b), which is deleted right after the fetch.
    - Nothing from the developer's computer is used.
-3. **Renders the Dockerfile** from its own embedded template (`baron-builder/1`). A Dockerfile is never accepted from a
+3. **Renders the Dockerfile** from its own embedded template (`baron-builder/2`; 4e added nginx for the site frontend). A Dockerfile is never accepted from a
    developer or a repository. The template uses:
    - the base image pinned by the profile's digest;
    - the Node tarball checked against the profile's sha256;
@@ -255,6 +264,61 @@ iptables chain `BARON-BUILD` (jumped to from `DOCKER-USER`) **logs and drops** t
 | Cancel | `build-cancel` stops the unit. `build-run` then SIGKILLs its client process groups (buildx, git): the closed BuildKit session cancels the solve and its RUN processes. Any rest of the cgroup is killed by systemd (`KillMode=mixed`). Temporary files are removed |
 | Resources | refused when free disk < 15 GiB or available memory < 1.5 GiB |
 | Images in use | never deleted by the build verbs. `image-rm` never uses `--force`. Site references come in 4e |
+
+## Sites (Phase 4e)
+
+A site is one Docker Compose project `baron-<slug>`, where `<slug>` is the site name with `.` replaced by `-`. It runs
+from one Baron image (`baron/frappe:<hash12>`, template `baron-builder/2` or later). The compose file and the nginx
+configuration are rendered by the helper from its own templates. Developers choose only validated values: name, image,
+mode, size and applications.
+
+**Files (root only)**
+- `/var/lib/baron/sites/<slug>/`, mode 0700, holds:
+  - `site.json`: the record;
+  - `compose.yaml` and `nginx.conf`;
+  - `create.log`;
+  - `secrets/`: the Isolated database root password.
+- `/var/lib/baron/mariadb/`: the shared MariaDB (compose and root password).
+- `/var/lib/baron/state.json`: subnets and ports in use.
+- `/var/lib/baron/backups/<slug>/`: backups taken before removal, never deleted by Baron.
+
+**Containers (same image; non-root uid 1000; `cap_drop: ALL`; `no-new-privileges`; memory limit; `restart: unless-stopped`)**
+
+| Service | Command |
+|---|---|
+| backend | gunicorn, 2 / 4 / 8 workers by size |
+| frontend | nginx from the same image; assets come from the image. The only published port: `127.0.0.1:<18000–18999>` |
+| websocket | `node apps/frappe/socketio.js` |
+| worker | one worker for `short,default,long` |
+| scheduler | `frappe schedule` |
+| redis-cache | Redis 7.4, `allkeys-lru`, no persistence (image pinned by digest at creation) |
+| redis-queue | Redis 7.4, AOF, `noeviction` |
+| db (Isolated only) | MariaDB 11.8, own volume and root password |
+
+**Network.** Each site gets one bridge network with an explicit /27 from `10.210.0.0/16`. Subnets already used by Docker
+and the build network are skipped. In Economy mode the shared MariaDB container `baron-mariadb` joins each site network
+with the alias `db`, and sites never share a network with each other. Each Economy site has its own database and its
+own user, with privileges on that database only; Frappe creates both.
+
+**Secrets.**
+- The Administrator password reaches the helper on stdin. It is written once to a root-only file, then to a per-run
+  file (uid 1000, 0400) mounted read-only into a throw-away container that creates the site through Frappe's Python
+  API. Both files are deleted in every case.
+- It never appears on a command line, in the audit log, in a container configuration or in the journal; the VM test
+  scans all of these.
+- Database root passwords are generated on the server and stay in root-only files. Dropping an Economy database passes
+  the root password through the environment, not the command line.
+
+**Lifecycle.**
+- `site-create` runs in the unit `baron-site-<slug>`, so it survives SSH disconnects. Its steps:
+  1. pull and pin Redis and MariaDB;
+  2. start Redis and the database;
+  3. create the site and install the apps;
+  4. start everything;
+  5. check that `/api/method/ping` answers through nginx.
+- `site-remove` always takes a backup first, and refuses if it fails. Without `--delete-data` the volumes are kept and
+  the record says `removed`. With `--delete-data` the volumes, the database and the database user are deleted.
+- No image used by a site is deleted by Baron's build verbs, and `image-rm` never uses `--force`.
 
 ## Commands
 

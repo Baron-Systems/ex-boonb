@@ -1,10 +1,23 @@
 VM: Ubuntu 24.04.5 LTS
 4
-Mem:               7           0           6           0           1           7
-/dev/vda1        77G  3.0G   74G   4% /
-Docker 
+Mem:               7           0           7           0           0           7
+/dev/vda1        77G  2.4G   75G   4% /
+Docker 29.10.0
 github.com/docker/buildx v0.39.1 334b63fe2bb0f0e89a8fd067704a0d113f57ec25
 
 git server ready: cyc_a.git cyc_b.git demo_app.git erp_upstream.git future_app.git needs_erp.git private_build.git py_old.git wrong_pkg.git
 
-7b simultaneous starts: 1 started, 1 refused ("baron-helper: a build of this profile is already running (busy). Nothing was executed."); unit killed → live log ended after 10s, status "the build unit is no longer running (server restarted or the unit was killed)", log tail: #8 1.013 Get:3 https://deb.debian.org/debian-security trixie-security InRelease [43.4 kB] | #8 1.104 Get:4 https://deb.debian.org/debian trixie/main amd64 Packages [9679 kB]; restart + cancel → build.log status.json 0
+1 disk: 10 GiB free → "not enough free disk for a build: … 15 GiB needed"; nothing created
+
+6 sources: metadata / loopback / the server itself → refused before start; private 192.168.122.1 → rule "-A BARON-BUILD -d 192.168.122.1/32 -p tcp -m tcp --dport 443 -j RETURN" (that address and port only)
+
+7 cancel: survived disconnect (state building, unit active) →
+MainPID=5132
+ActiveState=active
+Unit baron-build-5ef36078d82f.service (/system.slice/baron-build-5ef36078d82f.service):
+├─5132 /usr/bin/python3 -IS /opt/baron/bin/baron-helper build-run 5ef36078d82f
+├─5264 /usr/bin/docker buildx build --builder baron-builder --load --progress=p…
+└─5279 /usr/libexec/docker/cli-plugins/docker-buildx buildx build --builder bar…
+  after cancel: unit inactive; dir: Dockerfile build.log status.json ; buildx CLI 0; build processes in BuildKit 0; noimage; log tail: #8 33.35 Get:55 https://deb.debian.org/debian trixie/main amd64 libasound2t64 amd64 1.2.14-1+deb13u1 [381 kB] | CANCELLED
+
+7b simultaneous starts: 1 started, 1 refused ("baron-helper: a build of this profile is already running (busy). Nothing was executed."); unit killed → live log ended after 10s, status "the build unit is no longer running (server restarted or the unit was killed)", log tail: #8 5.007 Get:5 https://deb.debian.org/debian trixie-updates/main amd64 Packages [1108 B] | #8 5.061 Get:6 https://deb.debian.org/debian-security trixie-security/main amd64 Packages [310 kB]; restart + cancel → build.log status.json 0

@@ -19,7 +19,8 @@ export function sudoersFor(user: string): string {
 }
 
 /**
- * Install or upgrade (root, once per server). "$1" base64 helper source, "$2" expected sha256, "$3" helper serverId (uuid),
+ * Install or upgrade (root, once per server). "$1" base64 of the GZIP-compressed helper source (it outgrew a single
+ * command-line argument in 1.4.0; the sha256 is checked on the decompressed program), "$2" expected sha256, "$3" helper serverId (uuid),
  * "$4" SSH user, "$5" remove-docker-group flag (1/0). No keys are involved: like Remote-SSH, SSH access to the account is
  * the credential. Every Baron-owned file is rewritten from the extension's copy.
  */
@@ -37,6 +38,7 @@ command -v visudo >/dev/null 2>&1 || fail "visudo-missing"
 [ -d /etc/sudoers.d ] || fail "no-sudoers-d"
 grep -Eq '^[@#]includedir[[:space:]]+/etc/sudoers.d' /etc/sudoers || fail "sudoers-d-not-included"
 [ -x /usr/bin/docker ] || fail "docker-missing"
+command -v gzip >/dev/null 2>&1 || fail "gzip-missing"
 for p in /opt/baron /opt/baron/bin /opt/baron/bin/baron-helper /etc/baron /etc/baron/helper.json /etc/baron/approval.json \
          /etc/baron/docker-config /var/log/baron /etc/sudoers.d/baron-helper /etc/logrotate.d/baron-helper; do
   [ ! -L "$p" ] || fail "symlink-at-$p"
@@ -45,7 +47,7 @@ echo "$M step 1/6 helper program"
 install -d -o root -g root -m 0755 /opt/baron /opt/baron/bin
 tmp="$(mktemp /opt/baron/bin/.baron-helper.XXXXXX)"
 trap 'rm -f "$tmp" /etc/baron/.tmp.* /etc/sudoers.d/.baron-helper.* 2>/dev/null || true' EXIT
-printf %s "$1" | base64 -d > "$tmp"
+printf %s "$1" | base64 -d | gzip -dc > "$tmp"
 sha="$(sha256sum "$tmp" | cut -d' ' -f1)"
 [ "$sha" = "$2" ] || fail "checksum-mismatch"
 chown root:root "$tmp"; chmod 0755 "$tmp"

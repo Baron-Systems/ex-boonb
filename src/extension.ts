@@ -60,6 +60,9 @@ import { readSettings } from './core/config/settings';
 import { readSources } from './core/config/sources';
 import { describeAccess, HelperService } from './helper/HelperService';
 import { BuildService } from './build/BuildService';
+import { SiteService } from './sites/SiteService';
+import { TunnelManager } from './sites/TunnelManager';
+import { newSite, openSite, refreshSites, removeSite, showSiteLog, showSiteStatus, siteAction } from './commands/siteCommands';
 import { buildImage, cancelBuild, pruneBuilder, showBuildLog, showBuildStatus } from './commands/buildCommands';
 import { Logger } from './core/logger';
 import { Redactor } from './core/redactor';
@@ -100,12 +103,15 @@ export interface BaronApi {
   profiles: ProfileService;
   helper: HelperService;
   build: BuildService;
+  sites: SiteService;
+  tunnels: TunnelManager;
   commandIds: readonly string[];
   setPrompter(p: Prompter | undefined): void;
 }
 
 let connectionsRef: ConnectionManager | undefined;
 let dockerRef: DockerService | undefined;
+let tunnelsRef: TunnelManager | undefined;
 
 function connLabel(s: ConnState): string {
   switch (s.state) {
@@ -196,6 +202,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
   const jobs = new JobMonitor(connections, logger, storageDir);
   const jobOutput = vscode.window.createOutputChannel('Baron Jobs');
   const buildOutput = vscode.window.createOutputChannel('Baron Build');
+  const siteOutput = vscode.window.createOutputChannel('Baron Sites');
+  const sites = new SiteService(store, connections, gate, helper, logger);
+  const tunnels = new TunnelManager(connections, sshPath, logger);
+  tunnelsRef = tunnels;
   context.subscriptions.push(
     jobOutput,
     buildOutput,
@@ -217,6 +227,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     helper: (id) => helper.get(id),
     baron: (id) => baron.get(id),
     profiles: (id) => profiles.get(id),
+    sites: (id) => sites.get(id),
+    tunnelPort: (id, site) => tunnels.isOpen(id, site),
   });
   const dashboard = new DashboardPanel(context.extensionUri, store, () => activeServer.id, version, () => {
     const conn: Record<string, string> = {};
@@ -264,6 +276,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
         void baron
           .inspect(id)
           .then((r) => (r.prepared && !profiles.get(id) ? profiles.list(id) : undefined))
+          .then(() => (sites.get(id) ? undefined : sites.list(id)))
           .catch((e) => logger.debug(`baron inspect / profiles list failed: ${String(e)}`));
       }
       if (st === 'connected' && !helper.get(id)) {
@@ -283,6 +296,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     docker.onDidChange(refreshAll),
     baron.onDidChange(refreshAll),
     profiles.onDidChange(refreshAll),
+    sites.onDidChange(refreshAll),
     helper.onDidChange(refreshAll),
     preflight.onDidChange((id) => {
       refreshAll();
@@ -321,6 +335,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
         helper.forget(id);
         await secrets.delete(id, 'approvalKey'); // leftovers of 0.5.0/0.5.1
         profiles.forget(id);
+        tunnels.closeServer(id);
+        sites.forget(id);
         access.forgetServer(id);
         baron.forget(id);
         docker.forget(id);
@@ -332,6 +348,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
       endpointChanged: async (id) => {
         helper.forget(id);
         profiles.forget(id);
+        tunnels.closeServer(id);
+        sites.forget(id);
         access.forgetServer(id);
         baron.forget(id);
         docker.forget(id);
@@ -361,6 +379,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     docs,
     prompter,
     syncKnownHosts: () => connections.syncKnownHosts(),
+  };
+  const siteDeps = {
+    servers: store, profiles, build, sites, tunnels, docs, prompter, output: siteOutput,
+    syncKnownHosts: () => connections.syncKnownHosts(),
+    openExternal: async (url: string) => vscode.env.openExternal(vscode.Uri.parse(url)),
   };
   const buildDeps = { servers: store, profiles, build, docs, prompter, output: buildOutput, syncKnownHosts: () => connections.syncKnownHosts() };
   const sidArg = (arg: unknown) => {
@@ -411,6 +434,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     registry.add({ id: 'baron.profiles.buildLog', handler: (arg) => showBuildLog(buildDeps, arg) }),
     registry.add({ id: 'baron.profiles.cancelBuild', handler: (arg) => cancelBuild(buildDeps, arg) }),
     registry.add({ id: 'baron.builder.prune', handler: (arg) => pruneBuilder(buildDeps, (arg as { serverId?: string })?.serverId ? arg : { serverId: (arg as { id?: string })?.id ?? (typeof arg === 'string' ? arg : undefined) }) }),
+    registry.add({ id: 'baron.sites.new', handler: (arg) => newSite(siteDeps, arg) }),
+    registry.add({ id: 'baron.sites.status', handler: (arg) => showSiteStatus(siteDeps, arg) }),
+    registry.add({ id: 'baron.sites.log', handler: (arg) => showSiteLog(siteDeps, arg) }),
+    registry.add({ id: 'baron.sites.start', handler: (arg) => siteAction(siteDeps, arg, 'start') }),
+    registry.add({ id: 'baron.sites.stop', handler: (arg) => siteAction(siteDeps, arg, 'stop') }),
+    registry.add({ id: 'baron.sites.restart', handler: (arg) => siteAction(siteDeps, arg, 'restart') }),
+    registry.add({ id: 'baron.sites.open', handler: (arg) => openSite(siteDeps, arg) }),
+    registry.add({ id: 'baron.sites.remove', handler: (arg) => removeSite(siteDeps, arg) }),
+    registry.add({ id: 'baron.sites.refresh', handler: (arg) => refreshSites(siteDeps, (arg as { server?: { id?: string } })?.server?.id ? { serverId: (arg as { server: { id: string } }).server.id } : arg) }),
     registry.add({ id: 'baron.profiles.show', handler: (arg) => showProfile(profileDeps, sidArg(arg)) }),
     registry.add({ id: 'baron.profiles.validate', handler: (arg) => validateProfile(profileDeps, sidArg(arg)) }),
     registry.add({ id: 'baron.profiles.newRevision', handler: (arg) => newRevision(profileDeps, sidArg(arg)) }),
@@ -569,6 +601,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     profiles,
     helper,
     build,
+    sites,
+    tunnels,
     commandIds: registry.registeredIds,
     setPrompter: (p) => {
       prompterOverride = p;
@@ -579,5 +613,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
 export async function deactivate(): Promise<void> {
   // Stop live streams and close shared SSH master connections so nothing lingers after VS Code exits.
   dockerRef?.stopAll();
+  tunnelsRef?.dispose();
   await connectionsRef?.disconnectAll();
 }

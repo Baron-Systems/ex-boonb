@@ -155,7 +155,7 @@ suite('4c: profile model, hash and integrity', () => {
       rev({ runtime: { python: '3.14', node: '24.22.4' } }),
       rev({ builder: { ...a.builder, baseImageDigest: `sha256:${'1'.repeat(64)}` } }),
       rev({ builder: { ...a.builder, nodeTarball: { ...a.builder.nodeTarball, sha256: '2'.repeat(64) } } }),
-      rev({ builder: { ...a.builder, version: 'baron-builder/2' } }),
+      rev({ builder: { ...a.builder, version: 'baron-builder/3' } }),
       rev({ builder: { ...a.builder, arch: 'arm64' } }),
     ];
     for (const v of variants) {

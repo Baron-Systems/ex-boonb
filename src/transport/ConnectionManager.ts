@@ -51,6 +51,8 @@ export interface RunOpts {
   sudo?: SudoMode;
   /** Streaming output (logs, events). */
   onStdout?: (chunk: string) => void;
+  /** Secret JSON for helper operations that read it on stdin (site-create). Redacted from logs; never on a command line. */
+  secretStdin?: string;
 }
 
 /**
@@ -246,7 +248,13 @@ export class ConnectionManager {
     if (op.helper && !op.helper.stream && op.timeoutMs === 0) {
       throw new BaronError('Internal', `"${op.title}" is terminal-only`);
     }
-    const stdin = remoteStdin(op, opts.sudo);
+    if ((opts.secretStdin !== undefined) !== !!op.helper?.secretStdin) {
+      throw new BaronError('Internal', `"${op.title}": secret stdin is only for operations that declare it`);
+    }
+    const stdin = opts.secretStdin ?? remoteStdin(op, opts.sudo);
+    if (opts.secretStdin !== undefined) {
+      this.o.logger.redactor.addSecret(opts.secretStdin);
+    }
     if (opts.sudo?.mode === 'password') {
       this.o.logger.redactor.addSecret(opts.sudo.password);
     }

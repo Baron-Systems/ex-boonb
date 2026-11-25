@@ -6,9 +6,9 @@ git server ready: cyc_a.git cyc_b.git demo_app.git erp_upstream.git future_app.g
 
 2a independent sources: Baron-Systems/frappe version-16+ __version__ = "16.23.0"; local erp_upstream frappe = ">=16.60.0,<17.0.0" → Baron refused: - **erpnext** — erpnext requires frappe >=16.60.0,<17.0.0; the framework is 16.23.0.
 
-2b v16 standard rev1: framework 16.23.0 @ c0d0425d871958beac117dde17f16e5fa6730f83; demo_app 1.0.0 @ 53f38babb76b; python 3.14, node 24.22.3; hash 0ca6166265191188935ad464ee1c127f60ce85cb60837131830730c5d3012299; warnings: none
+2b v16 standard rev1: framework 16.23.0 @ c0d0425d871958beac117dde17f16e5fa6730f83; demo_app 1.0.0 @ 04164cd904f5; python 3.14, node 24.22.3; hash f21dccd6311b5acef676092b8ca2abd195f598a95ed9ad6d8f07ec109f1ec3e1; warnings: none
 
-2c Baron ERP — Trade: git.check ok (target 1e2ff9a9b851703ff54bd4a1665bcfc087ae7782); version 16.20.1, requires-python >=3.14, frappe-dependencies {"frappe":">=16.0.0,<17.0.0"}; profile "v16 baron erp" saved with framework 16.23.0 @ c0d0425d8719, appId app-568930d503463a2d (variant Trade), hash 90b9ebc455ae620803628e4eeb4a4b808a62ac68d70659b4ab86d87b44776af2; warnings: none
+2c Baron ERP — Trade: git.check ok (target 1e2ff9a9b851703ff54bd4a1665bcfc087ae7782); version 16.20.1, requires-python >=3.14, frappe-dependencies {"frappe":">=16.0.0,<17.0.0"}; profile "v16 baron erp" saved with framework 16.23.0 @ c0d0425d8719, appId app-78e974191fa4abd9 (variant Trade), hash d3a436a38518cdb06e0607b83e01ed925c44a66efeea16f69fa9f6b84eb2801a; warnings: none
 
 2d both variants: - **erpnext** — Conflicting variants of the same application "erpnext" are selected: "Trade" and "Upstream (test)". A profile can contain only one variant of an application — choose one. / - **erpnext** — erpnext requires frappe >=16.60.0,<17.0.0; the framework is 16.23.0.
 
@@ -26,9 +26,9 @@ git server ready: cyc_a.git cyc_b.git demo_app.git erp_upstream.git future_app.g
 
 5 tampered rev-1 detected: hashInput.framework, hash does not match the content (modified or corrupted); restored
 
-6 registry edit left rev-1 identical; validate → drift "registry-changed"; no-op revision not saved; explicit rev-2 demo_app main→dev (9c5e2cbddf79)
+6 registry edit left rev-1 identical; validate → drift "registry-changed"; no-op revision not saved; explicit rev-2 demo_app main→dev (c43d1eb3ec48)
 
-7 "v16 copy" hash 0ca6166265191188935ad464ee1c127f60ce85cb60837131830730c5d3012299 == "v16 standard" rev-1 hash
+7 "v16 copy" hash f21dccd6311b5acef676092b8ca2abd195f598a95ed9ad6d8f07ec109f1ec3e1 == "v16 standard" rev-1 hash
 
 8 demo_app removed from registry: all rev files byte-identical; profile still lists demo_app; validate → removed-from-registry + still reachable
 
