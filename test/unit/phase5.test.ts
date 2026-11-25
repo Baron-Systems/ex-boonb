@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import { HELPER_SOURCE } from '../../src/helper/helperSource.generated';
 import { checkArgs, helperArgv, OP_H_PROXY_STATUS, OP_H_SITE_DOMAIN, OP_H_SITE_DOMAIN_REMOVE } from '../../src/ops/catalog';
 import { checkDns, explainDns } from '../../src/sites/dnsCheck';
-import { ACME_EMAIL_RE } from '../../src/sites/model';
+import { ACME_EMAIL_RE, certificateLabel } from '../../src/sites/model';
 import { SiteService } from '../../src/sites/SiteService';
 
 const SITE = 'erp.example.com';
@@ -63,9 +63,39 @@ suite('5: DNS check before Let\'s Encrypt', () => {
     assert.match(md, /`erp\.example\.com`: points to 198\.51\.100\.1 — needs an A record → 203\.0\.113\.7 or 10\.0\.0\.5/);
     assert.match(md, /Internal certificate/);
   });
+
+  test("every record must be the server's: a stray AAAA (Let's Encrypt prefers IPv6) or an old A record fails the check", async () => {
+    const r = await checkDns([SITE], server, fake({ [SITE]: ['203.0.113.7', '2001:db8::99'] }));
+    assert.equal(r[0].ok, false);
+    assert.deepEqual(r[0].foreign, ['2001:db8::99']);
+    assert.match(explainDns(r, server), /remove the records that point elsewhere \(2001:db8::99\)/);
+    const both = await checkDns([SITE], server, fake({ [SITE]: ['203.0.113.7', '2001:db8::7'] }));
+    assert.equal(both[0].ok, true);
+  });
+
+  test('certificate label: expiry date, warning under 14 days, issuer, not issued yet', () => {
+    const in90 = new Date(Date.now() + 90 * 86_400_000).toUTCString();
+    const in5 = new Date(Date.now() + 5.5 * 86_400_000).toUTCString();
+    assert.match(certificateLabel({ issuer: "C=US, O=Let's Encrypt, CN=R11", notAfter: in90 }), /^certificate until \d{4}-\d{2}-\d{2} · Let's Encrypt$/);
+    assert.match(certificateLabel({ issuer: 'CN=Caddy Local Authority - ECC Intermediate', notAfter: in5 }), /\(5 days left\) · internal CA$/);
+    assert.match(certificateLabel({ issuer: 'x', notAfter: new Date(Date.now() - 86_400_000).toUTCString() }), /EXPIRED/);
+    assert.equal(certificateLabel(undefined), 'certificate not issued yet');
+    assert.equal(certificateLabel({ issuer: null, notAfter: null }), 'certificate not issued yet');
+  });
 });
 
 suite('5: SiteService domains', () => {
+  test('list adds the certificate the proxy serves to sites with a domain (for the tree)', async () => {
+    const replies: Record<string, string> = {
+      'helper.site-list': JSON.stringify({ ok: true, sites: [{ site: SITE, domain: { name: SITE, www: false, tls: 'auto', since: 'x' } }, { site: 'b.example.com' }] }),
+      'helper.proxy-status': JSON.stringify({ ok: true, proxy: { exists: true, running: true }, portsBusy: [], ufw: null, addresses: [], domains: [{ site: SITE, name: SITE, www: false, tls: 'auto', certificate: { issuer: "O=Let's Encrypt", notAfter: 'Feb 23 10:00:00 2027 GMT' } }] }),
+    };
+    const s = new SiteService({} as never, { run: async (_s: string, op: { id: string }) => ({ code: 0, stdout: replies[op.id], stderr: '' }) } as never, {} as never, {} as never, {} as never);
+    const list = await s.list('s1');
+    assert.equal(list[0].certificate?.notAfter, 'Feb 23 10:00:00 2027 GMT');
+    assert.equal(list[1].certificate, undefined);
+  });
+
   test('setDomain sends the validated arguments after one approval; the plan names ports, certificate and scope', async () => {
     const calls: Array<{ op: string; args: readonly string[] }> = [];
     const requests: Array<{ impact: { effects: string[]; requireTypedConfirmation: boolean } }> = [];

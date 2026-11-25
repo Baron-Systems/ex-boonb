@@ -4,7 +4,7 @@ import { BaronError } from '../core/errors';
 import { required } from '../core/required';
 import { TokenSource } from '../docker/DockerService';
 import { ProfileService } from '../profiles/ProfileService';
-import { checkSiteName, SiteMode, SiteRecord, SiteTier, TIERS } from '../sites/model';
+import { certificateLabel, checkSiteName, SiteMode, SiteRecord, SiteTier, TIERS } from '../sites/model';
 import { NewSite, SiteService } from '../sites/SiteService';
 import { checkDns, explainDns, Resolver, systemResolver } from '../sites/dnsCheck';
 import { TunnelManager } from '../sites/TunnelManager';
@@ -165,7 +165,7 @@ export function renderSite(s: SiteRecord): string {
     '',
     `- Image \`${s.image}\` · ${s.mode} · ${s.tier} · applications: frappe${s.apps.length ? `, ${s.apps.join(', ')}` : ''}`,
     `- Compose project \`${s.project}\` · network ${s.subnet} · local port 127.0.0.1:${s.port} on the server`,
-    s.domain ? `- Domain https://${s.domain.name}${s.domain.www ? ` (+ www)` : ''} · certificate ${s.domain.tls === 'auto' ? "Let's Encrypt" : 'internal'} · since ${s.domain.since}` : '- Domain: none (Open Site uses the SSH tunnel)',
+    s.domain ? `- Domain https://${s.domain.name}${s.domain.www ? ` (+ www)` : ''} · ${s.domain.tls === 'auto' ? "Let's Encrypt" : 'internal CA'} · ${certificateLabel(s.certificate)} · since ${s.domain.since}` : '- Domain: none (Open Site uses the SSH tunnel)',
     s.createdIn ? `- Created ${s.createdAt} in ${s.createdIn}s` : `- Created ${s.createdAt ?? '?'}`,
     '',
     '## Containers',
@@ -179,6 +179,9 @@ export async function showSiteStatus(d: SiteCommandDeps, arg: unknown): Promise<
   const serverId = await serverOf(d, a, 'Site status — server');
   const s = await siteOf(d, serverId, a, 'Site status — site');
   const st = await d.sites.status(serverId, s.site);
+  if (st?.domain) {
+    st.certificate = (await d.sites.proxyStatus(serverId).catch(() => undefined))?.domains.find((x) => x.site === s.site)?.certificate;
+  }
   await d.docs.show(`Site ${s.site}`, st ? renderSite(st) : `# ${s.site}\n\nNot found.\n`);
   return st;
 }

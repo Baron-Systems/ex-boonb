@@ -4,8 +4,10 @@ import * as net from 'node:net';
 export interface DnsResult {
   name: string;
   addresses: string[];
-  /** true when at least one address is the server's */
+  /** true when the name resolves and EVERY address (A and AAAA) is the server's */
   ok: boolean;
+  /** addresses that are not this server (Let's Encrypt may use any of them — it prefers IPv6) */
+  foreign: string[];
   error?: string;
 }
 
@@ -18,7 +20,8 @@ export const systemResolver: Resolver = async (name) => {
 };
 
 /**
- * Before asking Let's Encrypt for a certificate: every name must resolve, and to this server. "This server" = its own
+ * Before asking Let's Encrypt for a certificate: every name must resolve, and ONLY to this server — a stray AAAA record
+ * (Let's Encrypt prefers IPv6) or an old A record makes validation fail. "This server" = its own
  * global addresses (reported by the helper) plus the address Baron connects to over SSH (covers 1:1 NAT / floating IPs).
  */
 export async function checkDns(names: string[], serverAddresses: string[], resolve: Resolver = systemResolver): Promise<DnsResult[]> {
@@ -35,7 +38,8 @@ export async function checkDns(names: string[], serverAddresses: string[], resol
     if (!addresses.length && !error) {
       error = 'no A/AAAA record';
     }
-    out.push({ name, addresses, ok: addresses.some((a) => mine.has(a)), ...(error ? { error } : {}) });
+    const foreign = addresses.filter((a) => !mine.has(a));
+    out.push({ name, addresses, ok: addresses.length > 0 && foreign.length === 0, foreign, ...(error ? { error } : {}) });
   }
   return out;
 }
@@ -50,7 +54,7 @@ export function explainDns(results: DnsResult[], serverAddresses: string[]): str
     '',
     "Let's Encrypt only issues a certificate when the name points to this server. Create these records at your DNS provider, wait until they are visible, then try again:",
     '',
-    ...results.map((r) => `- \`${r.name}\`: ${r.ok ? 'OK' : `points to ${r.addresses.join(', ') || 'nothing'}${r.error ? ` (${r.error})` : ''} — needs an A record → ${serverAddresses.filter((a) => net.isIPv4(a)).join(' or ') || serverAddresses.join(' or ')}`}`),
+    ...results.map((r) => `- \`${r.name}\`: ${r.ok ? 'OK' : `points to ${r.addresses.join(', ') || 'nothing'}${r.error ? ` (${r.error})` : ''} — needs an A record → ${serverAddresses.filter((a) => net.isIPv4(a)).join(' or ') || serverAddresses.join(' or ')}${r.foreign.length && r.addresses.length > r.foreign.length ? `; remove the records that point elsewhere (${r.foreign.join(', ')})` : ''}`}`),
     '',
     'For a private network or tests without public DNS, choose "Internal certificate" instead.',
     '',

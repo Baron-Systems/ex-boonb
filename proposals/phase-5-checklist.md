@@ -27,3 +27,8 @@ Status legend: ☐ open · ☑ done (evidence in the delivery report).
 - Local: helper Python 42, unit 485, integration 40, lint clean.
 - Found on the VM and fixed: the DNS explanation listed Docker bridge addresses; only the server's own interfaces are
   shown now.
+
+## 0.8.1-5 (after the Phase 5 review, 2026-11-25)
+- DNS check: EVERY A/AAAA record must be the server's (a stray AAAA made Let's Encrypt fail); the explanation names the records to remove.
+- Certificate expiry and issuer in the tree and in Show Site Status (warning under 14 days; "not issued yet").
+- Tests: unit 488, local integration 40, VM Phase 5 suite 7/7. Helper unchanged (1.5.0) → vm4d0 not needed.

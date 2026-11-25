@@ -41,6 +41,8 @@ export interface SiteRecord {
   services?: SiteService[];
   /** Phase 5: public domain served by the Baron proxy (Caddy). */
   domain?: { name: string; www: boolean; tls: 'auto' | 'internal'; since: string } | null;
+  /** The certificate the proxy actually serves for the domain (filled from proxy-status). */
+  certificate?: { issuer: string | null; notAfter: string | null };
 }
 
 export interface ProxyStatus {
@@ -64,4 +66,16 @@ export function checkSiteName(v: string): string | undefined {
     return undefined;
   }
   return 'Use the final domain in lowercase, e.g. erp.example.com (letters, digits, "-" and ".", at least one dot, 4–63 characters).';
+}
+
+/** "until 2027-02-23 · Let's Encrypt R11" / "not issued yet" — the certificate as shown in the tree. */
+export function certificateLabel(c: SiteRecord['certificate']): string {
+  if (!c?.notAfter) {
+    return 'certificate not issued yet';
+  }
+  const d = new Date(c.notAfter);
+  const when = Number.isNaN(d.getTime()) ? c.notAfter : d.toISOString().slice(0, 10);
+  const days = Number.isNaN(d.getTime()) ? undefined : Math.floor((d.getTime() - Date.now()) / 86_400_000);
+  const who = /Let's Encrypt|R1\d|E\d/.test(c.issuer ?? '') ? "Let's Encrypt" : /Caddy Local Authority/.test(c.issuer ?? '') ? 'internal CA' : (c.issuer ?? '?');
+  return `certificate until ${when}${days !== undefined && days < 14 ? ` (${days < 0 ? 'EXPIRED' : `${days} days left`})` : ''} · ${who}`;
 }

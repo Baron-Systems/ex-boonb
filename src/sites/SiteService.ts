@@ -80,6 +80,16 @@ export class SiteService {
       throw new BaronError('Remote', `Sites unavailable: ${reply?.message ?? `exit ${r.code}`}`);
     }
     const sites = reply.sites ?? [];
+    if (sites.some((x) => x.domain)) {
+      // certificate state and expiry for the tree (what the proxy really serves)
+      const ps = await this.proxyStatus(serverId).catch(() => undefined);
+      for (const x of sites) {
+        const c = ps?.domains.find((d) => d.site === x.site)?.certificate;
+        if (x.domain && c) {
+          x.certificate = c;
+        }
+      }
+    }
     this.cache.set(serverId, sites);
     this.emit(serverId);
     return sites;
