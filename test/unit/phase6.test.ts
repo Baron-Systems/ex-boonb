@@ -14,8 +14,8 @@ suite('6: update operations', () => {
     assert.equal(OP_H_SITE_ROLLBACK.risk, 'destructive');
     assert.equal(OP_H_SITE_RESIZE.risk, 'change');
     assert.equal(OP_H_IMAGES_UNUSED.risk, 'read');
-    assert.equal(checkArgs(OP_H_SITE_UPDATE, [SITE, 'ab12cd34ef56']), undefined);
-    assert.ok(checkArgs(OP_H_SITE_UPDATE, [SITE, 'latest']));
+    assert.equal(checkArgs(OP_H_SITE_UPDATE, [SITE, 'ab12cd34ef56', '0']), undefined);
+    assert.ok(checkArgs(OP_H_SITE_UPDATE, [SITE, 'latest', '0']));
     assert.ok(checkArgs(OP_H_SITE_RESIZE, [SITE, 'huge']));
     assert.ok(checkArgs(OP_H_SITE_ROLLBACK, ['../etc']));
   });
@@ -37,8 +37,10 @@ suite('6: update operations', () => {
 
   test('rollback imports with the site user (no root password in a container); image-rm refuses images a site needs', () => {
     const rb = /def _rollback_run[\s\S]*?\ndef v_site_resize/.exec(HELPER_SOURCE)![0];
-    assert.match(rb, /"mariadb", "-u" \+ db_user, db_name\]/);
-    assert.match(rb, /MYSQL_PWD=db_pw/);
+    assert.match(rb, /_restore_into\(doc, backup, h, log\)/, 'rollback uses the shared restore (Phase 7)');
+    const ri = /def _restore_into[\s\S]*?\ndef _version_problem/.exec(HELPER_SOURCE)![0];
+    assert.match(ri, /"mariadb", "-u" \+ db_user, db_name\]/);
+    assert.match(ri, /MYSQL_PWD=db_pw/);
     assert.match(HELPER_SOURCE, /def v_image_rm[\s\S]*?_protected_images\(\)/);
   });
 

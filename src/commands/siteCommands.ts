@@ -7,6 +7,9 @@ import { ProfileService } from '../profiles/ProfileService';
 import { certificateLabel, checkSiteName, SiteMode, SiteRecord, SiteTier, TIERS } from '../sites/model';
 import { NewSite, SiteService } from '../sites/SiteService';
 import { checkDns, explainDns, Resolver, systemResolver } from '../sites/dnsCheck';
+import * as path from 'node:path';
+import { existsSync } from 'node:fs';
+import type { BackupInfo } from '../sites/model';
 import { TunnelManager } from '../sites/TunnelManager';
 import { DocProvider } from '../ui/docs';
 import type { Prompter } from '../ui/prompter';
@@ -27,11 +30,15 @@ export interface SiteCommandDeps {
   /** tests may replace the DNS resolver */
   resolver?: Resolver;
   docker: { refresh(serverId: string): Promise<unknown>; removeImage(serverId: string, imageId: string): Promise<void> };
+  localBackupDir: () => string;
 }
 
 interface SiteArgs {
   serverId?: string;
   site?: string;
+  backupId?: string;
+  /** tests: upload from / download to this folder */
+  localDir?: string;
   /** tests: skip the image picker */
   hash12?: string;
   /** tests: do not wait for the creation */
@@ -41,8 +48,8 @@ interface SiteArgs {
 }
 
 function args(a: unknown): SiteArgs {
-  const o = (a && typeof a === 'object' ? a : {}) as SiteArgs & { s?: SiteRecord; serverId?: string };
-  return o.s?.site ? { ...o, site: o.s.site } : o;
+  const o = (a && typeof a === 'object' ? a : {}) as SiteArgs & { s?: SiteRecord; b?: BackupInfo; serverId?: string };
+  return { ...o, ...(o.s?.site ? { site: o.s.site } : {}), ...(o.b?.id ? { backupId: o.b.id } : {}) };
 }
 
 async function serverOf(d: SiteCommandDeps, a: SiteArgs, title: string): Promise<string> {
@@ -379,7 +386,8 @@ export async function updateSite(d: SiteCommandDeps, arg: unknown): Promise<Site
     'If migrate fails, the site **stays stopped** with the error (old code never runs on a half-migrated database): use **Rollback Update…** or update again with a fixed image.',
     '',
   ].join('\n'));
-  const state = await d.sites.update(serverId, s.site, img.hash12, changes.map((c) => c.replace(/[*`]/g, '')));
+  const summary = changes.map((c) => c.replace(/[*`]/g, ''));
+  const state = await withVersionLabelOverride(d, (allow) => d.sites.update(serverId, s.site, img.hash12, summary, allow));
   if (a.noWait) {
     return { site: s.site, state };
   }
@@ -437,4 +445,151 @@ export async function removeUnusedImages(d: SiteCommandDeps, arg: unknown): Prom
     d.prompter().info(`Removed ${done.map((t) => `baron/frappe:${t}`).join(', ')}.`);
   }
   return done;
+}
+
+const LABEL_PHRASE = 'version label correction';
+
+/** Run; if the helper refuses because only frappe's version NUMBER is lower, offer the explicit, typed override once. */
+async function withVersionLabelOverride<T>(d: SiteCommandDeps, run: (allow: boolean) => Promise<T>): Promise<T> {
+  try {
+    return await run(false);
+  } catch (e) {
+    if (!(e instanceof BaronError) || !/version-label override/.test(e.message)) {
+      throw e;
+    }
+    const p = d.prompter();
+    const yes = required(await p.pick<boolean>([
+      { label: 'No — cancel', description: 'the code is really older/newer', value: false },
+      { label: 'Yes — only frappe\'s version NUMBER was corrected; the code is the same', description: 'e.g. 16.23.0 → 16.19.0', value: true },
+    ], { title: `Refused: ${e.message.replace(/^.*?: /, '').slice(0, 160)}` }));
+    if (!yes) {
+      throw e;
+    }
+    required(await p.input({ title: 'Version-label override', prompt: `Type "${LABEL_PHRASE}" to confirm.`, validate: (v) => (v === LABEL_PHRASE ? undefined : `Type exactly: ${LABEL_PHRASE}`) }));
+    return run(true);
+  }
+}
+
+async function backupOf(d: SiteCommandDeps, serverId: string, site: string, a: SiteArgs, title: string): Promise<BackupInfo> {
+  const { backups } = await d.sites.backups(serverId, site);
+  const id = a.backupId ?? required(await d.prompter().pick(backups.map((b) => ({ label: b.id, description: `${b.kind} · ${mib(b.size)}`, value: b.id })), { title }));
+  const b = backups.find((x) => x.id === id);
+  if (!b) {
+    throw new BaronError('NotFound', `Backup ${id} not found for ${site}.`);
+  }
+  return b;
+}
+
+const mib = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GiB` : `${Math.max(1, Math.round(n / 1024 ** 2))} MiB`);
+
+export function renderBackups(site: string, v: { schedule: { hour: string; keepDaily: number; keepWeekly: number } | null; backups: BackupInfo[] }): string {
+  return [
+    `# Backups of ${site}`,
+    '',
+    v.schedule ? `Schedule: daily at ${v.schedule.hour}:00 (server time) · keep ${v.schedule.keepDaily} daily + ${v.schedule.keepWeekly} weekly` : 'Schedule: none ("Schedule Backups…")',
+    '',
+    '| Backup | Kind | Size | Versions |',
+    '|---|---|---|---|',
+    ...v.backups.map((b) => `| \`${b.id}\` | ${b.kind} | ${mib(b.size)} | ${b.versions ? Object.entries(b.versions).map(([a, x]) => `${a} ${x}`).join(', ') : (b.manifest ? '' : 'no manifest')} |`),
+    '',
+    'Stored on the server in /var/lib/baron/backups/. Scheduled backups are rotated; all other kinds are kept until you delete them.',
+    '',
+  ].join('\n');
+}
+
+export async function backupNow(d: SiteCommandDeps, arg: unknown): Promise<BackupInfo> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Backup Now — server');
+  const s = await siteOf(d, serverId, a, 'Backup Now — site');
+  const b = await d.prompter().progress(`Baron: backing up ${s.site}`, () => d.sites.backupNow(serverId, s.site));
+  d.prompter().info(`${s.site}: backup ${b.id} (${mib(b.size)}) done.`);
+  return b;
+}
+
+export async function scheduleBackups(d: SiteCommandDeps, arg: unknown): Promise<void> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Schedule Backups — server');
+  const s = await siteOf(d, serverId, a, 'Schedule Backups — site');
+  const p = d.prompter();
+  const hour = required(await p.input({ title: `Schedule backups — ${s.site}`, prompt: 'Hour of the daily backup (server time, 00–23), or "off" to stop.', value: '02', validate: (v) => (/^([01]\d|2[0-3]|off)$/.test(v) ? undefined : '00–23 or off') }));
+  let kd = 7;
+  let kw = 4;
+  if (hour !== 'off') {
+    kd = Number(required(await p.input({ title: 'Keep daily backups', prompt: 'How many daily (scheduled) backups to keep.', value: '7', validate: (v) => (/^\d{1,3}$/.test(v) && +v >= 1 && +v <= 365 ? undefined : '1–365') })));
+    kw = Number(required(await p.input({ title: 'Keep weekly backups', prompt: 'How many weeks to keep one backup for.', value: '4', validate: (v) => (/^\d{1,3}$/.test(v) && +v <= 104 ? undefined : '0–104') })));
+  }
+  await d.sites.schedule(serverId, s.site, hour, kd, kw);
+  p.info(hour === 'off' ? `${s.site}: scheduled backups stopped.` : `${s.site}: daily backup at ${hour}:00 (server time), keep ${kd} daily + ${kw} weekly.`);
+}
+
+export async function showBackups(d: SiteCommandDeps, arg: unknown): Promise<BackupInfo[]> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Show Backups — server');
+  const s = await siteOf(d, serverId, a, 'Show Backups — site');
+  const v = await d.sites.backups(serverId, s.site);
+  await d.docs.show(`Backups — ${s.site}`, renderBackups(s.site, v));
+  return v.backups;
+}
+
+export async function verifyBackup(d: SiteCommandDeps, arg: unknown): Promise<{ intact: boolean; problems: string[] }> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Verify Backup — server');
+  const s = await siteOf(d, serverId, a, 'Verify Backup — site');
+  const b = await backupOf(d, serverId, s.site, a, 'Verify Backup — backup');
+  const r = await d.sites.verify(serverId, s.site, b.id);
+  if (r.intact) {
+    d.prompter().info(`${b.id}: intact (checksums, gzip and tar verified).`);
+  } else {
+    d.prompter().warn(`${b.id}: NOT intact — ${r.problems.join('; ')}`);
+  }
+  return r;
+}
+
+export async function downloadBackup(d: SiteCommandDeps, arg: unknown): Promise<string> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Download Backup — server');
+  const server = d.servers.require(serverId);
+  const s = await siteOf(d, serverId, a, 'Download Backup — site');
+  const b = await backupOf(d, serverId, s.site, a, 'Download Backup — backup');
+  const dest = a.localDir ?? path.join(d.localBackupDir(), server.name.replace(/[^A-Za-z0-9._-]+/g, '_'), s.site, b.id);
+  await d.prompter().progress(`Baron: downloading ${b.id} (${mib(b.size)})`, () => d.sites.download(serverId, s.site, b, dest));
+  d.prompter().info(`${b.id} downloaded and verified: ${dest}`);
+  return dest;
+}
+
+export async function uploadBackup(d: SiteCommandDeps, arg: unknown): Promise<string> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Upload Backup — server');
+  const s = await siteOf(d, serverId, a, 'Upload Backup — site');
+  const dir = a.localDir ?? required(await d.prompter().input({
+    title: `Upload a backup to ${s.site}`,
+    prompt: 'Folder of a backup downloaded with Baron (it contains manifest.json).',
+    value: d.localBackupDir(),
+    validate: (v) => (existsSync(path.join(v, 'manifest.json')) ? undefined : 'No manifest.json in this folder.'),
+  }));
+  const id = await d.prompter().progress(`Baron: uploading to ${s.site}`, () => d.sites.upload(serverId, s.site, dir));
+  d.prompter().info(`Uploaded and verified as ${id}. Use "Restore Backup…" to restore it.`);
+  return id;
+}
+
+export async function restoreBackup(d: SiteCommandDeps, arg: unknown): Promise<SiteRecord | { site: string; state: string }> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Restore Backup — server');
+  const s = await siteOf(d, serverId, a, 'Restore Backup — site');
+  if (s.state !== 'ready' && s.state !== 'update-failed') {
+    throw new BaronError('Validation', `${s.site} is ${s.state}.`);
+  }
+  const b = await backupOf(d, serverId, s.site, a, 'Restore Backup — backup');
+  const state = await withVersionLabelOverride(d, (allow) => d.sites.restore(serverId, s, b, allow));
+  if (a.noWait) {
+    return { site: s.site, state };
+  }
+  return followJob(d, serverId, s.site, 'Restore');
+}
+
+export async function refreshBackups(d: SiteCommandDeps, arg: unknown): Promise<void> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Backups — server');
+  const s = await siteOf(d, serverId, a, 'Backups — site');
+  await d.sites.backups(serverId, s.site);
 }

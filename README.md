@@ -3,7 +3,7 @@
 إضافة VS Code خاصة لإدارة سيرفرات VPS تعمل بـ Docker ونشر مواقع Frappe عليها عبر SSH.
 لا تعتمد على أي خدمة خارجية أو SaaS أو rtCamp، وليست منشورة على Marketplace.
 
-> **الحالة الحالية: Phase 6 (التحديثات).** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
+> **الحالة الحالية: Phase 7 (النسخ الاحتياطي والاستعادة).** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
 > وتدير الحاويات والموارد. **كل عملية تغيّر السيرفر** تعرض الأمر والهدف ودرجة الخطورة والأثر، ولا تُنفَّذ إلا بموافقتك الصريحة.
 
 ## ما يعمل الآن
@@ -155,9 +155,21 @@
 - **Change Size…** يغيّر حجم الموقع، و **Remove Unused Images…** يحذف الصور التي لا تُستخدم. صورة الرجوع محمية.
 - التفاصيل في الملف `docs/sites.md` في المستودع.
 
+### Phase 7: النسخ الاحتياطي والاستعادة
+
+- **تحت كل موقع قسم Backups:** فيه Backup Now، و Schedule Backups… (يومي على السيرفر، افتراضيًا 02:00، مع الاحتفاظ بـ 7 يومية و 4 أسبوعية)، و Verify، و Download، و Upload، و Restore….
+- **الـ manifest:** لكل نسخة manifest فيه sha256 لكل ملف.
+- **الاحتفاظ:** لا يحذف إلا النسخ المجدولة.
+- **الاستعادة:**
+  - backup تلقائي قبلها.
+  - الاستيراد بصلاحيات الموقع فقط.
+  - نسخة من كود أحدث تُرفض.
+  - تجاوز تصحيح رقم الإصدار بتأكيد مكتوب.
+- التفاصيل في الملف `docs/backups.md` في المستودع.
+
 ### الأوامر (`Ctrl+Shift+P` ← `Baron:`)
 
-`New Site…` · `Open Site` · `Set Domain (HTTPS)…` · `Remove Domain…` · `Update Site…` · `Rollback Update…` · `Change Size…` · `Remove Unused Images…` · `Show Site Status` · `Show Site Creation Log` · `Start / Stop / Restart Site` · `Remove Site…` · `Build Image…` · `Show Image / Build Status` · `Show Build Log` · `Cancel Image Build…` · `Clear Build Cache…` · `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
+`New Site…` · `Open Site` · `Set Domain (HTTPS)…` · `Remove Domain…` · `Update Site…` · `Rollback Update…` · `Change Size…` · `Remove Unused Images…` · `Backup Now` · `Schedule Backups…` · `Verify / Download / Upload / Restore Backup` · `Show Site Status` · `Show Site Creation Log` · `Start / Stop / Restart Site` · `Remove Site…` · `Build Image…` · `Show Image / Build Status` · `Show Build Log` · `Cancel Image Build…` · `Clear Build Cache…` · `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
 
 أوامر الحاويات والموارد (Start، Stop، Restart، Logs، Shell، Remove) تظهر في القائمة اليمنى لكل عنصر في الشجرة حسب حالته. أوامر الـ Log (Filter، Stop، Save) تظهر في شريط عنوان مستند الـ Log.
 
@@ -269,6 +281,7 @@ npm run test:vm4d               # بناء الصور: آلة البناء baron
 npm run test:vm4e               # المواقع: على آلة البناء (تبني صورة ثم تنشئ المواقع)
 npm run test:vm5                # الدومين و HTTPS: على آلة البناء (شهادة داخلية)
 npm run test:vm6                # التحديثات: ثلاث صور، تحديث، فشل، Rollback، الحجم، الصور
+npm run test:vm7                # النسخ الاحتياطي: يدوي، مجدول، تنزيل/رفع، تحقق، استعادة
 test/vm/baron-vms.sh destroy    # حذف الآلتين (يطلب تأكيدًا)
 ```
 

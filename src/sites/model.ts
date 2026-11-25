@@ -95,3 +95,31 @@ export interface BaronImage {
   latestBuild: boolean;
   removable: boolean;
 }
+
+export interface BackupInfo {
+  id: string;
+  kind: 'manual' | 'scheduled' | 'pre-update' | 'pre-remove' | 'pre-restore' | 'uploaded';
+  createdAt: string | null;
+  image: string | null;
+  versions: Record<string, string> | null;
+  size: number;
+  files: string[];
+  manifest: boolean;
+}
+
+export interface BackupManifest {
+  schema: 1;
+  site: string;
+  kind: string;
+  createdAt: string;
+  image: string;
+  versions: Record<string, string>;
+  files: Array<{ name: string; size: number; sha256: string }>;
+}
+
+export interface BackupSchedule {
+  hour: string;
+  keepDaily: number;
+  keepWeekly: number;
+  timer: string;
+}

@@ -46,15 +46,15 @@ suite('4d.0: helper source, catalog and invocation', () => {
     assert.equal(HELPER_VERSION, /^VERSION = "([0-9.]+)"$/m.exec(src)![1]);
   });
 
-  test('catalog helper verbs are exactly the helper verb table (15 + 5 build + 8 site + 3 domain + 4 update operations; build-run and site-run are internal)', () => {
+  test('catalog helper verbs are exactly the helper verb table (15 + 5 build + 8 site + 3 domain + 4 update + 8 backup operations; build-run, site-run and backup-run are internal)', () => {
     const verbsBlock = [...HELPER_SOURCE.matchAll(/^VERBS(?: = |\.update\()\{([\s\S]*?)\n\}/gm)].map((m) => m[1]).join('\n');
     const all = [...verbsBlock.matchAll(/^\s+"([a-z-]+)": \("([a-z]+)"/gm)];
-    assert.deepEqual(all.filter((m) => m[2] === 'internal').map((m) => m[1]), ['build-run', 'site-run'], 'only the unit runners are internal (refused through sudo)');
+    assert.deepEqual(all.filter((m) => m[2] === 'internal').map((m) => m[1]), ['build-run', 'site-run', 'backup-run'], 'only the unit runners are internal (refused through sudo)');
     const pyVerbs = all.filter((m) => m[2] !== 'internal').map((m) => m[1]).sort();
     const tsVerbs = [...CATALOG.values()].filter((o) => o.helper).map((o) => o.helper!.verb);
     assert.deepEqual([...new Set(tsVerbs)].sort(), pyVerbs);
     assert.doesNotMatch(OP_BUILDER_RESOLVE_H.script, /baron-helper|docker/);
-    assert.equal(pyVerbs.length, 35, '7 read + 7 docker change + exec-shell + 5 build + 8 site + 3 domain + 4 update');
+    assert.equal(pyVerbs.length, 43, '7 read + 7 docker change + exec-shell + 5 build + 8 site + 3 domain + 4 update + 8 backup');
     assert.doesNotMatch(verbsBlock, /challenge|approval|ticket|signed|exec-authorize/);
     assert.doesNotMatch(HELPER_SOURCE, /verify_approval|ed25519|pkeyutl|nonce/i, 'no signing machinery left in the helper');
     assert.deepEqual([...new Set([...HELPER_SOURCE.matchAll(/"\/usr\/bin\/openssl", "([a-z_0-9]+)"/g)].map((m) => m[1]))].sort(), ['s_client', 'x509'], 'openssl only reads the served certificate (Phase 5)');

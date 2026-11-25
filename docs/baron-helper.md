@@ -1,4 +1,4 @@
-# baron-helper — reference (0.9.0-6, helper 1.6.0, policy 7)
+# baron-helper — reference (0.10.0-7, helper 1.7.0, policy 8)
 
 The **only** way the Baron SSH account reaches Docker on a managed server. Source: `helper/baron-helper.py` (Python ≥ 3.10,
 standard library only). The extension embeds the exact source and its sha256 (`src/helper/helperSource.generated.ts`).
@@ -75,9 +75,9 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 - **Limits.** Reads time out after 30 s, changes after 120 s, streams after 12 h at most. Output is capped at 16 MiB.
 - **Exit codes.** 0 ok · 64 invalid request · 65 policy refusal · 69 Docker unavailable · 70 internal/integrity · 75 busy.
 
-## Allowed operations (35 + 2 internal)
+## Allowed operations (43 + 3 internal)
 
-### Read — 14
+### Read — 18
 
 | Verb | Arguments | Docker argv |
 |---|---|---|
@@ -93,10 +93,14 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `site-list` | – | – (every site record + whether its creation unit runs) |
 | `site-status` | `<site>` | `compose -p baron-<slug> ps -a --format json` + the site record |
 | `site-log` | `<site>` `[--follow]` | – (the creation log; follows until the creation ends or its unit is gone) |
+| `backup-list` | `<site>` | – (backups with kind, size, versions; the schedule) |
+| `backup-verify` | `<site>` `<backup>` | – (sha256 against the manifest, `gzip -t`, `tar -tf`) |
+| `backup-read` | `<site>` `<backup>` `<file>` | – (one file of a backup as base64 lines; stream) |
+| `backup-upload` | `<site>` `<upload>` `<file>` `<chunk>`; **stdin** base64 | – (appends one chunk, in order, to a root-only staging area; no approval: nothing is used before `backup-upload-finish`) |
 | `images-unused` | – | `image ls baron/frappe`, plus for each image: used by a site (current image, update target, or needed for a rollback), latest build of a profile, removable |
 | `proxy-status` | – | proxy state; ports 80/443 busy (and by what); ufw; the server's own addresses; per domain the certificate actually served (`openssl s_client` / `x509`: issuer, expiry) |
 
-### Change / destructive (UI approval in the extension) — 21
+### Change / destructive (UI approval in the extension) — 25
 
 | Verb | Risk | Arguments | Docker argv | Checks |
 |---|---|---|---|---|
@@ -114,13 +118,18 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `site-create` | change | `<site>` `<hash12>` `<mode>` `<tier>` `<apps>` `<registry>`; **stdin** `{"adminPassword"}` | – (starts the unit `baron-site-<slug>` running `site-run`) | image is a Baron image of the current template; apps exist in it; name free; memory and disk checked |
 | `site-start` / `site-stop` / `site-restart` | change | `<site>` | `compose -p baron-<slug> start\|stop\|restart` | site ready; Economy: the shared MariaDB is started first |
 | `site-domain` | change | `<site>` `<tls auto\|internal>` `<registry>` `[--www]` `[--email <e>]` | proxy compose `up -d` (first time), `network connect <site net> baron-proxy`, `caddy validate` + `caddy reload`, `frappe set-config host_name https://<site>` | site ready; ports 80/443 free (or already the proxy's); an invalid configuration is rolled back |
-| `site-update` | change | `<site>` `<hash12>` | job unit: pre-update backup → `compose stop` of every app container → `compose -f compose.next.yaml run --rm backend … migrate` (new image) → assets replaced from the new image → swap → `up -d` → ping | apps present in the new image; no downgrade; disk for the backup; failure → site stays stopped (`update-failed`) |
+| `site-update` | change | `<site>` `<hash12>` `[--allow-version-label]` | job unit: pre-update backup → `compose stop` of every app container → `compose -f compose.next.yaml run --rm backend … migrate` (new image) → assets replaced from the new image → swap → `up -d` → ping | apps present in the new image; no downgrade; disk for the backup; failure → site stays stopped (`update-failed`) |
 | `site-rollback` | destructive | `<site>` | job unit: stop → DROP/CREATE database (root, SQL on stdin) → `gunzip \| mariadb -u<site user>` (password through the environment) → files restored from the backup's tars → previous image → ping | a pre-update backup exists |
+| `backup-now` | change | `<site>` | unit `baron-site-<slug>-backup-now` running `backup-run <site> manual` | site ready; disk ≥ 2 GiB |
+| `backup-schedule` | change | `<site>` `<HH\|off>` `<keepDaily>` `<keepWeekly>` | writes `/etc/systemd/system/baron-site-<slug>-backup.{service,timer}` (daily HH:00, Persistent, ±5 min), `daemon-reload`, `enable --now` | 1–365 daily, 0–104 weekly |
+| `backup-upload-finish` | change | `<site>` `<upload>` | staging verified against its manifest → `<UTC>-uploaded` | otherwise discarded |
+| `site-restore` | destructive | `<site>` `<backup>` `[--allow-version-label]` | job unit: pre-restore backup → stop → DB recreated (root, stdin) + dump imported as the site user → files (renamed to this site) → `migrate` → start → ping | backup intact; not from newer code (frappe-only override with the flag) |
 | `site-resize` | change | `<site>` `<tier>` | compose re-rendered with the new limits/workers, `up -d` (restored on failure) | memory check for the larger size |
 | `site-domain-remove` | change | `<site>` | site file removed, `caddy reload`, `network disconnect`, `host_name` cleared | the site has a domain |
 | `site-remove` | destructive | `<site>` `[--delete-data]` | backup (`frappe backup --with-files`, copied to `/var/lib/baron/backups/<slug>/<UTC time>`), `compose down [-v]`; with `--delete-data` also `DROP DATABASE`/`DROP USER` in the shared MariaDB | the backup must succeed or nothing is removed |
 
-**Internal:** `build-run <hash12>` and `site-run <site>` run only inside the units started by `build-start` / `site-create`
+**Internal:** `build-run <hash12>`, `site-run <site>` and `backup-run <site> <manual|scheduled>` run only inside the units
+started by `build-start` / `site-create` / `backup-now` or the backup timer
 (refused when called through sudo, i.e. with `SUDO_UID`, or outside systemd). See "Image builds" and "Sites" below.
 
 **Not available in any form:** `run`, `create`, `cp`, `commit`, `export`, `import`, `load`, `save`, `push`, `pull`,
@@ -169,8 +178,8 @@ A shell is refused (exit 65, with the reason) in a container that:
 
 | Someone has | Result |
 |---|---|
-| SSH access to `baron` (a developer) | the 35 fixed operations, each confirmed in their extension; no root, no `docker run`, no privileged/host shells |
-| Shell as `baron` without the extension | the same 35 operations by calling the helper directly — nothing more (no confirmation dialog, but still audited on the server) |
+| SSH access to `baron` (a developer) | the 43 fixed operations, each confirmed in their extension; no root, no `docker run`, no privileged/host shells |
+| Shell as `baron` without the extension | the same 43 operations by calling the helper directly — nothing more (no confirmation dialog, but still audited on the server) |
 | Write access to a repository used in a profile | its code runs only inside BuildKit build containers, on the restricted build network (below) — never on the host |
 | Root on the server | out of scope |
 | Tampered helper / config / sudoers / group / docker-config | detected on connect (sha256, owners, modes, symlinks, `sudo -n -l`, groups, socket mode) → read-only, never auto-repaired; the helper itself refuses to run; "Install Baron Helper" (sudo password) rewrites Baron's files |
@@ -396,6 +405,26 @@ SSH disconnects.
 - The new image must contain every app the site uses.
 - The image a site runs, is being updated to, or needs for a rollback cannot be removed, including by `image-rm`.
 - The latest build of each profile is never offered for removal.
+
+## Backups (Phase 7)
+
+`/var/lib/baron/backups/<slug>/<UTC>-<kind>/` holds root-only files (0600) and `manifest.json` (sha256 and size of every
+file, image, app versions, kind). Kinds: `manual`, `scheduled`, `pre-update`, `pre-restore`, `pre-remove`, `uploaded`.
+
+**How a backup is taken**
+1. `frappe backup --with-files` runs in the running backend; if the site is stopped, a throw-away container runs it.
+2. The files are copied off the site's volume with a tar stream from a throw-away container.
+3. The copy Frappe leaves inside the site is deleted.
+
+**Retention** runs after each scheduled backup and touches **scheduled** backups only: it keeps the newest `keepDaily`
+plus the newest of each of the last `keepWeekly` ISO weeks.
+
+**Restore** uses the same path as Rollback:
+- The database is recreated by the helper, and the dump is imported with the site's credentials.
+- Files are extracted with paths renamed to the target site.
+- A pre-restore backup is taken first; `migrate` runs after.
+- A backup whose app versions are newer than the site's image is refused. `--allow-version-label` lets **frappe alone**
+  be newer (a version-number correction), never another app.
 
 ## Commands
 

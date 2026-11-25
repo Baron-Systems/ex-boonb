@@ -62,7 +62,7 @@ import { describeAccess, HelperService } from './helper/HelperService';
 import { BuildService } from './build/BuildService';
 import { SiteService } from './sites/SiteService';
 import { TunnelManager } from './sites/TunnelManager';
-import { newSite, openSite, refreshSites, removeDomain, removeSite, removeUnusedImages, resizeSite, rollbackSite, setDomain, showSiteLog, showSiteStatus, siteAction, updateSite } from './commands/siteCommands';
+import { backupNow, downloadBackup, newSite, openSite, refreshBackups, refreshSites, removeDomain, removeSite, removeUnusedImages, resizeSite, restoreBackup, rollbackSite, scheduleBackups, setDomain, showBackups, showSiteLog, showSiteStatus, siteAction, updateSite, uploadBackup, verifyBackup } from './commands/siteCommands';
 import { ACME_EMAIL_RE } from './sites/model';
 import { BaronError } from './core/errors';
 import { buildImage, cancelBuild, pruneBuilder, showBuildLog, showBuildStatus } from './commands/buildCommands';
@@ -231,6 +231,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     profiles: (id) => profiles.get(id),
     sites: (id) => sites.get(id),
     tunnelPort: (id, site) => tunnels.isOpen(id, site),
+    backups: (id, site) => sites.backupsCached(id, site),
   });
   const dashboard = new DashboardPanel(context.extensionUri, store, () => activeServer.id, version, () => {
     const conn: Record<string, string> = {};
@@ -387,6 +388,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     syncKnownHosts: () => connections.syncKnownHosts(),
     openExternal: async (url: string) => vscode.env.openExternal(vscode.Uri.parse(url)),
     docker,
+    localBackupDir: () => settings().localBackupDir,
     acmeEmail: () => {
       const v = (vscode.workspace.getConfiguration('baron').get<string>('acme.email') ?? '').trim();
       if (!ACME_EMAIL_RE.test(v)) {
@@ -455,6 +457,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     registry.add({ id: 'baron.sites.setDomain', handler: (arg) => setDomain(siteDeps, arg) }),
     registry.add({ id: 'baron.sites.removeDomain', handler: (arg) => removeDomain(siteDeps, arg) }),
     registry.add({ id: 'baron.sites.update', handler: (arg) => updateSite(siteDeps, arg) }),
+    registry.add({ id: 'baron.backups.now', handler: (arg) => backupNow(siteDeps, arg) }),
+    registry.add({ id: 'baron.backups.schedule', handler: (arg) => scheduleBackups(siteDeps, arg) }),
+    registry.add({ id: 'baron.backups.show', handler: (arg) => showBackups(siteDeps, arg) }),
+    registry.add({ id: 'baron.backups.refresh', handler: (arg) => refreshBackups(siteDeps, arg) }),
+    registry.add({ id: 'baron.backups.verify', handler: (arg) => verifyBackup(siteDeps, arg) }),
+    registry.add({ id: 'baron.backups.download', handler: (arg) => downloadBackup(siteDeps, arg) }),
+    registry.add({ id: 'baron.backups.upload', handler: (arg) => uploadBackup(siteDeps, arg) }),
+    registry.add({ id: 'baron.backups.restore', handler: (arg) => restoreBackup(siteDeps, arg) }),
     registry.add({ id: 'baron.sites.rollback', handler: (arg) => rollbackSite(siteDeps, arg) }),
     registry.add({ id: 'baron.sites.resize', handler: (arg) => resizeSite(siteDeps, arg) }),
     registry.add({ id: 'baron.images.removeUnused', handler: (arg) => removeUnusedImages(siteDeps, (arg as { server?: { id?: string } })?.server?.id ? { serverId: (arg as { server: { id: string } }).server.id } : arg) }),

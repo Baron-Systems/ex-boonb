@@ -3,7 +3,7 @@ import { ServerRecord } from '../../core/model/server';
 import type { ConnState } from '../../transport/ConnectionManager';
 import type { ProfileSummary } from '../../profiles/ProfileService';
 import type { ContainerInfo, ImageInfo, NetworkInfo, VolumeInfo } from '../../docker/inventory';
-import type { SiteRecord } from '../../sites/model';
+import type { BackupInfo, SiteRecord } from '../../sites/model';
 
 /**
  * Tree node model. Pure data + a toTreeItem() — the provider decides children.
@@ -36,7 +36,9 @@ export type BaronNode =
   | NetworkNode
   | VolumeNode
   | ProfileNode
-  | SiteNode;
+  | SiteNode
+  | BackupsNode
+  | BackupNode;
 
 export class ServerNode {
   readonly type = 'server' as const;
@@ -282,6 +284,40 @@ export class SiteNode {
     const icon: string = ({ ready: 'globe', creating: 'loading~spin', failed: 'error', removed: 'circle-slash', updating: 'sync~spin', 'rolling-back': 'history', 'update-failed': 'error' } as Record<string, string>)[this.s.state] ?? 'globe';
     item.iconPath = new vscode.ThemeIcon(icon, /failed/.test(this.s.state) ? new vscode.ThemeColor('testing.iconFailed') : undefined);
     item.tooltip = `${this.s.site}\n${this.s.image} · ${this.s.project}\n${this.s.message ?? ''}`.trim();
+    return item;
+  }
+}
+
+/** Phase 7: "Backups" under a site (contextValue backups). */
+export class BackupsNode {
+  readonly type = 'backups' as const;
+  constructor(readonly serverId: string, readonly site: string, readonly summary?: string) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const item = new vscode.TreeItem('Backups', vscode.TreeItemCollapsibleState.Collapsed);
+    item.id = `backups:${this.serverId}:${this.site}`;
+    item.description = this.summary;
+    item.contextValue = 'backups';
+    item.iconPath = new vscode.ThemeIcon('archive');
+    return item;
+  }
+}
+
+const SIZE = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GiB` : `${Math.max(1, Math.round(n / 1024 ** 2))} MiB`);
+
+/** One backup (contextValue backup). */
+export class BackupNode {
+  readonly type = 'backup' as const;
+  constructor(readonly serverId: string, readonly site: string, readonly b: BackupInfo) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const when = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(this.b.id);
+    const item = new vscode.TreeItem(when ? `${when[1]}-${when[2]}-${when[3]} ${when[4]}:${when[5]} UTC` : this.b.id, vscode.TreeItemCollapsibleState.None);
+    item.id = `backup:${this.serverId}:${this.site}:${this.b.id}`;
+    item.description = `${this.b.kind} · ${SIZE(this.b.size)}${this.b.manifest ? '' : ' · no manifest'}`;
+    item.contextValue = 'backup';
+    item.iconPath = new vscode.ThemeIcon(this.b.kind === 'scheduled' ? 'clock' : this.b.kind === 'uploaded' ? 'cloud-upload' : 'file-zip');
+    item.tooltip = `${this.b.id}\n${this.b.files.join('\n')}${this.b.versions ? `\n${Object.entries(this.b.versions).map(([a, v]) => `${a} ${v}`).join(', ')}` : ''}`;
     return item;
   }
 }

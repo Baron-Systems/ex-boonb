@@ -109,7 +109,7 @@ suite('4d: build operations, arguments and template', () => {
     }
     assert.match(HELPER_SOURCE, /"--ipv6=false"/);
     assert.match(HELPER_SOURCE, /\("INPUT", "DROP"\)/, 'the server itself is closed for builds');
-    assert.doesNotMatch(HELPER_SOURCE, /network\.host|security\.insecure|--allow/);
+    assert.doesNotMatch(HELPER_SOURCE, /network\.host|security\.insecure|"--allow"|--allow[= ](?!-)/, 'no buildx entitlement flag (--allow-version-label of Phase 7 is unrelated)');
     assert.match(HELPER_SOURCE, /"--provenance=false", "--sbom=false"/);
     assert.match(HELPER_SOURCE, /reproducible": False/);
   });

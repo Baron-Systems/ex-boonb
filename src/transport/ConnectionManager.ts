@@ -53,6 +53,8 @@ export interface RunOpts {
   onStdout?: (chunk: string) => void;
   /** Secret JSON for helper operations that read it on stdin (site-create). Redacted from logs; never on a command line. */
   secretStdin?: string;
+  /** Data for helper operations that read it on stdin (backup-upload chunks). Not a secret: not added to the redactor. */
+  stdinData?: string;
 }
 
 /**
@@ -251,7 +253,10 @@ export class ConnectionManager {
     if ((opts.secretStdin !== undefined) !== !!op.helper?.secretStdin) {
       throw new BaronError('Internal', `"${op.title}": secret stdin is only for operations that declare it`);
     }
-    const stdin = opts.secretStdin ?? remoteStdin(op, opts.sudo);
+    if ((opts.stdinData !== undefined) !== !!op.helper?.dataStdin) {
+      throw new BaronError('Internal', `"${op.title}": stdin data is only for operations that declare it`);
+    }
+    const stdin = opts.secretStdin ?? opts.stdinData ?? remoteStdin(op, opts.sudo);
     if (opts.secretStdin !== undefined) {
       this.o.logger.redactor.addSecret(opts.secretStdin);
     }

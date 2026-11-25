@@ -1007,7 +1007,8 @@ class TestUpdates(TestSites):
         self.assertEqual((imp["user"], imp["db"], imp["pwdInEnv"]), ("_0123456789abcdef", "_0123456789abcdef", True), "imported as the SITE user")
         self.assertGreater(imp["bytes"], 0)
         restores = [v for v in f["volRuns"] if "tar -x -C /vol" in v["cmd"]]
-        self.assertEqual([v["stdin"] for v in restores], ["tar-private-files", "tar-files"])
+        self.assertEqual([v["stdinTar"] for v in restores], [True, True], "private and public files restored from the backup tars")
+        self.assertIn("--transform", restores[-1]["cmd"])
         self.assertIn("rm -rf '/vol/erp.example.com/public/files'", restores[-1]["cmd"])
         self.assertEqual(self.h.run("site-rollback", "erp.example.com")[0], 65, "nothing left to roll back")
         self.assertNotIn(open(os.path.join(self.h.root, "var/lib/baron/mariadb/secrets/root_password")).read().strip(), open(self.h.log).read())
@@ -1051,3 +1052,159 @@ class TestUpdates(TestSites):
 
 for _name in [n for n in dir(TestSites) if n.startswith("test_")]:
     setattr(TestUpdates, _name, None)
+
+
+class TestBackups(TestUpdates):
+    """Phase 7: backups (manual, scheduled, retention), verify, download/upload, restore, version-label override."""
+
+    def ready_site(self, files=False):
+        h1, h2 = self.two_images()
+        if files:
+            self.set_fake(withFiles=True)
+        self.assertEqual(self.create("erp.example.com", h1)[0], 0)
+        return h1, h2
+
+    def backups(self):
+        return json.loads(self.h.run("backup-list", "erp.example.com")[1])["backups"]
+
+    def bdir(self, bid):
+        return os.path.join(self.h.root, "var/lib/baron/backups/erp-example-com", bid)
+
+    def test_backup_now_writes_a_manifest_and_verify_detects_corruption(self):
+        self.ready_site(files=True)
+        rc, out, err = self.h.run("backup-now", "erp.example.com", timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        b = self.backups()
+        self.assertEqual(len(b), 1)
+        self.assertEqual(b[0]["kind"], "manual")
+        self.assertTrue(b[0]["manifest"])
+        self.assertEqual(sorted(f.split("-", 2)[2] for f in b[0]["files"]),
+                         ["database.sql.gz", "files.tar", "private-files.tar", "site_config_backup.json"])
+        man = json.load(open(os.path.join(self.bdir(b[0]["id"]), "manifest.json")))
+        self.assertEqual(man["versions"]["frappe"], "16.23.0")
+        self.assertTrue(all(len(f["sha256"]) == 64 for f in man["files"]))
+        self.assertEqual({stat.S_IMODE(os.stat(os.path.join(self.bdir(b[0]["id"]), f)).st_mode) for f in os.listdir(self.bdir(b[0]["id"]))}, {0o600})
+        v = json.loads(self.h.run("backup-verify", "erp.example.com", b[0]["id"])[1])
+        self.assertTrue(v["intact"], v)
+        db = [f for f in b[0]["files"] if f.endswith("-database.sql.gz")][0]
+        with open(os.path.join(self.bdir(b[0]["id"]), db), "r+b") as f:
+            f.seek(5)
+            f.write(b"X")
+        v = json.loads(self.h.run("backup-verify", "erp.example.com", b[0]["id"])[1])
+        self.assertFalse(v["intact"])
+        self.assertIn("checksum mismatch", " ".join(v["problems"]))
+        rc, out, _ = self.h.run("site-restore", "erp.example.com", b[0]["id"])
+        self.assertEqual(rc, 65)
+        self.assertIn("not intact", out)
+
+    def test_schedule_writes_a_timer_and_retention_deletes_only_old_scheduled_backups(self):
+        self.ready_site()
+        rc, out, _ = self.h.run("backup-schedule", "erp.example.com", "02", "2", "1")
+        self.assertEqual(rc, 0, out)
+        units = os.path.join(self.h.root, "etc/systemd/system")
+        timer = open(os.path.join(units, "baron-site-erp-example-com-backup.timer")).read()
+        service = open(os.path.join(units, "baron-site-erp-example-com-backup.service")).read()
+        self.assertIn("OnCalendar=*-*-* 02:00:00", timer)
+        self.assertIn("Persistent=true", timer)
+        self.assertIn("ExecStart=/opt/baron/bin/baron-helper backup-run erp.example.com scheduled", service.replace(self.h.root, ""))
+        self.assertEqual(json.loads(self.h.run("site-status", "erp.example.com")[1])["backupSchedule"]["keepDaily"], 2)
+        self.assertEqual(self.h.run("backup-now", "erp.example.com", timeout=120)[0], 0)
+        for _ in range(4):
+            time.sleep(1.1)
+            rc, out, err = self.h.run("backup-run", "erp.example.com", "scheduled", timeout=120)
+            self.assertEqual(rc, 0, out + err)
+        kinds = [b["kind"] for b in self.backups()]
+        self.assertEqual(kinds.count("scheduled"), 2, kinds)
+        self.assertEqual(kinds.count("manual"), 1, "manual backups are never deleted by retention")
+        self.assertEqual(self.h.run("backup-run", "erp.example.com", "scheduled", extra_env={"SUDO_UID": "1000"})[0], 65, "not callable through sudo")
+        self.assertEqual(self.h.run("backup-schedule", "erp.example.com", "25", "7", "4")[0], 64)
+        self.assertEqual(self.h.run("backup-schedule", "erp.example.com", "off", "0", "0")[0], 0)
+        self.assertFalse(os.path.exists(os.path.join(units, "baron-site-erp-example-com-backup.timer")))
+
+    def test_download_and_upload_round_trip_and_a_tampered_upload_is_refused(self):
+        import base64
+        self.ready_site(files=True)
+        self.assertEqual(self.h.run("backup-now", "erp.example.com", timeout=120)[0], 0)
+        b = self.backups()[0]
+        files = {}
+        for name in b["files"] + ["manifest.json"]:
+            rc, out, _ = self.h.run("backup-read", "erp.example.com", b["id"], name)
+            self.assertEqual(rc, 0)
+            files[name] = b"".join(base64.b64decode(l) for l in out.splitlines() if l)
+            self.assertEqual(files[name], open(os.path.join(self.bdir(b["id"]), name), "rb").read(), name)
+        self.assertEqual(self.h.run("backup-read", "erp.example.com", b["id"], "../../etc/passwd")[0], 64)
+
+        def upload(up, data):
+            for name, raw in data.items():
+                rc, out, _ = self.h.run("backup-upload", "erp.example.com", up, name, "0", stdin=base64.b64encode(raw))
+                self.assertEqual(rc, 0, out)
+            return self.h.run("backup-upload-finish", "erp.example.com", up)
+
+        rc, out, _ = upload("0123456789abcdef", files)
+        self.assertEqual(rc, 0, out)
+        up = json.loads(out)["backup"]
+        self.assertTrue(up.endswith("-uploaded"))
+        self.assertTrue(json.loads(self.h.run("backup-verify", "erp.example.com", up)[1])["intact"])
+        bad = dict(files)
+        db = [n for n in bad if n.endswith(".sql.gz")][0]
+        bad[db] = bad[db][:-1] + b"Z"
+        rc, out, _ = upload("fedcba9876543210", bad)
+        self.assertEqual(rc, 65)
+        self.assertIn("checksum mismatch", out)
+        self.assertFalse(os.path.exists(os.path.join(self.h.root, "var/lib/baron/uploads/erp-example-com/fedcba9876543210")), "staging removed")
+        self.assertEqual(self.h.run("backup-upload", "erp.example.com", "0123456789abcdef", db, "5", stdin=b"AAAA")[0], 64, "chunks in order")
+
+    def test_restore_takes_a_pre_restore_backup_imports_as_the_site_and_migrates(self):
+        h1, _ = self.ready_site(files=True)
+        self.assertEqual(self.h.run("backup-now", "erp.example.com", timeout=120)[0], 0)
+        bid = self.backups()[0]["id"]
+        rc, out, err = self.h.run("site-restore", "erp.example.com", bid, timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        st = json.loads(self.h.run("site-status", "erp.example.com")[1])
+        self.assertEqual(st["state"], "ready", st)
+        self.assertIn("restored from " + bid, st["message"])
+        kinds = [b["kind"] for b in self.backups()]
+        self.assertIn("pre-restore", kinds)
+        f = self.fake()
+        self.assertEqual(f["imports"][-1]["user"], "_0123456789abcdef")
+        self.assertTrue(f["imports"][-1]["pwdInEnv"])
+        self.assertEqual(f["compose"]["baron-erp-example-com"]["migrations"][-1]["image"], h1, "migrate with the site's current image")
+        self.assertIn("RESTORED", open(os.path.join(self.site_dir("erp.example.com"), "update.log")).read())
+
+    def test_newer_backups_are_refused_unless_a_frappe_only_version_label_correction(self):
+        h1, h2 = self.ready_site()
+        self.assertEqual(self.h.run("backup-now", "erp.example.com", timeout=120)[0], 0)
+        bid = self.backups()[0]["id"]
+        mpath = os.path.join(self.bdir(bid), "manifest.json")
+        man = json.load(open(mpath))
+        man["versions"]["frappe"] = "16.30.0"
+        json.dump(man, open(mpath, "w"))
+        rc, out, _ = self.h.run("site-restore", "erp.example.com", bid)
+        self.assertEqual(rc, 65)
+        self.assertIn("NEWER code", json.loads(out)["message"])
+        self.assertIn("version-label override", json.loads(out)["message"])
+        self.assertEqual(self.h.run("site-restore", "erp.example.com", bid, "--allow-version-label", timeout=120)[0], 0, "frappe only → allowed")
+        man["versions"]["erpnext"] = "17.0.0"
+        json.dump(man, open(mpath, "w"))
+        rc, out, _ = self.h.run("site-restore", "erp.example.com", bid, "--allow-version-label")
+        self.assertEqual(rc, 65, "another app newer: never")
+        # the same override for updates (16.23.0 → 16.19.0 label fix)
+        self.set_fake(versions={h1: {"frappe": "16.23.0", "erpnext": "16.20.1", "private_app": "1.0"}, h2: {"frappe": "16.19.0", "erpnext": "16.20.1", "private_app": "1.0"}})
+        self.assertEqual(self.h.run("site-update", "erp.example.com", h2)[0], 65)
+        rc, out, err = self.h.run("site-update", "erp.example.com", h2, "--allow-version-label", timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(json.loads(self.h.run("site-status", "erp.example.com")[1])["hash12"], h2)
+
+    def test_remove_takes_a_pre_remove_backup_and_drops_the_schedule(self):
+        self.ready_site()
+        self.assertEqual(self.h.run("backup-schedule", "erp.example.com", "03", "7", "4")[0], 0)
+        rc, out, _ = self.h.run("site-remove", "erp.example.com")
+        self.assertEqual(rc, 0, out)
+        backup = json.loads(out.strip().splitlines()[-1])["backup"]
+        self.assertTrue(backup.endswith("-pre-remove"))
+        self.assertTrue(os.path.exists(os.path.join(backup, "manifest.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.h.root, "etc/systemd/system/baron-site-erp-example-com-backup.timer")))
+
+
+for _name in [n for n in dir(TestUpdates) if n.startswith("test_")]:
+    setattr(TestBackups, _name, None)

@@ -26,9 +26,9 @@ helper.json
 
 2 baron groups: baron sudo; direct "docker ps": permission denied while trying to connect to the docker API at unix:///var/run/docker.sock
 
-2b 0.5.1 → helper-outdated ("Baron Helper 1.1.0 is installed; this extension needs 1.6.0 (upgrade with "Install Baron Helper", sudo password)"); install → 1.6.0 verified; approval.json removed
+2b 0.5.1 → helper-outdated ("Baron Helper 1.1.0 is installed; this extension needs 1.7.0 (upgrade with "Install Baron Helper", sudo password)"); install → 1.7.0 verified; approval.json removed
 
-3 live event latency 2519ms; local audit tail: helper.container-start:succeeded, helper.container-rm:blocked, helper.container-rm:approved, helper.container-rm:succeeded, helper.volume-rm:approved, helper.volume-rm:succeeded, helper.network-rm:approved, helper.network-rm:succeeded; server audit verbs ok: version, inventory, events, container-restart, container-stop, container-start, logs, container-rm, volume-rm, network-rm
+3 live event latency 2517ms; local audit tail: helper.container-start:succeeded, helper.container-rm:blocked, helper.container-rm:approved, helper.container-rm:succeeded, helper.volume-rm:approved, helper.volume-rm:succeeded, helper.network-rm:approved, helper.network-rm:succeeded; server audit verbs ok: version, inventory, events, container-restart, container-stop, container-start, logs, container-rm, volume-rm, network-rm
 
 4 container shell via helper wrote /tmp/baron-ctr-ok inside h-web
 
@@ -48,7 +48,7 @@ h-etc: {"ok": false, "code": "exec-policy", "message": "shell refused by Baron e
 
 9 config replaced by a symlink: /etc/baron/helper.json is a symlink; helper self-check failed: symlink not allowed: /etc/baron/helper.json
 
-9 helper modified: helper checksum 3017c45d279b… differs from this extension's helper 1.6.0 (e66d1e440d0a…); helper reports a different checksum
+9 helper modified: helper checksum d371764fd927… differs from this extension's helper 1.7.0 (6308c03f87dc…); helper reports a different checksum
 
 9 user re-added to docker group: the account is still in the docker group (direct, root-equivalent Docker access)
 
@@ -78,7 +78,7 @@ Sudo version 1.9.9
 
 13 helper unit tests on 22.04 host Python:
 ----------------------------------------------------------------------
-Ran 47 tests in 156.807s
+Ran 53 tests in 194.524s
 
 OK
 

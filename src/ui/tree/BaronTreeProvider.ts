@@ -18,6 +18,8 @@ import {
   ProfileNode,
   SectionKind,
   SectionNode,
+  BackupNode,
+  BackupsNode,
   ServerNode,
   SiteNode,
   VolumeNode,
@@ -48,6 +50,7 @@ export interface TreeSources {
   helper?: (serverId: string) => HelperStatus | undefined;
   sites?: (serverId: string) => SiteRecord[] | undefined;
   tunnelPort?: (serverId: string, site: string) => number | undefined;
+  backups?: (serverId: string, site: string) => { schedule: { hour: string } | null; backups: import('../../sites/model').BackupInfo[] } | undefined;
 }
 
 const GB = 1024 ** 3;
@@ -124,7 +127,22 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
           new InfoNode(`${sid}:net`, 'Network', `${x.subnet} · 127.0.0.1:${x.port} on the server`, 'plug'),
           new InfoNode(`${sid}:dom`, 'Domain', x.domain ? `https://${x.domain.name}${x.domain.www ? ' (+ www)' : ''} · ${certificateLabel(x.certificate)}` : 'none — Open Site uses the SSH tunnel', x.domain ? 'lock' : 'unlock'),
           ...(x.message ? [new InfoNode(`${sid}:msg`, 'Message', x.message, 'warning')] : []),
+          ...(x.state === 'removed' ? [] : [new BackupsNode(node.serverId, x.site, (() => {
+            const v = this.src.backups?.(node.serverId, x.site);
+            return v ? `${v.backups.length}${v.schedule ? ` · daily ${v.schedule.hour}:00` : ' · no schedule'}` : undefined;
+          })())]),
         ];
+      }
+      case 'backups': {
+        const v = this.src.backups?.(node.serverId, node.site);
+        if (!v) {
+          return [new PlaceholderNode(`ph:bk:${node.serverId}:${node.site}`, 'Load backups', 'Read the backup list from the server.',
+            { title: 'Refresh Backups', command: 'baron.backups.refresh', arguments: [{ serverId: node.serverId, site: node.site }] })];
+        }
+        return v.backups.length
+          ? v.backups.map((b) => new BackupNode(node.serverId, node.site, b))
+          : [new PlaceholderNode(`ph:bk0:${node.serverId}:${node.site}`, 'No backups yet — Backup Now', 'Create one from the menu.',
+            { title: 'Backup Now', command: 'baron.backups.now', arguments: [{ serverId: node.serverId, site: node.site }] })];
       }
       case 'containerGroup':
         return node.containers.map((c) => new ContainerNode(node.serverId, c));

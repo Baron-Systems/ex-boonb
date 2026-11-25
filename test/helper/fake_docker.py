@@ -3,6 +3,8 @@
 Containers are described in $FAKE_DOCKER_STATE (JSON: {"containers": {id: inspect-doc}, ...})."""
 import gzip
 import hashlib
+import io
+import tarfile
 import json
 import os
 import sys
@@ -125,7 +127,7 @@ if argv[:1] == ["compose"]:
 if argv[:1] == ["exec"] and "mariadb-admin" in argv:
     done("mysqld is alive\n")
 if argv[:1] == ["exec"] and "MYSQL_PWD" in argv and any(a.startswith("-u_") for a in argv):  # dump import as the SITE user
-    state.setdefault("imports", []).append({"user": [a for a in argv if a.startswith("-u_")][0][2:], "db": argv[-1], "bytes": len(sys.stdin.read()),
+    state.setdefault("imports", []).append({"user": [a for a in argv if a.startswith("-u_")][0][2:], "db": argv[-1], "bytes": len(sys.stdin.buffer.read()),
                                             "pwdInEnv": bool(os.environ.get("MYSQL_PWD"))})
     save()
     done("")
@@ -150,12 +152,39 @@ if argv[:1] == ["cp"]:
             with open(os.path.join(dest, "20261125_00000%d-site-%s.tar" % (n, kind)), "wb") as f:
                 f.write(b"tar-" + kind.encode())
     done("")
+if argv[:1] == ["run"] and "--entrypoint" in argv and argv[argv.index("--entrypoint") + 1] == "tar" and "-cf" in argv:
+    # the site's private/backups as a tar stream (Phase 7 copy path)
+    n = state.get("backups", 0) + 1
+    state["backups"] = n
+    save()
+    if state.get("backupCopyFail"):
+        done("", 1)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        def add(name, data):
+            ti = tarfile.TarInfo("./" + name)
+            ti.size = len(data)
+            t.addfile(ti, io.BytesIO(data))
+        stamp = "20261125_00000%d" % n
+        add(stamp + "-site-database.sql.gz", gzip.compress(b"CREATE TABLE t (x int);\n"))
+        add(stamp + "-site-site_config_backup.json", b'{"db_name": "_0123456789abcdef"}')
+        if state.get("withFiles"):
+            for kind in ("files", "private-files"):
+                inner = io.BytesIO()
+                with tarfile.open(fileobj=inner, mode="w") as it:
+                    ti = tarfile.TarInfo("./erp.example.com/%s/x.txt" % ("public/files" if kind == "files" else "private/files"))
+                    ti.size = 1
+                    it.addfile(ti, io.BytesIO(b"x"))
+                add("%s-site-%s.tar" % (stamp, kind), inner.getvalue())
+    sys.stdout.buffer.write(buf.getvalue())
+    sys.exit(0)
 if argv[:1] == ["run"] and "--entrypoint" in argv and argv[argv.index("--entrypoint") + 1] == "python" and "str(getattr(importlib.import_module(a)" in argv[-1]:
     tag = [a for a in argv if a.startswith("baron/frappe:")][0].split(":", 1)[1]
     done(json.dumps((state.get("versions") or {}).get(tag) or {"frappe": "16.23.0", "erpnext": "16.20.1", "private_app": "1.0"}) + "\n")
 if argv[:1] == ["run"] and "-v" in argv and any(a.endswith("_sites:/vol") for a in argv):
     tag = [a for a in argv if a.startswith("baron/frappe:")][0].split(":", 1)[1]
-    state.setdefault("volRuns", []).append({"tag": tag, "cmd": argv[-1], "stdin": sys.stdin.read() if "-i" in argv else ""})
+    data = sys.stdin.buffer.read() if "-i" in argv else b""
+    state.setdefault("volRuns", []).append({"tag": tag, "cmd": argv[-1], "stdinBytes": len(data), "stdinTar": data[:5] != b"" and data[257:262] == b"ustar"})
     save()
     done("")
 if argv[:2] == ["image", "ls"] and argv[-1] == "baron/frappe":

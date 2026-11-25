@@ -27,8 +27,8 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.6.0"
-POLICY_VERSION = 7
+VERSION = "1.7.0"
+POLICY_VERSION = 8
 
 # ---------------------------------------------------------------- paths / test root
 
@@ -1742,7 +1742,7 @@ def v_site_status(cfg, uid, pos, opts, audit):
     doc["unitActive"] = _unit_running(_site_unit(site))
     if doc.get("state") == "creating" and not doc["unitActive"] and not ROOT:
         doc["state"], doc["message"] = "failed", "the creation unit is no longer running (server restarted or the unit was killed)"
-    if doc.get("state") in ("updating", "rolling-back") and not doc["unitActive"] and not ROOT:
+    if doc.get("state") in ("updating", "rolling-back", "restoring") and not doc["unitActive"] and not ROOT:
         doc["state"], doc["message"] = "update-failed", "the %s unit is no longer running (server restarted or the unit was killed)" % doc["state"]
     has_compose = os.path.exists(_site_dir(site) + "/compose.yaml")
     rc, o, _ = _compose(site, ["ps", "-a", "--format", "json"], READ_TIMEOUT) if doc.get("state") != "removed" and has_compose else (1, b"", b"")
@@ -1778,12 +1778,12 @@ def v_site_log(cfg, uid, pos, opts, audit):
             sys.stdout.write(chunk.decode("utf-8", "replace"))
             sys.stdout.flush()
             continue
-        if not opts.get("--follow") or (_site(site) or {}).get("state") not in ("creating", "updating", "rolling-back") or time.monotonic() > deadline:
+        if not opts.get("--follow") or (_site(site) or {}).get("state") not in ("creating", "updating", "rolling-back", "restoring") or time.monotonic() > deadline:
             return 0
         checks += 1
         if checks % 5 == 0 and not _unit_running(_site_unit(site)):
             time.sleep(1)
-            if (_site(site) or {}).get("state") in ("creating", "updating", "rolling-back") and not _unit_running(_site_unit(site)):
+            if (_site(site) or {}).get("state") in ("creating", "updating", "rolling-back", "restoring") and not _unit_running(_site_unit(site)):
                 sys.stdout.write("\n[baron] the site's job unit is no longer running\n")
                 return 0
         r, _, _ = select.select([0], [], [], 1.0)
@@ -1922,14 +1922,14 @@ def v_site_run(cfg, uid, pos, opts, audit):
     if os.environ.get("SUDO_UID") is not None or (not ROOT and not os.environ.get("INVOCATION_ID")):
         raise Refused("caller", EX_POLICY, "site-run is started by site-create only")
     doc = _site(site)
-    if doc and doc.get("state") in ("updating", "rolling-back"):
+    if doc and doc.get("state") in ("updating", "rolling-back", "restoring"):
         d = _site_dir(site)
         audit.set(site=site, job=doc["state"])
         log = os.fdopen(os.open(d + "/update.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o640), "a", buffering=1,
                         encoding="utf-8", errors="replace")
         log.write("\n===== %s %s — %s\n" % (doc["state"], site, _now_iso()))
         try:
-            return (_update_run if doc["state"] == "updating" else _rollback_run)(site, doc, d, log)
+            return {"updating": _update_run, "rolling-back": _rollback_run, "restoring": _restore_run}[doc["state"]](site, doc, d, log)
         finally:
             log.close()
     if not doc or doc.get("state") != "creating":
@@ -2027,7 +2027,7 @@ def _site_ready(site):
     doc = _site(site)
     if not doc:
         raise Refused("not-found", EX_POLICY, "no site " + site)
-    if doc.get("state") in ("creating", "updating", "rolling-back") and _unit_running(_site_unit(site)):
+    if doc.get("state") in ("creating", "updating", "rolling-back", "restoring") and _unit_running(_site_unit(site)):
         raise Refused("busy", EX_BUSY, "the site is busy (%s)" % doc.get("state"))
     return doc
 
@@ -2080,20 +2080,13 @@ def v_site_remove(cfg, uid, pos, opts, audit):
             return 0
         backup = None
         if doc.get("state") == "ready":
-            if doc["mode"] == "economy":
-                docker(["start", SHARED_DB], CHANGE_TIMEOUT)
-            _compose(site, ["up", "-d"], 300)
-            rc, o, e = _compose(site, ["exec", "-T", "backend", "python", "-m", "frappe.utils.bench_helper", "frappe", "--site", site,
-                                       "backup", "--with-files"], 1800)
-            if rc != 0:
-                raise Refused("backup", EX_INTERNAL, "the backup before removal failed; nothing was removed: "
-                              + (o + e).decode("utf-8", "replace").strip()[-300:])
-            backup = "%s/%s/%s" % (SITE_BACKUPS, _slug(site), time.strftime("%Y%m%d-%H%M%S", time.gmtime()))
-            os.makedirs(backup, mode=0o700)
-            rc, cid, _ = _compose(site, ["ps", "-q", "backend"], READ_TIMEOUT)
-            rc, o, e = docker(["cp", "%s:%s/sites/%s/private/backups/." % (cid.decode().strip(), BENCH, site), backup], 1800)
-            if rc != 0 or not os.listdir(backup):
-                raise Refused("backup", EX_INTERNAL, "could not copy the backup off the site; nothing was removed")
+            os.makedirs("%s/%s" % (SITE_BACKUPS, doc["slug"]), mode=0o700, exist_ok=True)
+            with open(_site_dir(site) + "/backup.log", "a") as blog:
+                try:
+                    backup = _backup_site(doc, "pre-remove", blog)
+                except Refused as e:
+                    raise Refused("backup", EX_INTERNAL, "the backup before removal failed; nothing was removed: " + e.message)
+        _unschedule(doc)
         if doc.get("domain"):
             _drop_domain(doc)
             doc = _set_site(site, domain=None)
@@ -2452,7 +2445,7 @@ def _start_job(site, state, step, **kw):
     p = subprocess.run(cmd, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, close_fds=True)
     if p.returncode != 0:
-        _set_site(site, state="ready" if state == "updating" else "update-failed", message="could not start the job unit")
+        _set_site(site, state="ready" if state in ("updating", "restoring") else "update-failed", message="could not start the job unit")
         raise Refused("start-failed", EX_INTERNAL, "could not start the job unit")
     return {"ok": True, "site": site, "state": state, "unit": _site_unit(site)}
 
@@ -2472,9 +2465,10 @@ def v_site_update(cfg, uid, pos, opts, audit):
         if missing:
             raise Refused("policy", EX_POLICY, "baron/frappe:%s does not contain %s, which the site uses" % (h, ", ".join(missing)))
         old = _image_versions(doc["hash12"]) if doc.get("state") == "ready" else {}
-        older = ["%s %s → %s" % (a, old[a], new[a]) for a in installed if a in old and _vkey(new[a]) < _vkey(old[a])]
+        older = _version_problem(installed, old, new, bool(opts.get("--allow-version-label")))
         if older:
-            raise Refused("policy", EX_POLICY, "this would be a downgrade (%s); Frappe cannot migrate backwards — use Rollback Update" % "; ".join(older))
+            raise Refused("policy", EX_POLICY, "this would be a downgrade (%s); Frappe cannot migrate backwards — use Rollback Update%s"
+                          % (older, "" if opts.get("--allow-version-label") else "; for a version-number correction of frappe only, use the version-label override"))
         db_name = doc.get("dbName") or _site_config(site).get("db_name")
         need = 2 * (_volume_bytes(doc["project"] + "_sites") + _db_bytes(doc, db_name)) + 2 * 1024 ** 3
         free, _ = _disk_ok()
@@ -2498,31 +2492,6 @@ def v_site_rollback(cfg, uid, pos, opts, audit):
         _image_apps(prev["hash12"])
         res = _start_job(site, "rolling-back", "queued")
     out(res)
-
-
-def _backup_site(doc, kind, log):
-    """frappe backup --with-files inside the running backend, copied off the site to /var/lib/baron/backups/<slug>/<UTC>-<kind>."""
-    site = doc["site"]
-    rc, o, e = _compose(site, ["exec", "-T", "backend", "python", "-m", "frappe.utils.bench_helper", "frappe", "--site", site, "backup", "--with-files"], 3600)
-    log.write((o + e).decode("utf-8", "replace")[-1500:] + "\n")
-    if rc != 0:
-        raise Refused("backup", EX_INTERNAL, "backup failed: " + (o + e).decode("utf-8", "replace").strip()[-200:])
-    dest = "%s/%s/%s-%s" % (SITE_BACKUPS, doc["slug"], time.strftime("%Y%m%d-%H%M%S", time.gmtime()), kind)
-    os.makedirs(dest, mode=0o700)
-    rc, cid, _ = _compose(site, ["ps", "-q", "backend"], READ_TIMEOUT)
-    tmp = dest + "/.all"
-    os.makedirs(tmp, mode=0o700)
-    rc, o, e = docker(["cp", "%s:%s/sites/%s/private/backups/." % (cid.decode().strip(), BENCH, site), tmp], 3600)
-    files = sorted(os.listdir(tmp)) if rc == 0 else []
-    stamps = sorted({f.split("-", 1)[0] for f in files if f.endswith("-database.sql.gz")})
-    if not stamps:
-        raise Refused("backup", EX_INTERNAL, "could not copy the backup off the site")
-    for f in files:  # keep only the newest set
-        if f.startswith(stamps[-1]):
-            os.rename(tmp + "/" + f, dest + "/" + f)
-    _rm(tmp)
-    log.write("backup → %s (%s)\n" % (dest, ", ".join(sorted(os.listdir(dest)))))
-    return dest
 
 
 def _refresh_assets(doc, h, log):
@@ -2602,48 +2571,7 @@ def _rollback_run(site, doc, d, log):
     prev, t0 = doc["previous"], time.time()
     h, backup = prev["hash12"], prev["backup"]
     try:
-        files = sorted(os.listdir(backup))
-        sql = [f for f in files if f.endswith("-database.sql.gz")]
-        tars = [f for f in files if f.endswith("-files.tar")]
-        cfg_files = [f for f in files if f.endswith("-site_config_backup.json")]
-        if not sql:
-            raise Refused("rollback", EX_INTERNAL, "the pre-update backup has no database dump")
-        site_cfg = json.load(open(backup + "/" + cfg_files[0])) if cfg_files else _site_config(site)
-        db_name, db_user, db_pw = site_cfg.get("db_name"), site_cfg.get("db_user") or site_cfg.get("db_name"), site_cfg.get("db_password")
-        if not (db_name and db_pw and re.fullmatch(r"_[0-9a-f]{16}", str(db_name)) and re.fullmatch(r"_[0-9a-f]{16}", str(db_user))):
-            raise Refused("rollback", EX_INTERNAL, "the backup's site configuration has no usable database credentials")
-        _set_site(site, step="stop the site")
-        _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "stop"] + APP_SERVICES, DOCKER_ENV, 600)
-        if doc["mode"] == "economy":
-            docker(["start", SHARED_DB], CHANGE_TIMEOUT)
-        else:
-            _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "up", "-d", "db"], DOCKER_ENV, 600)
-        container, pwf = _site_db(doc)
-        _db_ready(container, log)
-        _set_site(site, step="restore the database")
-        _sql(container, open(pwf).read().strip(), "DROP DATABASE IF EXISTS `%s`;\nCREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"
-                                                 "GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%';\nFLUSH PRIVILEGES;\n" % (db_name, db_name, db_name, db_user))
-        with open(backup + "/" + sql[0], "rb") as dump:  # imported with the SITE's credentials (password via the environment)
-            gz = subprocess.Popen(["/bin/gzip", "-dc"], stdin=dump, stdout=subprocess.PIPE, close_fds=True)
-            imp = subprocess.run([DOCKER, "exec", "-i", "-e", "MYSQL_PWD", container, "mariadb", "-u" + db_user, db_name], stdin=gz.stdout,
-                                 env=dict(DOCKER_ENV, MYSQL_PWD=db_pw), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=7200, close_fds=True)
-            gz.wait()
-        if imp.returncode != 0 or gz.returncode != 0:
-            raise Refused("rollback", EX_INTERNAL, "database import failed: " + imp.stdout.decode("utf-8", "replace").strip()[-200:])
-        log.write("database restored from %s\n" % sql[0])
-        _set_site(site, step="restore the files")
-        for kind, folder in (("private-files", "private/files"), ("files", "public/files")):
-            tar = [f for f in tars if f.endswith("-%s.tar" % kind) and (kind == "private-files" or not f.endswith("-private-files.tar"))]
-            if not tar:
-                continue
-            with open(backup + "/" + tar[0], "rb") as tf:
-                p = subprocess.run([DOCKER, "run", "--rm", "-i", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                                    "--user", "1000:1000", "-v", doc["project"] + "_sites:/vol", "--entrypoint", "sh", "baron/frappe:" + h, "-c",
-                                    "rm -rf '/vol/%s/%s' && tar -x -C /vol" % (site, folder)], stdin=tf, env=DOCKER_ENV,
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=7200, close_fds=True)
-            if p.returncode != 0:
-                raise Refused("rollback", EX_INTERNAL, "restoring %s failed: %s" % (folder, p.stdout.decode("utf-8", "replace").strip()[-200:]))
-            log.write("%s restored from %s\n" % (folder, tar[0]))
+        _restore_into(doc, backup, h, log)
         _set_site(site, step="start the previous version")
         _refresh_assets(doc, h, log)
         with open(d + "/compose.yaml", "w") as f:
@@ -2732,6 +2660,505 @@ def v_images_unused(cfg, uid, pos, opts, audit):
     out({"ok": True, "images": images})
 
 
+# ---------------------------------------------------------------- Phase 7: backups and restore
+# Every backup = one directory /var/lib/baron/backups/<slug>/<UTC>-<kind>/ with Frappe's own files and a manifest
+# (sha256 + size of every file, image, app versions). Scheduled backups run from a systemd timer on the server and are
+# the only ones retention deletes. Restore = pre-restore backup → stop → database recreated by the helper + dump imported
+# with the SITE's credentials → files → migrate with the site's current image → start. No root password in a container.
+UPLOADS = ROOT + "/var/lib/baron/uploads"
+UNIT_DIR = ROOT + "/etc/systemd/system"
+BACKUP_KINDS = ("manual", "scheduled", "pre-update", "pre-remove", "pre-restore", "uploaded")
+
+RE.update({
+    "backup": re.compile(r"[0-9]{8}-[0-9]{6}-(manual|scheduled|pre-update|pre-remove|pre-restore|uploaded)"),
+    "bfile": re.compile(r"[0-9]{8}_[0-9]{6}-[a-z0-9_]{1,80}-(database\.sql\.gz|files\.tar|private-files\.tar|site_config_backup\.json)|manifest\.json"),
+    "upload": re.compile(r"[0-9a-f]{16}"),
+    "chunk": re.compile(r"[0-9]{1,6}"),
+    "hour": re.compile(r"[01][0-9]|2[0-3]|off"),
+    "keep": re.compile(r"[0-9]{1,3}"),
+    "bkind": re.compile(r"manual|scheduled"),
+})
+
+VERBS.update({
+    "backup-list": ("read", ["site"], {}),
+    "backup-now": ("change", ["site"], {}),
+    "backup-run": ("internal", ["site", "bkind"], {}),
+    "backup-schedule": ("change", ["site", "hour", "keep", "keep"], {}),
+    "backup-verify": ("read", ["site", "backup"], {}),
+    "backup-read": ("read", ["site", "backup", "bfile"], {}),
+    "backup-upload": ("change", ["site", "upload", "bfile", "chunk"], {}),  # stdin: base64 of the chunk
+    "backup-upload-finish": ("change", ["site", "upload"], {}),
+    "site-restore": ("destructive", ["site", "backup"], {"--allow-version-label": None}),
+})
+VERBS["site-update"] = ("change", ["site", "hash12"], {"--allow-version-label": None})
+
+
+def _backup_dir(doc, bid):
+    return "%s/%s/%s" % (SITE_BACKUPS, doc["slug"], bid)
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _write_manifest(dest, doc, kind, versions=None):
+    files = [{"name": f, "size": os.path.getsize(dest + "/" + f), "sha256": _sha256(dest + "/" + f)}
+             for f in sorted(os.listdir(dest)) if f != "manifest.json" and not f.startswith(".")]
+    if versions is None:
+        try:
+            versions = _image_versions(doc["hash12"])
+        except Refused:
+            versions = {}
+    man = {"schema": 1, "site": doc["site"], "kind": kind, "createdAt": _now_iso(), "image": doc["hash12"], "versions": versions,
+           "mode": doc["mode"], "helper": VERSION, "files": files}
+    _write_json(dest + "/manifest.json", man, 0o600)
+    return man
+
+
+def _backup_site(doc, kind, log):
+    """frappe backup --with-files (running site: exec; stopped: a throw-away container), copied off the site's volume to
+    /var/lib/baron/backups/<slug>/<UTC>-<kind>/ with a manifest; the copy inside the site is then deleted (no double space)."""
+    site, proj = doc["site"], doc["project"]
+    rc, o, _ = _compose(site, ["ps", "-q", "--status", "running", "backend"], READ_TIMEOUT)
+    running = rc == 0 and o.strip()
+    if doc["mode"] == "economy":
+        docker(["start", SHARED_DB], CHANGE_TIMEOUT)
+    else:
+        _compose(site, ["up", "-d", "db"], 300)
+    cmd = ["python", "-m", "frappe.utils.bench_helper", "frappe", "--site", site, "backup", "--with-files"]
+    rc, o, e = _compose(site, (["exec", "-T", "backend"] if running else ["run", "--rm", "--no-deps", "-T", "backend"]) + cmd, 3600)
+    log.write((o + e).decode("utf-8", "replace")[-1500:] + "\n")
+    if rc != 0:
+        raise Refused("backup", EX_INTERNAL, "backup failed: " + (o + e).decode("utf-8", "replace").strip()[-200:])
+    dest = "%s/%s/%s-%s" % (SITE_BACKUPS, doc["slug"], time.strftime("%Y%m%d-%H%M%S", time.gmtime()), kind)
+    os.makedirs(dest, mode=0o700)
+    tmp = dest + "/.all"
+    os.makedirs(tmp, mode=0o700)
+    src = "%s/sites/%s/private/backups" % (BENCH, site)
+    tar = subprocess.Popen([DOCKER, "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
+                            "-v", proj + "_sites:" + BENCH + "/sites", "--entrypoint", "tar", doc["image"], "-C", src, "-cf", "-", "."],
+                           env=DOCKER_ENV, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
+    x = subprocess.run(["/bin/tar", "-x", "-C", tmp, "--no-same-owner", "--no-same-permissions"], stdin=tar.stdout, capture_output=True, timeout=3600, close_fds=True)
+    tar.wait()
+    files = sorted(f for f in os.listdir(tmp) if RE["bfile"].fullmatch(f))
+    stamps = sorted({f.split("-", 1)[0] for f in files if f.endswith("-database.sql.gz")})
+    if tar.returncode != 0 or x.returncode != 0 or not stamps:
+        _rm(dest)
+        raise Refused("backup", EX_INTERNAL, "could not copy the backup off the site")
+    newest = [f for f in files if f.startswith(stamps[-1] + "-")]
+    for f in newest:
+        os.rename(tmp + "/" + f, dest + "/" + f)
+    _rm(tmp)
+    for f in os.listdir(dest):
+        os.chmod(dest + "/" + f, 0o600)
+    docker(["run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
+            "-v", proj + "_sites:" + BENCH + "/sites", "--entrypoint", "sh", doc["image"], "-c", "rm -f %s/%s-*" % (src, stamps[-1])], 300)
+    man = _write_manifest(dest, doc, kind)
+    log.write("backup → %s (%s; %d MiB)\n" % (dest, ", ".join(f["name"] for f in man["files"]), sum(f["size"] for f in man["files"]) // 1024 ** 2))
+    return dest
+
+
+def _list_backups(doc):
+    base = "%s/%s" % (SITE_BACKUPS, doc["slug"])
+    out_ = []
+    if os.path.isdir(base):
+        for bid in sorted(os.listdir(base), reverse=True):
+            if not RE["backup"].fullmatch(bid):
+                continue
+            man = _read_json("%s/%s/manifest.json" % (base, bid)) or {}
+            files = man.get("files") or [{"name": f, "size": os.path.getsize("%s/%s/%s" % (base, bid, f))} for f in sorted(os.listdir(base + "/" + bid))]
+            out_.append({"id": bid, "kind": bid.split("-", 2)[2], "createdAt": man.get("createdAt"), "image": man.get("image"),
+                         "versions": man.get("versions"), "size": sum(f.get("size", 0) for f in files), "files": [f["name"] for f in files],
+                         "manifest": bool(man)})
+    return out_
+
+
+def v_backup_list(cfg, uid, pos, opts, audit):
+    doc = _site(pos[0])
+    if not doc:
+        raise Refused("not-found", EX_POLICY, "no site " + pos[0])
+    out({"ok": True, "site": doc["site"], "schedule": doc.get("backupSchedule"), "backups": _list_backups(doc)})
+
+
+def _backup_unit(doc):
+    return "baron-site-%s-backup" % doc["slug"]
+
+
+def v_backup_now(cfg, uid, pos, opts, audit):
+    site = pos[0]
+    audit.set(site=site)
+    doc = _site_ready(site)
+    if doc.get("state") != "ready":
+        raise Refused("policy", EX_POLICY, "the site is %s; a backup needs a ready site" % doc.get("state"))
+    if ROOT:
+        p = subprocess.run([HELPER_PATH, "backup-run", site, "manual"], env=dict(os.environ), stdin=subprocess.DEVNULL, capture_output=True, close_fds=True)
+        sys.stdout.write(p.stdout.decode())
+        return p.returncode
+    if _unit_running(_backup_unit(doc)):
+        raise Refused("busy", EX_BUSY, "a backup of this site is already running")
+    p = subprocess.run([SYSTEMD_RUN, "--unit=" + _backup_unit(doc) + "-now", "--description=Baron backup " + site, "--collect", "--quiet", "--wait",
+                        "--property=RuntimeMaxSec=7200", "--setenv=LC_ALL=C", "--", HELPER_PATH, "backup-run", site, "manual"],
+                       env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, timeout=7300, close_fds=True)
+    last = _list_backups(_site(site))
+    if p.returncode != 0 or not last:
+        raise Refused("backup", EX_INTERNAL, "the backup failed (see the backup log)")
+    out({"ok": True, "site": site, "backup": last[0]})
+
+
+def _retention(doc, keep_daily, keep_weekly, log):
+    """Delete old SCHEDULED backups only: keep the newest keep_daily, plus the newest of each of the last keep_weekly weeks."""
+    sched = [b for b in _list_backups(doc) if b["kind"] == "scheduled"]  # newest first
+    keep = {b["id"] for b in sched[:keep_daily]}
+    weeks = []
+    for b in sched:
+        wk = time.strptime(b["id"][:8], "%Y%m%d")
+        key = time.strftime("%G-%V", wk)
+        if key not in [w for w, _ in weeks]:
+            weeks.append((key, b["id"]))
+    keep.update(bid for _, bid in weeks[:keep_weekly])
+    for b in sched:
+        if b["id"] not in keep:
+            _rm(_backup_dir(doc, b["id"]))
+            log.write("retention: deleted %s\n" % b["id"])
+
+
+def v_backup_run(cfg, uid, pos, opts, audit):
+    site, kind = pos
+    if os.environ.get("SUDO_UID") is not None or (not ROOT and not os.environ.get("INVOCATION_ID")):
+        raise Refused("caller", EX_POLICY, "backup-run is started by backup-now or the backup timer only")
+    audit.set(site=site, kind=kind)
+    doc = _site(site)
+    if not doc or doc.get("state") != "ready":
+        raise Refused("policy", EX_POLICY, "no ready site %s (nothing backed up)" % site)
+    os.makedirs("%s/%s" % (SITE_BACKUPS, doc["slug"]), mode=0o700, exist_ok=True)
+    log = os.fdopen(os.open(_site_dir(site) + "/backup.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o640), "a", buffering=1,
+                    encoding="utf-8", errors="replace")
+    try:
+        with _Lock("%s/%s/.lock" % (SITE_BACKUPS, doc["slug"])):
+            log.write("\n===== %s backup %s — %s\n" % (kind, site, _now_iso()))
+            free, _ = _disk_ok()
+            if free < 2 * 1024 ** 3:
+                raise Refused("resources", EX_POLICY, "not enough free disk for a backup: %.1f GiB free" % (free / 1024 ** 3))
+            dest = _backup_site(doc, kind, log)
+            if kind == "scheduled":
+                s = doc.get("backupSchedule") or {}
+                _retention(doc, int(s.get("keepDaily", 7)), int(s.get("keepWeekly", 4)), log)
+            _set_site(site, lastBackup={"id": os.path.basename(dest), "at": _now_iso(), "kind": kind})
+        out({"ok": True, "site": site, "backup": os.path.basename(dest)})
+        return 0
+    except Refused as e:
+        log.write("BACKUP FAILED: %s\n" % e.message)
+        _set_site(site, lastBackupError={"at": _now_iso(), "message": e.message, "kind": kind})
+        raise
+    finally:
+        log.close()
+
+
+BACKUP_SERVICE = '''# Managed by Baron Frappe Manager — scheduled backup of {site}. Do not edit.
+[Unit]
+Description=Baron scheduled backup of {site}
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart={helper} backup-run {site} scheduled
+'''
+
+BACKUP_TIMER = '''# Managed by Baron Frappe Manager — scheduled backup of {site}. Do not edit.
+[Unit]
+Description=Baron scheduled backup of {site} (daily {hour}:00)
+
+[Timer]
+OnCalendar=*-*-* {hour}:00:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
+'''
+
+
+def _systemctl(*a):
+    if ROOT:
+        return 0
+    return subprocess.run([SYSTEMCTL] + list(a), stdin=subprocess.DEVNULL, capture_output=True, timeout=60, close_fds=True).returncode
+
+
+def _unschedule(doc):
+    unit = _backup_unit(doc)
+    _systemctl("disable", "--now", unit + ".timer")
+    for ext in (".timer", ".service"):
+        try:
+            os.unlink("%s/%s%s" % (UNIT_DIR, unit, ext))
+        except FileNotFoundError:
+            pass
+    _systemctl("daemon-reload")
+
+
+def v_backup_schedule(cfg, uid, pos, opts, audit):
+    site, hour, keep_daily, keep_weekly = pos
+    audit.set(site=site, hour=hour)
+    with _Lock(SITES_ROOT + "/.lock"):
+        doc = _site_ready(site)
+        if doc.get("state") not in ("ready", "update-failed"):
+            raise Refused("policy", EX_POLICY, "the site is %s" % doc.get("state"))
+        if hour == "off":
+            _unschedule(doc)
+            _set_site(site, backupSchedule=None)
+            out({"ok": True, "site": site, "schedule": None})
+            return 0
+        kd, kw = int(keep_daily), int(keep_weekly)
+        if kd < 1 or kd > 365 or kw > 104:
+            raise Refused("bad-argument", EX_USAGE, "keep 1–365 daily and 0–104 weekly backups")
+        unit = _backup_unit(doc)
+        os.makedirs(UNIT_DIR, exist_ok=True)
+        for ext, text in ((".service", BACKUP_SERVICE), (".timer", BACKUP_TIMER)):
+            path = "%s/%s%s" % (UNIT_DIR, unit, ext)
+            with open(path + ".tmp", "w") as f:
+                f.write(text.format(site=site, helper=HELPER_PATH, hour=hour))
+            os.chmod(path + ".tmp", 0o644)
+            os.rename(path + ".tmp", path)
+        if _systemctl("daemon-reload") != 0 or _systemctl("enable", "--now", unit + ".timer") != 0:
+            raise Refused("schedule", EX_INTERNAL, "could not enable the backup timer")
+        sched = {"hour": hour, "keepDaily": kd, "keepWeekly": kw, "timer": unit + ".timer"}
+        _set_site(site, backupSchedule=sched)
+    out({"ok": True, "site": site, "schedule": sched})
+
+
+def _verify(dest):
+    """→ list of problems (empty = intact): manifest checksums and sizes, gzip test, tar listing."""
+    man = _read_json(dest + "/manifest.json")
+    if not isinstance(man, dict) or not isinstance(man.get("files"), list):
+        return ["no manifest (a backup made before Baron 0.10)"]
+    problems = []
+    for f in man["files"]:
+        name = str(f.get("name", ""))
+        path = dest + "/" + name
+        if not RE["bfile"].fullmatch(name) or not os.path.isfile(path):
+            problems.append("%s: missing" % name)
+            continue
+        if os.path.getsize(path) != f.get("size") or _sha256(path) != f.get("sha256"):
+            problems.append("%s: checksum mismatch" % name)
+            continue
+        if name.endswith(".gz") and subprocess.run(["/bin/gzip", "-t", path], capture_output=True, timeout=3600).returncode != 0:
+            problems.append("%s: not a valid gzip file" % name)
+        if name.endswith(".tar") and subprocess.run(["/bin/tar", "-tf", path], capture_output=True, timeout=3600).returncode != 0:
+            problems.append("%s: not a valid tar file" % name)
+    if not any(str(f.get("name", "")).endswith("-database.sql.gz") for f in man["files"]):
+        problems.append("no database dump")
+    return problems
+
+
+def _backup_ready(site, bid):
+    doc = _site(site)
+    if not doc:
+        raise Refused("not-found", EX_POLICY, "no site " + site)
+    dest = _backup_dir(doc, bid)
+    if not os.path.isdir(dest):
+        raise Refused("not-found", EX_POLICY, "no backup %s of %s" % (bid, site))
+    return doc, dest
+
+
+def v_backup_verify(cfg, uid, pos, opts, audit):
+    doc, dest = _backup_ready(*pos)
+    problems = _verify(dest)
+    out({"ok": True, "site": doc["site"], "backup": pos[1], "intact": not problems, "problems": problems})
+
+
+def v_backup_read(cfg, uid, pos, opts, audit):
+    """Stream one backup file as base64 lines (the extension decodes them line by line)."""
+    doc, dest = _backup_ready(pos[0], pos[1])
+    path = dest + "/" + pos[2]
+    if not os.path.isfile(path) or os.path.islink(path):
+        raise Refused("not-found", EX_POLICY, "no file %s in %s" % (pos[2], pos[1]))
+    import base64
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(3 * 65536), b""):
+            sys.stdout.write(base64.b64encode(chunk).decode() + "\n")
+    sys.stdout.flush()
+    return 0
+
+
+def v_backup_upload(cfg, uid, pos, opts, audit):
+    """One chunk (base64 on stdin, ≤ 16 MiB) of one file of an upload; chunks must arrive in order."""
+    import base64
+    site, up, name, chunk = pos
+    doc = _site(site)
+    if not doc:
+        raise Refused("not-found", EX_POLICY, "no site " + site)
+    d = "%s/%s/%s" % (UPLOADS, doc["slug"], up)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    prog = _read_json(d + "/.progress") or {}
+    if int(chunk) != prog.get(name, 0):
+        raise Refused("bad-argument", EX_USAGE, "chunk %s of %s out of order (expected %d)" % (chunk, name, prog.get(name, 0)))
+    data = b""
+    while len(data) < 23 * 1024 * 1024:
+        r, _, _ = select.select([0], [], [], 30.0)
+        if not r:
+            break
+        c = os.read(0, 1 << 20)
+        if not c:
+            break
+        data += c
+    try:
+        raw = base64.b64decode(data, validate=False)
+    except ValueError:
+        raise Refused("bad-argument", EX_USAGE, "chunk is not base64")
+    total = sum(os.path.getsize(d + "/" + f) for f in os.listdir(d) if not f.startswith(".")) + len(raw)
+    if total > 200 * 1024 ** 3:
+        raise Refused("resources", EX_POLICY, "upload too large")
+    with open(d + "/" + name, "ab") as f:
+        f.write(raw)
+    prog[name] = int(chunk) + 1
+    _write_json(d + "/.progress", prog, 0o600)
+    out({"ok": True, "file": name, "chunk": int(chunk), "bytes": len(raw)})
+
+
+def v_backup_upload_finish(cfg, uid, pos, opts, audit):
+    site, up = pos
+    doc = _site(site)
+    if not doc:
+        raise Refused("not-found", EX_POLICY, "no site " + site)
+    d = "%s/%s/%s" % (UPLOADS, doc["slug"], up)
+    try:
+        if not os.path.isdir(d):
+            raise Refused("not-found", EX_POLICY, "no upload " + up)
+        problems = _verify(d)
+        names = {str(f.get("name")) for f in ((_read_json(d + "/manifest.json") or {}).get("files") or [])}
+        extra = sorted(f for f in os.listdir(d) if not f.startswith(".") and f != "manifest.json" and f not in names)
+        if extra:
+            problems.append("files not in the manifest: " + ", ".join(extra))
+        if problems:
+            raise Refused("upload", EX_POLICY, "the uploaded backup is not intact: " + "; ".join(problems))
+        dest = "%s/%s/%s-uploaded" % (SITE_BACKUPS, doc["slug"], time.strftime("%Y%m%d-%H%M%S", time.gmtime()))
+        os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+        os.rename(d, dest)
+        os.unlink(dest + "/.progress")
+        man = _read_json(dest + "/manifest.json")
+        man["uploadedAt"], man["kind"] = _now_iso(), "uploaded"
+        _write_json(dest + "/manifest.json", man, 0o600)
+        out({"ok": True, "site": site, "backup": os.path.basename(dest), "from": man.get("site")})
+        return 0
+    finally:
+        _rm(d)
+
+
+def _restore_into(doc, backup, h, log):
+    """Stop the app containers, recreate the database (root, SQL on stdin) and import the dump with the SITE's own
+    credentials (password through the environment), then replace public/private files (paths renamed to this site)."""
+    site, d = doc["site"], _site_dir(doc["site"])
+    files = sorted(os.listdir(backup))
+    sql = [f for f in files if f.endswith("-database.sql.gz")]
+    if not sql:
+        raise Refused("restore", EX_INTERNAL, "the backup has no database dump")
+    cfg_ = _site_config(site)
+    db_name, db_user, db_pw = cfg_.get("db_name"), cfg_.get("db_user") or cfg_.get("db_name"), cfg_.get("db_password")
+    if not (db_name and db_pw and re.fullmatch(r"_[0-9a-f]{16}", str(db_name)) and re.fullmatch(r"_[0-9a-f]{16}", str(db_user))):
+        raise Refused("restore", EX_INTERNAL, "the site configuration has no usable database credentials")
+    _set_site(site, step="stop the site")
+    _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "stop"] + APP_SERVICES, DOCKER_ENV, 600)
+    if doc["mode"] == "economy":
+        docker(["start", SHARED_DB], CHANGE_TIMEOUT)
+    else:
+        _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "up", "-d", "db"], DOCKER_ENV, 600)
+    container, pwf = _site_db(doc)
+    _db_ready(container, log)
+    _set_site(site, step="restore the database")
+    _sql(container, open(pwf).read().strip(), "DROP DATABASE IF EXISTS `%s`;\nCREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"
+                                             "GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%';\nFLUSH PRIVILEGES;\n" % (db_name, db_name, db_name, db_user))
+    with open(backup + "/" + sql[0], "rb") as dump:
+        gz = subprocess.Popen(["/bin/gzip", "-dc"], stdin=dump, stdout=subprocess.PIPE, close_fds=True)
+        imp = subprocess.run([DOCKER, "exec", "-i", "-e", "MYSQL_PWD", container, "mariadb", "-u" + db_user, db_name], stdin=gz.stdout,
+                             env=dict(DOCKER_ENV, MYSQL_PWD=db_pw), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=7200, close_fds=True)
+        gz.wait()
+    if imp.returncode != 0 or gz.returncode != 0:
+        raise Refused("restore", EX_INTERNAL, "database import failed: " + imp.stdout.decode("utf-8", "replace").strip()[-200:])
+    log.write("database restored from %s\n" % sql[0])
+    _set_site(site, step="restore the files")
+    for kind, folder in (("private-files", "private/files"), ("files", "public/files")):
+        tar = [f for f in files if f.endswith("-%s.tar" % kind) and (kind == "private-files" or not f.endswith("-private-files.tar"))]
+        if not tar:
+            continue
+        with open(backup + "/" + tar[0], "rb") as tf:
+            p = subprocess.run([DOCKER, "run", "--rm", "-i", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                                "--user", "1000:1000", "-v", doc["project"] + "_sites:/vol", "--entrypoint", "sh", "baron/frappe:" + h, "-c",
+                                "rm -rf '/vol/%s/%s' && tar -x -C /vol --no-same-owner --transform 's,^\\(\\./\\)\\?[^/]*/,%s/,'" % (site, folder, site)],
+                               stdin=tf, env=DOCKER_ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=7200, close_fds=True)
+        if p.returncode != 0:
+            raise Refused("restore", EX_INTERNAL, "restoring %s failed: %s" % (folder, p.stdout.decode("utf-8", "replace").strip()[-200:]))
+        log.write("%s restored from %s\n" % (folder, tar[0]))
+
+
+def _version_problem(installed, backup_versions, image_versions, allow_label):
+    """None, or why the backup/image is from a NEWER code than the target. --allow-version-label lets frappe alone be
+    'newer' (a version-number correction such as 16.23.0 → 16.19.0); never another app."""
+    newer = [(a, backup_versions[a], image_versions[a]) for a in installed
+             if a in backup_versions and a in image_versions and _vkey(backup_versions[a]) > _vkey(image_versions[a])]
+    if not newer:
+        return None
+    if allow_label and all(a == "frappe" for a, _, _ in newer):
+        return None
+    return "; ".join("%s %s → %s" % x for x in newer)
+
+
+def v_site_restore(cfg, uid, pos, opts, audit):
+    site, bid = pos
+    allow = bool(opts.get("--allow-version-label"))
+    audit.set(site=site, backup=bid, allowVersionLabel=allow)
+    with _Lock(SITES_ROOT + "/.lock"):
+        doc = _site_ready(site)
+        if doc.get("state") not in ("ready", "update-failed"):
+            raise Refused("policy", EX_POLICY, "the site is %s" % doc.get("state"))
+        doc, dest = _backup_ready(site, bid)
+        problems = _verify(dest)
+        if problems and problems != ["no manifest (a backup made before Baron 0.10)"]:
+            raise Refused("policy", EX_POLICY, "the backup is not intact: " + "; ".join(problems))
+        man = _read_json(dest + "/manifest.json") or {}
+        vp = _version_problem(["frappe"] + list(doc.get("apps") or []), man.get("versions") or {}, _image_versions(doc["hash12"]), allow)
+        if vp:
+            raise Refused("policy", EX_POLICY, "the backup comes from NEWER code than the site runs (%s): update the site first%s"
+                          % (vp, "" if allow else "; for a version-number correction of frappe only, use the version-label override"))
+        res = _start_job(site, "restoring", "queued", restoreFrom=bid)
+    out(res)
+
+
+def _restore_run(site, doc, d, log):
+    bid, t0 = doc["restoreFrom"], time.time()
+    try:
+        _set_site(site, step="pre-restore backup")
+        pre = _backup_site(doc, "pre-restore", log)
+    except Refused as e:  # nothing changed yet
+        _set_site(site, state="ready", step="done", message="restore not started: " + e.message, restoreFrom=None)
+        log.write("RESTORE NOT STARTED: %s\n" % e.message)
+        raise
+    try:
+        _restore_into(doc, _backup_dir(doc, bid), doc["hash12"], log)
+        _set_site(site, step="migrate")
+        if _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "run", "--rm", "--no-deps", "-T",
+                             "backend", "python", "-m", "frappe.utils.bench_helper", "frappe", "--site", site, "migrate"], DOCKER_ENV, 7200) != 0:
+            raise Refused("migrate", EX_INTERNAL, "migrate after the restore failed (see the log); the site stays stopped — restore %s to go back"
+                          % os.path.basename(pre))
+        _set_site(site, step="start")
+        if _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "up", "-d", "--remove-orphans"],
+                       DOCKER_ENV, 600) != 0:
+            raise Refused("compose", EX_INTERNAL, "could not start the site")
+        _health(doc)
+        _set_site(site, state="ready", step="done", message="restored from %s (previous state kept as %s)" % (bid, os.path.basename(pre)),
+                  restoreFrom=None, restoredAt=_now_iso())
+        log.write("RESTORED %s from %s in %ss (pre-restore backup %s)\n" % (site, bid, round(time.time() - t0), pre))
+        return 0
+    except Refused as e:
+        _set_site(site, state="update-failed", message="restore failed: " + e.message, finishedAt=_now_iso())
+        log.write("RESTORE FAILED: %s\n" % e.message)
+        raise
+
+
+
 HANDLERS = {
     "version": v_version,
     "docker-info": v_docker_info,
@@ -2770,6 +3197,15 @@ HANDLERS = {
     "site-rollback": v_site_rollback,
     "site-resize": v_site_resize,
     "images-unused": v_images_unused,
+    "backup-list": v_backup_list,
+    "backup-now": v_backup_now,
+    "backup-run": v_backup_run,
+    "backup-schedule": v_backup_schedule,
+    "backup-verify": v_backup_verify,
+    "backup-read": v_backup_read,
+    "backup-upload": v_backup_upload,
+    "backup-upload-finish": v_backup_upload_finish,
+    "site-restore": v_site_restore,
 }
 
 

@@ -3,7 +3,18 @@ import { BaronError } from '../core/errors';
 import { Logger } from '../core/logger';
 import type { HelperService } from '../helper/HelperService';
 import { helperReply } from '../helper/protocol';
+import { createHash, randomBytes } from 'node:crypto';
+import { promises as fs, createReadStream, createWriteStream } from 'node:fs';
+import * as path from 'node:path';
 import {
+  OP_H_BACKUP_LIST,
+  OP_H_BACKUP_NOW,
+  OP_H_BACKUP_READ,
+  OP_H_BACKUP_SCHEDULE,
+  OP_H_BACKUP_UPLOAD,
+  OP_H_BACKUP_UPLOAD_FINISH,
+  OP_H_BACKUP_VERIFY,
+  OP_H_SITE_RESTORE,
   OP_H_IMAGES_UNUSED,
   OP_H_PROXY_STATUS,
   OP_H_SITE_RESIZE,
@@ -24,7 +35,7 @@ import {
 import { SafetyGate } from '../ops/safety';
 import { ConnectionManager } from '../transport/ConnectionManager';
 import { CancelToken } from '../transport/ssh/process';
-import { BaronImage, ProxyStatus, SiteMode, SiteRecord, SiteTier, TIERS } from './model';
+import { BackupInfo, BackupManifest, BackupSchedule, BaronImage, ProxyStatus, SiteMode, SiteRecord, SiteTier, TIERS } from './model';
 
 export interface NewSite {
   site: string;
@@ -290,10 +301,10 @@ export class SiteService {
   }
 
   /** Update a site to a newer image (server-side job: backup → stop → migrate → assets → start → health). */
-  async update(serverId: string, site: string, hash12: string, summary: string[]): Promise<string> {
+  async update(serverId: string, site: string, hash12: string, summary: string[], allowVersionLabel = false): Promise<string> {
     const server = this.store.require(serverId);
     await this.helper.assertCanManage(serverId);
-    const args = [site, hash12];
+    const args = [site, hash12, allowVersionLabel ? '1' : '0'];
     const req = {
       server, op: OP_H_SITE_UPDATE, args, target: `site ${site} → baron/frappe:${hash12}`, confirmName: site,
       impact: {
@@ -303,10 +314,11 @@ export class SiteService {
           'A full pre-update backup (database + files) is taken first; if it fails, nothing changes.',
           `The site is STOPPED during the update (users get no response) — usually a few minutes; migrate runs with the new image.`,
           'If migrate fails, the site stays stopped with the error: then use "Rollback Update…" or update again with a fixed image.',
+          ...(allowVersionLabel ? ['VERSION-LABEL OVERRIDE: frappe\'s version number is lower in the new image; allowed only because you confirmed it is a version-number correction of the same code.'] : []),
           ...summary,
         ],
         affectedGroups: [],
-        requireTypedConfirmation: false,
+        requireTypedConfirmation: allowVersionLabel,
       },
     };
     const approval = await this.gate.request(req);
@@ -375,5 +387,154 @@ export class SiteService {
       throw new BaronError('Remote', `Images unavailable: ${reply?.message ?? `exit ${r.code}`}`);
     }
     return reply.images ?? [];
+  }
+
+  // ---------------------------------------------------------------- Phase 7: backups
+  private readonly backupCache = new Map<string, { schedule: BackupSchedule | null; backups: BackupInfo[] }>();
+
+  backupsCached(serverId: string, site: string): { schedule: BackupSchedule | null; backups: BackupInfo[] } | undefined {
+    return this.backupCache.get(`${serverId}:${site}`);
+  }
+
+  async backups(serverId: string, site: string): Promise<{ schedule: BackupSchedule | null; backups: BackupInfo[] }> {
+    const r = await this.connections.run(serverId, OP_H_BACKUP_LIST, [site]);
+    const reply = helperReply(r.stdout) as { ok: boolean; schedule?: BackupSchedule | null; backups?: BackupInfo[]; message?: string } | undefined;
+    if (!reply?.ok) {
+      throw new BaronError('Remote', `Backups unavailable: ${reply?.message ?? `exit ${r.code}`}`);
+    }
+    const v = { schedule: reply.schedule ?? null, backups: reply.backups ?? [] };
+    this.backupCache.set(`${serverId}:${site}`, v);
+    this.emit(serverId);
+    return v;
+  }
+
+  private async approved(serverId: string, op: OpSpec, args: string[], target: string, effects: string[], typed = false, confirmName = '') {
+    const server = this.store.require(serverId);
+    await this.helper.assertCanManage(serverId);
+    const req = { server, op, args, target, confirmName: confirmName || target, impact: { level: 'isolated' as const, blockers: [], effects, affectedGroups: [], requireTypedConfirmation: typed } };
+    const approval = await this.gate.request(req);
+    const r = await this.helper.runChange(serverId, op, args, approval);
+    const reply = helperReply(r.stdout);
+    await this.gate.record(req, r.code === 0 && reply?.ok ? 'succeeded' : 'failed', String(reply?.message ?? reply?.backup ?? reply?.state ?? ''));
+    if (r.code !== 0 || !reply?.ok) {
+      throw new BaronError('Remote', `${op.title} failed: ${reply?.message ?? r.stdout.trim().split('\n').pop()}`);
+    }
+    return reply;
+  }
+
+  async backupNow(serverId: string, site: string): Promise<BackupInfo> {
+    const reply = await this.approved(serverId, OP_H_BACKUP_NOW, [site], `backup of ${site}`, [
+      `Full backup of ${site} (database + public and private files) to /var/lib/baron/backups/ on the server, with a manifest (sha256 of every file).`,
+      'The site keeps running. Manual backups are never deleted automatically.',
+    ]);
+    await this.backups(serverId, site).catch(() => undefined);
+    return reply.backup as BackupInfo;
+  }
+
+  async schedule(serverId: string, site: string, hour: string, keepDaily: number, keepWeekly: number): Promise<void> {
+    await this.approved(serverId, OP_H_BACKUP_SCHEDULE, [site, hour, String(keepDaily), String(keepWeekly)], `backup schedule of ${site}`,
+      hour === 'off'
+        ? ['Removes the daily backup timer of this site. Existing backups are kept.']
+        : [`A systemd timer on the server backs up ${site} every day at ${hour}:00 (server time), even when VS Code is closed.`,
+          `Keeps the newest ${keepDaily} scheduled backups plus one per week for ${keepWeekly} weeks; older SCHEDULED backups are deleted. Manual, pre-update, pre-remove and pre-restore backups are never deleted automatically.`]);
+    await this.backups(serverId, site).catch(() => undefined);
+  }
+
+  async verify(serverId: string, site: string, id: string): Promise<{ intact: boolean; problems: string[] }> {
+    const r = await this.connections.run(serverId, OP_H_BACKUP_VERIFY, [site, id]);
+    const reply = helperReply(r.stdout) as { ok: boolean; intact?: boolean; problems?: string[]; message?: string } | undefined;
+    if (!reply?.ok) {
+      throw new BaronError('Remote', `Verify failed: ${reply?.message ?? `exit ${r.code}`}`);
+    }
+    return { intact: !!reply.intact, problems: reply.problems ?? [] };
+  }
+
+  /** Download every file of a backup (base64 stream, decoded line by line) and check it against the manifest locally. */
+  async download(serverId: string, site: string, b: BackupInfo, destDir: string, progress?: (msg: string) => void): Promise<string> {
+    await fs.mkdir(destDir, { recursive: true, mode: 0o700 });
+    const pull = (file: string) => new Promise<void>((resolve, reject) => {
+      const out = createWriteStream(path.join(destDir, file), { mode: 0o600 });
+      let rest = '';
+      this.connections.run(serverId, OP_H_BACKUP_READ, [site, b.id, file], {
+        onStdout: (chunk) => {
+          const lines = (rest + chunk).split('\n');
+          rest = lines.pop() ?? '';
+          for (const l of lines) {
+            if (l) {
+              out.write(Buffer.from(l, 'base64'));
+            }
+          }
+        },
+      }).then((r) => {
+        if (rest) {
+          out.write(Buffer.from(rest, 'base64'));
+        }
+        out.end(() => (r.code === 0 ? resolve() : reject(new BaronError('Remote', `Download of ${file} failed (exit ${r.code}).`))));
+      }, (e) => out.end(() => reject(e)));
+    });
+    await pull('manifest.json');
+    const man = JSON.parse(await fs.readFile(path.join(destDir, 'manifest.json'), 'utf8')) as BackupManifest;
+    for (const f of man.files) {
+      progress?.(`${f.name} (${Math.round(f.size / 1024 / 1024)} MiB)`);
+      await pull(f.name);
+      const sha = await new Promise<string>((res, rej) => {
+        const h = createHash('sha256');
+        createReadStream(path.join(destDir, f.name)).on('data', (c) => h.update(c)).on('end', () => res(h.digest('hex'))).on('error', rej);
+      });
+      if (sha !== f.sha256) {
+        throw new BaronError('Remote', `Downloaded ${f.name} does not match its checksum; the download was not kept complete.`);
+      }
+    }
+    return destDir;
+  }
+
+  /** Upload a backup folder (with its manifest) in 8 MiB chunks to the server's staging area, then accept it there. */
+  async upload(serverId: string, site: string, srcDir: string, progress?: (msg: string) => void): Promise<string> {
+    const man = JSON.parse(await fs.readFile(path.join(srcDir, 'manifest.json'), 'utf8')) as BackupManifest;
+    for (const f of man.files) {
+      const st = await fs.stat(path.join(srcDir, f.name));
+      if (st.size !== f.size) {
+        throw new BaronError('Validation', `${f.name} in ${srcDir} does not match its manifest (size).`);
+      }
+    }
+    const id = randomBytes(8).toString('hex');
+    const CHUNK = 8 * 1024 * 1024;
+    for (const name of ['manifest.json', ...man.files.map((f) => f.name)]) {
+      const fh = await fs.open(path.join(srcDir, name), 'r');
+      try {
+        const buf = Buffer.alloc(CHUNK);
+        for (let i = 0; ; i++) {
+          const { bytesRead } = await fh.read(buf, 0, CHUNK, null);
+          if (!bytesRead && i > 0) {
+            break;
+          }
+          progress?.(`${name} part ${i + 1}`);
+          const r = await this.connections.run(serverId, OP_H_BACKUP_UPLOAD, [site, id, name, String(i)], { stdinData: buf.subarray(0, bytesRead).toString('base64') });
+          if (r.code !== 0) {
+            throw new BaronError('Remote', `Upload of ${name} failed: ${helperReply(r.stdout)?.message ?? `exit ${r.code}`}`);
+          }
+          if (bytesRead < CHUNK) {
+            break;
+          }
+        }
+      } finally {
+        await fh.close();
+      }
+    }
+    const reply = await this.approved(serverId, OP_H_BACKUP_UPLOAD_FINISH, [site, id], `uploaded backup for ${site}`, [
+      `Verifies the uploaded files against their manifest (sha256), then keeps them as a backup of ${site} ("uploaded"). Nothing is restored yet.`,
+    ]);
+    await this.backups(serverId, site).catch(() => undefined);
+    return String(reply.backup);
+  }
+
+  async restore(serverId: string, s: SiteRecord, b: BackupInfo, allowVersionLabel: boolean): Promise<string> {
+    const reply = await this.approved(serverId, OP_H_SITE_RESTORE, [s.site, b.id, allowVersionLabel ? '1' : '0'], s.site, [
+      `Replaces the database and the files of ${s.site} with backup ${b.id}${b.createdAt ? ` (${b.createdAt})` : ''}.`,
+      'A full pre-restore backup of the current state is taken first (if it fails, nothing changes). The site is stopped during the restore, then migrate runs with its current image.',
+      'Everything written to the site since that backup is lost (it remains in the pre-restore backup).',
+      ...(allowVersionLabel ? ['VERSION-LABEL OVERRIDE: the backup reports a higher frappe version than the site runs; allowed only as a version-number correction of the same code.'] : []),
+    ], true, s.site);
+    return String(reply.state);
   }
 }

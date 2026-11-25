@@ -56,6 +56,8 @@ export interface HelperVerb {
   readonly stream?: boolean;
   /** The operation takes one secret JSON document on stdin (never on the command line). Only site-create. */
   readonly secretStdin?: boolean;
+  /** The operation takes (non-secret, possibly large) data on stdin. Only backup-upload. */
+  readonly dataStdin?: boolean;
 }
 
 /** argv for the helper: positionals, then flags (`--name value` or bare `--name`). */
@@ -112,6 +114,12 @@ export const P = {
   siteTier: { name: 'size', re: /^(small|medium|large)$/ },
   siteApps: { name: 'applications', re: /^(none|[a-z][a-z0-9_]{1,62}(,[a-z][a-z0-9_]{1,62}){0,19})$/ },
   tlsMode: { name: 'certificate', re: /^(auto|internal)$/ },
+  backupId: { name: 'backup', re: /^\d{8}-\d{6}-(manual|scheduled|pre-update|pre-remove|pre-restore|uploaded)$/ },
+  backupFile: { name: 'backup file', re: /^(\d{8}_\d{6}-[a-z0-9_]{1,80}-(database\.sql\.gz|files\.tar|private-files\.tar|site_config_backup\.json)|manifest\.json)$/ },
+  uploadId: { name: 'upload id', re: /^[0-9a-f]{16}$/ },
+  chunk: { name: 'chunk', re: /^\d{1,6}$/ },
+  backupHour: { name: 'hour', re: /^([01]\d|2[0-3]|off)$/ },
+  keepCount: { name: 'count', re: /^\d{1,3}$/ },
   emailOrEmpty: { name: 'e-mail', re: ACME_EMAIL_RE },
   fullId: { name: 'full id', re: /^[a-f0-9]{64}$/ },
   uuid: { name: 'uuid', re: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/ },
@@ -502,8 +510,8 @@ export const OP_VOLUME_RM = op({
 
 const hop = (o: Omit<OpSpec, 'sudo' | 'script'> & { helper: HelperVerb }): OpSpec =>
   op({ ...o, sudo: false, script: '' });
-const H = (verb: string, build: HelperVerb['build'] = (a) => ({ pos: [...a], flags: {} }), stream = false, secretStdin = false): HelperVerb =>
-  Object.freeze({ verb, build, stream, ...(secretStdin ? { secretStdin } : {}) });
+const H = (verb: string, build: HelperVerb['build'] = (a) => ({ pos: [...a], flags: {} }), stream = false, secretStdin = false, dataStdin = false): HelperVerb =>
+  Object.freeze({ verb, build, stream, ...(secretStdin ? { secretStdin } : {}), ...(dataStdin ? { dataStdin } : {}) });
 const hdisplay = (verb: string) => (a: readonly string[]) => `sudo -n ${HELPER_PATH} ${verb}${a.length ? ' ' + a.join(' ') : ''}`;
 
 export const OP_H_VERSION = hop({ id: 'helper.version', title: 'Helper version', risk: 'read', params: [], timeoutMs: 30_000, display: hdisplay('version'), helper: H('version') });
@@ -629,10 +637,10 @@ export const OP_H_SITE_UPDATE = hop({
   id: 'helper.site-update',
   title: 'Update site',
   risk: 'change',
-  params: [P.siteName, P.hash12],
+  params: [P.siteName, P.hash12, P.flag],
   timeoutMs: 600_000,
-  display: (a) => `sudo -n ${HELPER_PATH} site-update ${a[0]} ${a[1]}  (pre-update backup; site stopped; migrate with baron/frappe:${a[1]}; assets refreshed; started)`,
-  helper: H('site-update'),
+  display: (a) => `sudo -n ${HELPER_PATH} site-update ${a[0]} ${a[1]}${a[2] === '1' ? ' --allow-version-label' : ''}  (pre-update backup; site stopped; migrate with baron/frappe:${a[1]}; assets refreshed; started)`,
+  helper: H('site-update', (a) => ({ pos: [a[0], a[1]], flags: a[2] === '1' ? { 'allow-version-label': true as const } : ({} as Record<string, string | true>) })),
 });
 export const OP_H_SITE_ROLLBACK = hop({
   id: 'helper.site-rollback',
@@ -645,6 +653,31 @@ export const OP_H_SITE_ROLLBACK = hop({
 });
 export const OP_H_SITE_RESIZE = hop({ id: 'helper.site-resize', title: 'Change site size', risk: 'change', params: [P.siteName, P.siteTier], timeoutMs: 900_000, display: hdisplay('site-resize'), helper: H('site-resize') });
 export const OP_H_IMAGES_UNUSED = hop({ id: 'helper.images-unused', title: 'Baron images and their use', risk: 'read', params: [], timeoutMs: 120_000, display: hdisplay('images-unused'), helper: H('images-unused') });
+export const OP_H_BACKUP_LIST = hop({ id: 'helper.backup-list', title: 'List backups', risk: 'read', params: [P.siteName], timeoutMs: 60_000, display: hdisplay('backup-list'), helper: H('backup-list') });
+export const OP_H_BACKUP_NOW = hop({ id: 'helper.backup-now', title: 'Back up site now', risk: 'change', params: [P.siteName], timeoutMs: 7_500_000, display: (a) => `sudo -n ${HELPER_PATH} backup-now ${a[0]}  (frappe backup --with-files → /var/lib/baron/backups/<site>/<time>-manual + manifest)`, helper: H('backup-now') });
+export const OP_H_BACKUP_SCHEDULE = hop({
+  id: 'helper.backup-schedule',
+  title: 'Schedule site backups',
+  risk: 'change',
+  params: [P.siteName, P.backupHour, P.keepCount, P.keepCount],
+  timeoutMs: 120_000,
+  display: (a) => (a[1] === 'off' ? `sudo -n ${HELPER_PATH} backup-schedule ${a[0]} off  (timer removed)` : `sudo -n ${HELPER_PATH} backup-schedule ${a.join(' ')}  (systemd timer daily ${a[1]}:00 server time; keep ${a[2]} daily + ${a[3]} weekly)`),
+  helper: H('backup-schedule'),
+});
+export const OP_H_BACKUP_VERIFY = hop({ id: 'helper.backup-verify', title: 'Verify backup', risk: 'read', params: [P.siteName, P.backupId], timeoutMs: 3_600_000, display: hdisplay('backup-verify'), helper: H('backup-verify') });
+export const OP_H_BACKUP_READ = hop({ id: 'helper.backup-read', title: 'Download backup file', risk: 'read', params: [P.siteName, P.backupId, P.backupFile], timeoutMs: 0, display: hdisplay('backup-read'), helper: H('backup-read', undefined, true) });
+/** Writes only a root-only staging area; nothing is used until backup-upload-finish (approved). Hence no approval per chunk. */
+export const OP_H_BACKUP_UPLOAD = hop({ id: 'helper.backup-upload', title: 'Upload backup chunk (staging)', risk: 'read', params: [P.siteName, P.uploadId, P.backupFile, P.chunk], timeoutMs: 600_000, display: hdisplay('backup-upload'), helper: H('backup-upload', undefined, false, false, true) });
+export const OP_H_BACKUP_UPLOAD_FINISH = hop({ id: 'helper.backup-upload-finish', title: 'Accept uploaded backup', risk: 'change', params: [P.siteName, P.uploadId], timeoutMs: 3_600_000, display: (a) => `sudo -n ${HELPER_PATH} backup-upload-finish ${a[0]} ${a[1]}  (verified against its manifest, then kept as <time>-uploaded)`, helper: H('backup-upload-finish') });
+export const OP_H_SITE_RESTORE = hop({
+  id: 'helper.site-restore',
+  title: 'Restore site from backup',
+  risk: 'destructive',
+  params: [P.siteName, P.backupId, P.flag],
+  timeoutMs: 600_000,
+  display: (a) => `sudo -n ${HELPER_PATH} site-restore ${a[0]} ${a[1]}${a[2] === '1' ? ' --allow-version-label' : ''}  (pre-restore backup; database + files replaced; migrate)`,
+  helper: H('site-restore', (a) => ({ pos: [a[0], a[1]], flags: a[2] === '1' ? { 'allow-version-label': true as const } : ({} as Record<string, string | true>) })),
+});
 export const OP_H_SITE_REMOVE = hop({
   id: 'helper.site-remove',
   title: 'Remove site',
@@ -719,7 +752,8 @@ export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
     OP_H_CONTAINER_START, OP_H_CONTAINER_STOP, OP_H_CONTAINER_RESTART, OP_H_CONTAINER_RM, OP_H_IMAGE_RM, OP_H_NETWORK_RM,
     OP_H_VOLUME_RM, OP_H_EXEC_SHELL, OP_H_BUILD_START, OP_H_BUILD_STATUS, OP_H_BUILD_LOG, OP_H_BUILD_CANCEL, OP_H_BUILDER_PRUNE, OP_H_SITE_LIST, OP_H_SITE_STATUS, OP_H_SITE_LOG, OP_H_SITE_CREATE,
     OP_H_SITE_START, OP_H_SITE_STOP, OP_H_SITE_RESTART, OP_H_SITE_REMOVE, OP_H_PROXY_STATUS, OP_H_SITE_DOMAIN, OP_H_SITE_DOMAIN_REMOVE,
-    OP_H_SITE_UPDATE, OP_H_SITE_ROLLBACK, OP_H_SITE_RESIZE, OP_H_IMAGES_UNUSED,
+    OP_H_SITE_UPDATE, OP_H_SITE_ROLLBACK, OP_H_SITE_RESIZE, OP_H_IMAGES_UNUSED, OP_H_BACKUP_LIST, OP_H_BACKUP_NOW, OP_H_BACKUP_SCHEDULE,
+    OP_H_BACKUP_VERIFY, OP_H_BACKUP_READ, OP_H_BACKUP_UPLOAD, OP_H_BACKUP_UPLOAD_FINISH, OP_H_SITE_RESTORE,
     OP_HELPER_PROBE, OP_HELPER_INSTALL, OP_HELPER_REMOVE, OP_BUILDER_RESOLVE_H,
   ].map((o) => [o.id, o]),
 );
