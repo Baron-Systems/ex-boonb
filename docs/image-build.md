@@ -8,7 +8,7 @@ The security-relevant details (verbs, network rules, files) are in `docs/baron-h
 
 ## Before you build
 
-- The server has a verified host key, has been prepared (4a), and has **Baron Helper 1.3.0** installed (`helper-verified`).
+- The server has a verified host key, has been prepared (4a), and has **Baron Helper 1.3.1** installed (`helper-verified`).
 - A Framework Profile is saved (4c). Private applications need their deploy key set up (4b).
 - The server needs at least **15 GiB of free disk** and **1.5 GiB of available memory**. The build refuses clearly
   otherwise.

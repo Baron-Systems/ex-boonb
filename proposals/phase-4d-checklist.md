@@ -64,3 +64,13 @@ Status legend: ☐ open · ☑ done (with evidence in the delivery report).
   - buildx wrote `.token_seed` into `/etc/baron/docker-config`; builds now use a per-build empty config.
   - Cancel waited 60 s; it now kills the client processes at once.
 - Deferred (user, after the project): PDF patch and version patch stay outside the repository.
+
+## 0.6.1-4d (after the review, 2026-11-25)
+- Live build log ends when the build unit is gone (restart/kill); status `failed` with the reason.
+- `build-start` under a lock: simultaneous starts of one revision → one build, the other "already running".
+- Tests:
+  - helper Python 30;
+  - unit 435, local integration 40;
+  - VM build tests 1, 6, 7 and the new 7b pass;
+  - vm4d0 14 (upgrade 1.3.0 → 1.3.1 included).
+- Helper 1.3.1 sha `0930c21b…94bb`.

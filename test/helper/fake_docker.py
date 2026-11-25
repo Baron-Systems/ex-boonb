@@ -91,6 +91,8 @@ if argv[:2] == ["buildx", "build"]:
         with open(LOG + ".pid", "w") as f:
             f.write(str(os.getpid()))
         time.sleep(3600)
+    if mode == "delay":
+        time.sleep(4)
     if mode == "fail":
         done("ERROR: failed to solve\n", 1)
     labels = {}

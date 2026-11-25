@@ -132,6 +132,7 @@ export const KNOWN_HELPER_RELEASES: Readonly<Record<string, string>> = Object.fr
   '1.0.0': 'bd21b3c252491be8ad30e3abec2b92378ed3deae1abfd2a7434b9d102ed80544',
   '1.1.0': 'a947b973d348cc43bd81ef3c71e90942ea4553b5b7541d31aeaa4cc88de2ebdb',
   '1.2.0': '9e9c69b4992a5b1777b328815c0e5f7adca1638d73bc045154f837118a5b249e',
+  '1.3.0': '0059acbc7a38d5528502a542064c7358f59c5bd95722aa280311ac6058ffcbb5',
 });
 
 export interface HelperProbe {

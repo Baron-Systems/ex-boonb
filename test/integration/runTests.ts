@@ -26,7 +26,7 @@ async function main(): Promise<void> {
       extensionTestsEnv: {
         BARON_TEST_MODE: '1',
         // VM tests (opt-in) and file filter are forwarded explicitly.
-        ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('BARON_VM_') || k === 'BARON_TEST_ONLY')),
+        ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('BARON_VM_') || k === 'BARON_TEST_ONLY' || k === 'BARON_TEST_GREP')),
       },
       vscodeExecutablePath: process.env.BARON_VSCODE_PATH || undefined,
       version: process.env.BARON_VSCODE_PATH ? undefined : '1.95.3',

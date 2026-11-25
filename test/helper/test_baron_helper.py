@@ -509,6 +509,49 @@ class TestBuild(Base):
                      ["build-cancel", "../../etc"], ["builder-prune", "--all"]):
             self.assertEqual(self.h.run(*args)[0], 64, args)
 
+    def test_two_simultaneous_starts_of_the_same_revision_build_once(self):
+        r = self.profile()
+        st = json.load(open(self.h.state))
+        st["buildMode"] = "delay"
+        json.dump(st, open(self.h.state, "w"))
+        env = dict(self.h.env())
+        procs = [subprocess.Popen([self.h.helper, "build-start", "p-erp-test", "1"] + SOURCES, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                 for _ in range(2)]
+        outs = [json.loads(p.communicate(timeout=120)[0].decode().strip().splitlines()[-1]) for p in procs]
+        self.assertEqual(sorted(o["state"] for o in outs), ["done", "exists"], outs)
+        self.assertEqual(sum(1 for c in self.h.docker_calls() if c[:2] == ["buildx", "build"]), 1, "built once")
+        self.assertEqual(self.status(r["hash"][:12])["state"], "done")
+
+    def test_log_follow_ends_when_the_build_unit_is_gone(self):
+        r = self.profile()
+        h = r["hash"][:12]
+        d = os.path.join(self.h.root, "var/lib/baron/build", h)
+        os.makedirs(d)
+        with open(os.path.join(d, "status.json"), "w") as f:
+            json.dump({"hash12": h, "state": "building", "step": "build image"}, f)
+        with open(os.path.join(d, "build.log"), "w") as f:
+            f.write("#5 building...\n")
+        t = time.time()
+        # no unit running (server restarted / killed); stdin stays open like an SSH session
+        p = subprocess.Popen([self.h.helper, "build-log", h, "--follow"], env=self.h.env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+        out = p.stdout.read().decode()  # returns when the helper exits
+        p.wait(timeout=30)
+        self.assertEqual(p.returncode, 0)
+        self.assertLess(time.time() - t, 30)
+        self.assertIn("#5 building", out)
+        self.assertIn("the build unit is no longer running", out)
+        # while the unit runs, following continues (ends here only when the state becomes final)
+        p = subprocess.Popen([self.h.helper, "build-log", h, "--follow"], env=dict(self.h.env(), BARON_HELPER_TEST_UNITS=h),
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        time.sleep(8)
+        self.assertIsNone(p.poll(), "still following a running build")
+        with open(os.path.join(d, "status.json"), "w") as f:
+            json.dump({"hash12": h, "state": "done"}, f)
+        p.stdin.close()
+        p.wait(timeout=30)
+        self.assertEqual(p.returncode, 0)
+
     def test_cancel_and_prune(self):
         r = self.profile()
         h = r["hash"][:12]

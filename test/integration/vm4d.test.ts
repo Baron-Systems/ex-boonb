@@ -316,6 +316,40 @@ async function until<T>(f: () => Promise<T | undefined | false>, ms: number, wha
     notes.push(`7 cancel: survived disconnect (state ${st.state}, unit active) →\n${running.trimEnd()}\n  after cancel: unit ${active}; dir: ${files}; buildx CLI ${cli}; build processes in BuildKit ${inner}; ${img}; log tail: ${(await api.build.log(sid, fwH)).trim().split('\n').slice(-2).join(' | ')}`);
   });
 
+  test('7b two developers start the same revision at once → one build; a build whose unit dies ends the live log', async () => {
+    const fw = await rev('p-build-fw');
+    const fwH = fw.hash.slice(0, 12);
+    const src = api.build.effectiveSources();
+    api.setPrompter(new ScriptedPrompter([true, true]));
+    const res = await Promise.allSettled([api.build.start(sid, fw, src), api.build.start(sid, fw, src)]);
+    const ok = res.filter((r) => r.status === 'fulfilled');
+    const refused = res.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    assert.equal(ok.length, 1, JSON.stringify(res));
+    assert.equal(refused.length, 1);
+    assert.match(String(refused[0].reason?.message), /already running/);
+    assert.equal(root("systemctl list-units --plain --no-legend 'baron-build-*' | wc -l").trim(), '1', 'one build unit');
+    await until(async () => (await api.build.status(sid, fwH))?.step === 'build image' || undefined, 900_000, 'build step');
+    const t0 = Date.now();
+    const follow = api.build.follow(sid, fwH, () => undefined);
+    await new Promise((r) => setTimeout(r, 5000));
+    root(`kill -KILL $(systemctl show -p MainPID --value baron-build-${fwH}.service)`); // like a crash: no cleanup code runs
+    await follow;
+    const secs = Math.round((Date.now() - t0) / 1000);
+    assert.ok(secs < 60, `live log ended ${secs}s after start (5s before the kill)`);
+    const st = (await api.build.status(sid, fwH))!;
+    assert.equal(st.state, 'failed');
+    assert.match(st.message ?? '', /no longer running/);
+    const tail = (await api.build.log(sid, fwH)).trim().split('\n').slice(-2).join(' | ');
+    // the next start of this revision prepares a fresh directory (the killed run could not clean up)
+    api.setPrompter(new ScriptedPrompter([true]));
+    assert.equal((await api.build.start(sid, fw, src)).state, 'started');
+    api.setPrompter(new ScriptedPrompter([true]));
+    assert.equal(await api.build.cancel(sid, fwH), 'cancelled');
+    const left = root(`ls -A /var/lib/baron/build/${fwH} | sort | tr '\\n' ' '; systemctl list-units --plain --no-legend 'baron-build-*' | wc -l`);
+    notes.push(`7b simultaneous starts: 1 started, 1 refused ("${refused[0].reason?.message}"); unit killed → live log ended after ${secs}s, status "${st.message}", log tail: ${tail}; restart + cancel → ${left.trim().replace(/\n/g, ' · ')}`);
+    assert.match(left, /^(Dockerfile )?build\.log status\.json 0\s*$/, 'only status and log remain (Dockerfile if the build step was reached); no unit');
+  });
+
   test('8 smoke test of the built image (offline): site + ERP, DB, migrate, backup/restore, HTTP, worker; PDF and version overlays', async () => {
     const dir = `/root/baron-smoke-${Date.now()}`;
     const up = '/tmp/baron-smoke-upload';

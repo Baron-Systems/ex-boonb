@@ -12,6 +12,7 @@ operations; confirmations happen in the extension. There are no per-computer key
 Standard library only; Python >= 3.10. Shebang flags are combined ("-IS"): Linux passes everything after the interpreter as ONE argument.
 """
 
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -26,7 +27,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 POLICY_VERSION = 4
 
 # ---------------------------------------------------------------- paths / test root
@@ -873,8 +874,8 @@ def _unit(h):
 
 
 def _unit_active(h):
-    if ROOT:
-        return False
+    if ROOT:  # unprivileged tests: units listed in the environment count as running
+        return h in os.environ.get("BARON_HELPER_TEST_UNITS", "").split(",")
     p = subprocess.run([SYSTEMCTL, "is-active", "--quiet", _unit(h) + ".service"], stdin=subprocess.DEVNULL, close_fds=True)
     return p.returncode == 0
 
@@ -902,6 +903,18 @@ def v_build_start(cfg, uid, pos, opts, audit):
     allow, problems = source_exceptions(sources)
     if problems:
         raise Refused("policy", EX_POLICY, "; ".join(problems))
+    os.makedirs(BUILD_ROOT, mode=0o700, exist_ok=True)
+    # one start at a time: two developers pressing Build for the same revision must not prepare the same directory
+    lock = os.open(BUILD_ROOT + "/.start.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        return _build_start_locked(pid, rev, r, h, sources, allow, uid)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        os.close(lock)
+
+
+def _build_start_locked(pid, rev, r, h, sources, allow, uid):
     if _image_exists(h, r["hash"]):
         out({"ok": True, "hash12": h, "state": "exists", "image": "baron/frappe:" + h})
         return 0
@@ -912,7 +925,6 @@ def v_build_start(cfg, uid, pos, opts, audit):
         raise Refused("resources", EX_POLICY, "not enough free disk for a build: %.1f GiB free, %d GiB needed" % (free / 1024 ** 3, MIN_FREE_DISK // 1024 ** 3))
     if avail and avail < MIN_AVAILABLE_RAM:
         raise Refused("resources", EX_POLICY, "not enough available memory for a build: %d MiB available, %d MiB needed" % (avail // 1024 ** 2, MIN_AVAILABLE_RAM // 1024 ** 2))
-    os.makedirs(BUILD_ROOT, mode=0o700, exist_ok=True)
     d = _build_dir(h)
     if os.path.lexists(d):
         subprocess.run(["/bin/rm", "-rf", "--", d], stdin=subprocess.DEVNULL, close_fds=True)
@@ -1284,6 +1296,7 @@ def v_build_log(cfg, uid, pos, opts, audit):
     path = _build_dir(h) + "/build.log"
     deadline = time.monotonic() + STREAM_MAX_SECONDS
     pos_ = 0
+    checks = 0
     while True:
         try:
             with open(path, "rb") as f:
@@ -1298,6 +1311,12 @@ def v_build_log(cfg, uid, pos, opts, audit):
             continue
         if not opts.get("--follow") or _status(h).get("state") in FINAL_STATES or time.monotonic() > deadline:
             return 0
+        checks += 1
+        if checks % 5 == 0 and not _unit_active(h):  # the unit died (server restart, killed): nothing more will come
+            time.sleep(1)
+            if _status(h).get("state") not in FINAL_STATES and not _unit_active(h):
+                sys.stdout.write("\n[baron] the build unit is no longer running\n")
+                return 0
         r, _, _ = select.select([0], [], [], 1.0)
         if r and not os.read(0, 4096):
             return 0  # client went away

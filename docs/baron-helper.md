@@ -1,4 +1,4 @@
-# baron-helper — reference (0.6.0-4d, helper 1.3.0, policy 4)
+# baron-helper — reference (0.6.1-4d, helper 1.3.1, policy 4)
 
 The **only** way the Baron SSH account reaches Docker on a managed server. Source: `helper/baron-helper.py` (Python ≥ 3.10,
 standard library only). The extension embeds the exact source and its sha256 (`src/helper/helperSource.generated.ts`).
@@ -165,7 +165,7 @@ extension keeps its own local audit log. Use one SSH key per developer so access
 | State | Condition | Allowed |
 |---|---|---|
 | `helper-verified` | every integrity check passes | all operations above |
-| `helper-outdated` | a genuine previous release (exact known checksum: 1.0.0, 1.1.0, 1.2.0) | read-only via the docker group if still a member, else nothing; offer upgrade |
+| `helper-outdated` | a genuine previous release (exact known checksum: 1.0.0, 1.1.0, 1.2.0, 1.3.0) | read-only via the docker group if still a member, else nothing; offer upgrade |
 | `legacy-group` | no helper, account in the docker group | **read-only**: inventory, live events, logs, preflight, builder resolution |
 | `helper-integrity-failed` | helper present, any check fails | read-only via the docker group if still a member, else nothing |
 | `none` | no helper, not in the docker group | nothing; offer "Install Baron Helper…" |
@@ -250,7 +250,8 @@ iptables chain `BARON-BUILD` (jumped to from `DOCKER-USER`) **logs and drops** t
 
 | | |
 |---|---|
-| Status / log | `build-status`, `build-log [--follow]`. The log is root-written; developers read it only through the helper |
+| Status / log | `build-status`, `build-log [--follow]`. The log is root-written; developers read it only through the helper. Following ends when the build ends, or when its unit is gone (server restart, killed); the status then says `failed` with the reason |
+| Simultaneous starts | `build-start` holds a lock (`/var/lib/baron/build/.start.lock`) while it checks and starts: a second request for the same revision gets `exists` or "already running", never a half-prepared build |
 | Cancel | `build-cancel` stops the unit. `build-run` then SIGKILLs its client process groups (buildx, git): the closed BuildKit session cancels the solve and its RUN processes. Any rest of the cgroup is killed by systemd (`KillMode=mixed`). Temporary files are removed |
 | Resources | refused when free disk < 15 GiB or available memory < 1.5 GiB |
 | Images in use | never deleted by the build verbs. `image-rm` never uses `--force`. Site references come in 4e |
