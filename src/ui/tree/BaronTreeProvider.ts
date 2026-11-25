@@ -122,6 +122,7 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
           new InfoNode(`${sid}:apps`, 'Applications', ['frappe', ...x.apps].join(', '), 'extensions'),
           new InfoNode(`${sid}:mode`, 'Mode / size', `${x.mode} · ${x.tier}`, 'settings'),
           new InfoNode(`${sid}:net`, 'Network', `${x.subnet} · 127.0.0.1:${x.port} on the server`, 'plug'),
+          new InfoNode(`${sid}:dom`, 'Domain', x.domain ? `https://${x.domain.name}${x.domain.www ? ' (+ www)' : ''} · ${x.domain.tls === 'auto' ? "Let's Encrypt" : 'internal certificate'}` : 'none — Open Site uses the SSH tunnel', x.domain ? 'lock' : 'unlock'),
           ...(x.message ? [new InfoNode(`${sid}:msg`, 'Message', x.message, 'warning')] : []),
         ];
       }

@@ -4,7 +4,10 @@ import { Logger } from '../core/logger';
 import type { HelperService } from '../helper/HelperService';
 import { helperReply } from '../helper/protocol';
 import {
+  OP_H_PROXY_STATUS,
   OP_H_SITE_CREATE,
+  OP_H_SITE_DOMAIN,
+  OP_H_SITE_DOMAIN_REMOVE,
   OP_H_SITE_LIST,
   OP_H_SITE_LOG,
   OP_H_SITE_REMOVE,
@@ -17,7 +20,7 @@ import {
 import { SafetyGate } from '../ops/safety';
 import { ConnectionManager } from '../transport/ConnectionManager';
 import { CancelToken } from '../transport/ssh/process';
-import { SiteMode, SiteRecord, SiteTier, TIERS } from './model';
+import { ProxyStatus, SiteMode, SiteRecord, SiteTier, TIERS } from './model';
 
 export interface NewSite {
   site: string;
@@ -211,5 +214,64 @@ export class SiteService {
       throw new BaronError('Remote', `The site was not removed: ${reply?.message ?? r.stdout.trim().split('\n').pop()}`);
     }
     return { backup: (reply.backup as string | null) ?? null };
+  }
+
+  async proxyStatus(serverId: string): Promise<ProxyStatus> {
+    const r = await this.connections.run(serverId, OP_H_PROXY_STATUS, []);
+    const reply = helperReply(r.stdout) as (ProxyStatus & { ok: boolean; message?: string }) | undefined;
+    if (!reply?.ok) {
+      throw new BaronError('Remote', `Proxy status unavailable: ${reply?.message ?? `exit ${r.code}`}`);
+    }
+    return reply;
+  }
+
+  /** Serve the site on its domain with HTTPS through the server's Caddy proxy (created on first use). */
+  async setDomain(serverId: string, site: string, o: { www: boolean; tls: 'auto' | 'internal'; email: string; registry: string }): Promise<string> {
+    const server = this.store.require(serverId);
+    await this.helper.assertCanManage(serverId);
+    const args = [site, o.tls, o.registry, o.www ? '1' : '0', o.email];
+    const req = {
+      server, op: OP_H_SITE_DOMAIN, args, target: `domain ${site}${o.www ? ` + www.${site}` : ''}`, confirmName: site,
+      impact: {
+        level: 'isolated' as const,
+        blockers: [],
+        effects: [
+          `https://${site} serves this site${o.www ? ` (www.${site} redirects to it)` : ''}; certificate: ${o.tls === 'auto' ? "Let's Encrypt (automatic renewal)" : 'Caddy internal CA (testing / private networks — browsers will warn)'}.`,
+          'The server\'s proxy (Caddy) publishes ports 80 and 443; it is created the first time and shared by all site domains.',
+          'The proxy joins this site\'s network only; other sites are not changed. Frappe host_name becomes the https URL.',
+        ],
+        affectedGroups: [],
+        requireTypedConfirmation: false,
+      },
+    };
+    const approval = await this.gate.request(req);
+    const r = await this.helper.runChange(serverId, OP_H_SITE_DOMAIN, args, approval);
+    const reply = helperReply(r.stdout);
+    await this.gate.record(req, r.code === 0 && reply?.ok ? 'succeeded' : 'failed', String(reply?.url ?? reply?.message ?? ''));
+    if (r.code !== 0 || !reply?.ok) {
+      throw new BaronError('Remote', `The domain was not set: ${reply?.message ?? r.stdout.trim().split('\n').pop()}`);
+    }
+    return String(reply.url);
+  }
+
+  async removeDomain(serverId: string, site: string): Promise<void> {
+    const server = this.store.require(serverId);
+    await this.helper.assertCanManage(serverId);
+    const req = {
+      server, op: OP_H_SITE_DOMAIN_REMOVE, args: [site], target: `domain of ${site}`, confirmName: site,
+      impact: {
+        level: 'isolated' as const,
+        blockers: [],
+        effects: [`https://${site} stops serving this site; it stays reachable through Open Site (SSH tunnel). Certificates are kept by the proxy.`],
+        affectedGroups: [],
+        requireTypedConfirmation: false,
+      },
+    };
+    const approval = await this.gate.request(req);
+    const r = await this.helper.runChange(serverId, OP_H_SITE_DOMAIN_REMOVE, [site], approval);
+    await this.gate.record(req, r.code === 0 ? 'succeeded' : 'failed', `rc ${r.code}`);
+    if (r.code !== 0) {
+      throw new BaronError('Remote', `The domain was not removed: ${helperReply(r.stdout)?.message ?? r.stdout.trim().split('\n').pop()}`);
+    }
   }
 }

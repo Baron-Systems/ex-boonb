@@ -1,0 +1,15 @@
+setup: image baron/frappe:d3a436a38518; sites erp.example.com (erpnext) and shop.example.com (frappe only), Economy/Small
+
+1 port 80 busy → proxy-status portsBusy [{"port":80,"by":["docker-proxy"]}]; Set Domain refused before any approval; no proxy created
+
+2 Let's Encrypt + public DNS of erp.example.com: - `erp.example.com`: points to nothing (no A/AAAA record) — needs an A record → 192.168.122.15
+
+3 erp.example.com: https ping {"message":"pong"} (issuer Caddy Local Authority - ECC Intermediate); http → 308 https://erp.example.com/login; www → 301 https://erp.example.com/app?x=1; css 200; socket.io ok; logged in as {"message":"Administrator"}; listening 0.0.0.0:443, 0.0.0.0:80, [::]:443, [::]:80; tunnel still http://127.0.0.1:43181
+
+4 routing: erp.example.com apps frappe+erpnext, shop.example.com apps frappe; proxy networks baron-erp-example-com_site, baron-proxy_default, baron-shop-example-com_site; certificates erp.example.com until Nov 26 06:26:29 2026 GMT; shop.example.com until Nov 26 06:26:39 2026 GMT
+
+5 shop.example.com domain removed → https refused (write EPROTO 65747359792640:error:10000438:SSL routines:OPEN); erp.example.com still pong; Open Site → http://127.0.0.1:43273
+
+6 reboot → https://erp.example.com {"message":"pong"}
+
+7 erp.example.com removed with its data → proxy site files 0, proxy running 1, networks baron-proxy_default

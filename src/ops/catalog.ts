@@ -14,7 +14,7 @@ import { HTTPS_SOURCE_RE, IMAGE_REF_RE, IMAGE_REGISTRY_RE } from '../core/config
 import { BUILDER_RESOLVE_HELPER_SCRIPT, BUILDER_RESOLVE_SCRIPT, PROFILE_READ_SCRIPT, PROFILE_SAVE_SCRIPT, PROFILES_LIST_SCRIPT } from '../profiles/profileScripts';
 import { HELPER_INSTALL_SCRIPT, HELPER_PROBE_SCRIPT, HELPER_REMOVE_SCRIPT } from '../helper/scripts';
 import { HELPER_PATH } from '../helper/protocol';
-import { SITE_NAME_RE } from '../sites/model';
+import { ACME_EMAIL_RE, SITE_NAME_RE } from '../sites/model';
 
 /**
  * The complete catalog of remote operations. ConnectionManager refuses anything not in this catalog.
@@ -111,6 +111,8 @@ export const P = {
   siteMode: { name: 'mode', re: /^(economy|isolated)$/ },
   siteTier: { name: 'size', re: /^(small|medium|large)$/ },
   siteApps: { name: 'applications', re: /^(none|[a-z][a-z0-9_]{1,62}(,[a-z][a-z0-9_]{1,62}){0,19})$/ },
+  tlsMode: { name: 'certificate', re: /^(auto|internal)$/ },
+  emailOrEmpty: { name: 'e-mail', re: ACME_EMAIL_RE },
   fullId: { name: 'full id', re: /^[a-f0-9]{64}$/ },
   uuid: { name: 'uuid', re: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/ },
   kid: { name: 'key id', re: /^[0-9a-f]{8}$/ },
@@ -612,6 +614,17 @@ export const OP_H_SITE_CREATE = hop({
 export const OP_H_SITE_START = hop({ id: 'helper.site-start', title: 'Start site', risk: 'change', params: [P.siteName], timeoutMs: 360_000, display: hdisplay('site-start'), helper: H('site-start') });
 export const OP_H_SITE_STOP = hop({ id: 'helper.site-stop', title: 'Stop site', risk: 'change', params: [P.siteName], timeoutMs: 360_000, display: hdisplay('site-stop'), helper: H('site-stop') });
 export const OP_H_SITE_RESTART = hop({ id: 'helper.site-restart', title: 'Restart site', risk: 'change', params: [P.siteName], timeoutMs: 360_000, display: hdisplay('site-restart'), helper: H('site-restart') });
+export const OP_H_PROXY_STATUS = hop({ id: 'helper.proxy-status', title: 'Proxy status', risk: 'read', params: [], timeoutMs: 120_000, display: hdisplay('proxy-status'), helper: H('proxy-status') });
+export const OP_H_SITE_DOMAIN = hop({
+  id: 'helper.site-domain',
+  title: 'Set site domain (HTTPS)',
+  risk: 'change',
+  params: [P.siteName, P.tlsMode, P.imageRegistry, P.flag, P.emailOrEmpty],
+  timeoutMs: 900_000,
+  display: (a) => `sudo -n ${HELPER_PATH} site-domain ${a[0]} ${a[1]} ${a[2]}${a[3] === '1' ? ' --www' : ''}${a[4] ? ` --email ${a[4]}` : ''}  (Caddy proxy on ports 80/443; configuration from the helper's template)`,
+  helper: H('site-domain', (a) => ({ pos: [a[0], a[1], a[2]], flags: { ...(a[3] === '1' ? { www: true as const } : {}), ...(a[4] ? { email: a[4] } : {}) } })),
+});
+export const OP_H_SITE_DOMAIN_REMOVE = hop({ id: 'helper.site-domain-remove', title: 'Remove site domain', risk: 'change', params: [P.siteName], timeoutMs: 180_000, display: hdisplay('site-domain-remove'), helper: H('site-domain-remove') });
 export const OP_H_SITE_REMOVE = hop({
   id: 'helper.site-remove',
   title: 'Remove site',
@@ -685,7 +698,7 @@ export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
     OP_H_VERSION, OP_H_DOCKER_INFO, OP_H_INVENTORY, OP_H_EVENTS, OP_H_LOGS, OP_H_IMAGETOOLS, OP_H_AUDIT_TAIL,
     OP_H_CONTAINER_START, OP_H_CONTAINER_STOP, OP_H_CONTAINER_RESTART, OP_H_CONTAINER_RM, OP_H_IMAGE_RM, OP_H_NETWORK_RM,
     OP_H_VOLUME_RM, OP_H_EXEC_SHELL, OP_H_BUILD_START, OP_H_BUILD_STATUS, OP_H_BUILD_LOG, OP_H_BUILD_CANCEL, OP_H_BUILDER_PRUNE, OP_H_SITE_LIST, OP_H_SITE_STATUS, OP_H_SITE_LOG, OP_H_SITE_CREATE,
-    OP_H_SITE_START, OP_H_SITE_STOP, OP_H_SITE_RESTART, OP_H_SITE_REMOVE,
+    OP_H_SITE_START, OP_H_SITE_STOP, OP_H_SITE_RESTART, OP_H_SITE_REMOVE, OP_H_PROXY_STATUS, OP_H_SITE_DOMAIN, OP_H_SITE_DOMAIN_REMOVE,
     OP_HELPER_PROBE, OP_HELPER_INSTALL, OP_HELPER_REMOVE, OP_BUILDER_RESOLVE_H,
   ].map((o) => [o.id, o]),
 );

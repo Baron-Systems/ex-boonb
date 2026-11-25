@@ -62,7 +62,9 @@ import { describeAccess, HelperService } from './helper/HelperService';
 import { BuildService } from './build/BuildService';
 import { SiteService } from './sites/SiteService';
 import { TunnelManager } from './sites/TunnelManager';
-import { newSite, openSite, refreshSites, removeSite, showSiteLog, showSiteStatus, siteAction } from './commands/siteCommands';
+import { newSite, openSite, refreshSites, removeDomain, removeSite, setDomain, showSiteLog, showSiteStatus, siteAction } from './commands/siteCommands';
+import { ACME_EMAIL_RE } from './sites/model';
+import { BaronError } from './core/errors';
 import { buildImage, cancelBuild, pruneBuilder, showBuildLog, showBuildStatus } from './commands/buildCommands';
 import { Logger } from './core/logger';
 import { Redactor } from './core/redactor';
@@ -384,6 +386,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     servers: store, profiles, build, sites, tunnels, docs, prompter, output: siteOutput,
     syncKnownHosts: () => connections.syncKnownHosts(),
     openExternal: async (url: string) => vscode.env.openExternal(vscode.Uri.parse(url)),
+    acmeEmail: () => {
+      const v = (vscode.workspace.getConfiguration('baron').get<string>('acme.email') ?? '').trim();
+      if (!ACME_EMAIL_RE.test(v)) {
+        throw new BaronError('Validation', 'baron.acme.email is not a valid e-mail address (leave it empty for none).');
+      }
+      return v;
+    },
   };
   const buildDeps = { servers: store, profiles, build, docs, prompter, output: buildOutput, syncKnownHosts: () => connections.syncKnownHosts() };
   const sidArg = (arg: unknown) => {
@@ -442,6 +451,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     registry.add({ id: 'baron.sites.restart', handler: (arg) => siteAction(siteDeps, arg, 'restart') }),
     registry.add({ id: 'baron.sites.open', handler: (arg) => openSite(siteDeps, arg) }),
     registry.add({ id: 'baron.sites.remove', handler: (arg) => removeSite(siteDeps, arg) }),
+    registry.add({ id: 'baron.sites.setDomain', handler: (arg) => setDomain(siteDeps, arg) }),
+    registry.add({ id: 'baron.sites.removeDomain', handler: (arg) => removeDomain(siteDeps, arg) }),
     registry.add({ id: 'baron.sites.refresh', handler: (arg) => refreshSites(siteDeps, (arg as { server?: { id?: string } })?.server?.id ? { serverId: (arg as { server: { id: string } }).server.id } : arg) }),
     registry.add({ id: 'baron.profiles.show', handler: (arg) => showProfile(profileDeps, sidArg(arg)) }),
     registry.add({ id: 'baron.profiles.validate', handler: (arg) => validateProfile(profileDeps, sidArg(arg)) }),

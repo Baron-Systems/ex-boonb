@@ -2,7 +2,7 @@
   "name": "baron-frappe-manager",
   "displayName": "Baron Frappe Manager",
   "description": "Private tool to manage Frappe sites on remote Docker VPS servers over SSH.",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "publisher": "baron-systems",
   "private": true,
   "license": "SEE LICENSE IN LICENSE.txt",
@@ -447,6 +447,18 @@
         "title": "Remove Site…",
         "category": "Baron",
         "icon": "$(trash)"
+      },
+      {
+        "command": "baron.sites.setDomain",
+        "title": "Set Domain (HTTPS)…",
+        "category": "Baron",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "baron.sites.removeDomain",
+        "title": "Remove Domain…",
+        "category": "Baron",
+        "icon": "$(unlock)"
       }
     ],
     "menus": {
@@ -862,6 +874,16 @@
           "command": "baron.sites.remove",
           "when": "view == baron.servers && viewItem =~ /^site\\.(ready|failed|removed)$/",
           "group": "9_danger@1"
+        },
+        {
+          "command": "baron.sites.setDomain",
+          "when": "view == baron.servers && viewItem == site.ready",
+          "group": "3_domain@1"
+        },
+        {
+          "command": "baron.sites.removeDomain",
+          "when": "view == baron.servers && viewItem == site.ready",
+          "group": "3_domain@2"
         }
       ],
       "editor/title": [
@@ -1054,6 +1076,12 @@
           "default": "docker.io/moby/buildkit:buildx-stable-1",
           "scope": "application",
           "markdownDescription": "BuildKit image for Baron's dedicated builder (Phase 4d), as `<registry>/<name>:<tag>`. Baron resolves and pins its digest when the builder is created. Application-scoped."
+        },
+        "baron.acme.email": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "markdownDescription": "E-mail for Let's Encrypt (certificate expiry notices). Optional; leave empty for none. Used when a site domain is set (Phase 5)."
         }
       }
     }
@@ -1067,7 +1095,7 @@
     "test:unit": "npm run compile-tests && mocha --ui tdd \"out/test/unit/**/*.test.js\"",
     "test:integration": "npm run build && npm run compile-tests && node out/test/integration/runTests.js",
     "test": "npm run test:unit && npm run test:integration",
-    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-frappe-manager-0.7.1-4e.vsix",
+    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-frappe-manager-0.8.0-5.vsix",
     "test:vm": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm. node out/test/integration/runTests.js",
     "test:vm4a": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4a node out/test/integration/runTests.js",
     "test:vm4b": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4b node out/test/integration/runTests.js",
@@ -1075,7 +1103,8 @@
     "test:helper": "python3 -m unittest discover -s test/helper",
     "test:vm4d0": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4d0 node out/test/integration/runTests.js",
     "test:vm4d": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4d. node out/test/integration/runTests.js",
-    "test:vm4e": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4e node out/test/integration/runTests.js"
+    "test:vm4e": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4e node out/test/integration/runTests.js",
+    "test:vm5": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm5 node out/test/integration/runTests.js"
   },
   "devDependencies": {
     "@eslint/js": "9.14.0",

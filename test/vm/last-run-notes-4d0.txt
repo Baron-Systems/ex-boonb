@@ -26,9 +26,9 @@ helper.json
 
 2 baron groups: baron sudo; direct "docker ps": permission denied while trying to connect to the docker API at unix:///var/run/docker.sock
 
-2b 0.5.1 → helper-outdated ("Baron Helper 1.1.0 is installed; this extension needs 1.4.1 (upgrade with "Install Baron Helper", sudo password)"); install → 1.4.1 verified; approval.json removed
+2b 0.5.1 → helper-outdated ("Baron Helper 1.1.0 is installed; this extension needs 1.5.0 (upgrade with "Install Baron Helper", sudo password)"); install → 1.5.0 verified; approval.json removed
 
-3 live event latency 2520ms; local audit tail: helper.container-start:succeeded, helper.container-rm:blocked, helper.container-rm:approved, helper.container-rm:succeeded, helper.volume-rm:approved, helper.volume-rm:succeeded, helper.network-rm:approved, helper.network-rm:succeeded; server audit verbs ok: version, inventory, events, container-restart, container-stop, container-start, logs, container-rm, volume-rm, network-rm
+3 live event latency 2267ms; local audit tail: helper.container-start:succeeded, helper.container-rm:blocked, helper.container-rm:approved, helper.container-rm:succeeded, helper.volume-rm:approved, helper.volume-rm:succeeded, helper.network-rm:approved, helper.network-rm:succeeded; server audit verbs ok: version, inventory, events, container-restart, container-stop, container-start, logs, container-rm, volume-rm, network-rm
 
 4 container shell via helper wrote /tmp/baron-ctr-ok inside h-web
 
@@ -48,7 +48,7 @@ h-etc: {"ok": false, "code": "exec-policy", "message": "shell refused by Baron e
 
 9 config replaced by a symlink: /etc/baron/helper.json is a symlink; helper self-check failed: symlink not allowed: /etc/baron/helper.json
 
-9 helper modified: helper checksum 9eca7a0afe78… differs from this extension's helper 1.4.1 (1697be9fc89f…); helper reports a different checksum
+9 helper modified: helper checksum 3ba8d4e8f15e… differs from this extension's helper 1.5.0 (4800ab64eaf3…); helper reports a different checksum
 
 9 user re-added to docker group: the account is still in the docker group (direct, root-equivalent Docker access)
 
@@ -56,7 +56,7 @@ h-etc: {"ok": false, "code": "exec-policy", "message": "shell refused by Baron e
 
 9 planted /etc/baron/docker-config/config.json → exit 70: {"ok": false, "code": "integrity", "message": "unexpected content in /etc/baron/docker-config (must stay empty)"}
 
-10 local audit 25 entries, server audit 104 records: no sudo password or Env value
+10 local audit 25 entries, server audit 105 records: no sudo password or Env value
 
 11 after removal:
 ls: cannot access '/opt/baron/bin/baron-helper': No such file or directory
@@ -78,7 +78,7 @@ Sudo version 1.9.9
 
 13 helper unit tests on 22.04 host Python:
 ----------------------------------------------------------------------
-Ran 37 tests in 88.246s
+Ran 42 tests in 102.753s
 
 OK
 

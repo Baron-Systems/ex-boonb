@@ -1,4 +1,4 @@
-# baron-helper — reference (0.7.1-4e, helper 1.4.1, policy 5)
+# baron-helper — reference (0.8.0-5, helper 1.5.0, policy 6)
 
 The **only** way the Baron SSH account reaches Docker on a managed server. Source: `helper/baron-helper.py` (Python ≥ 3.10,
 standard library only). The extension embeds the exact source and its sha256 (`src/helper/helperSource.generated.ts`).
@@ -75,9 +75,9 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 - **Limits.** Reads time out after 30 s, changes after 120 s, streams after 12 h at most. Output is capped at 16 MiB.
 - **Exit codes.** 0 ok · 64 invalid request · 65 policy refusal · 69 Docker unavailable · 70 internal/integrity · 75 busy.
 
-## Allowed operations (28 + 2 internal)
+## Allowed operations (31 + 2 internal)
 
-### Read — 12
+### Read — 13
 
 | Verb | Arguments | Docker argv |
 |---|---|---|
@@ -93,8 +93,9 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `site-list` | – | – (every site record + whether its creation unit runs) |
 | `site-status` | `<site>` | `compose -p baron-<slug> ps -a --format json` + the site record |
 | `site-log` | `<site>` `[--follow]` | – (the creation log; follows until the creation ends or its unit is gone) |
+| `proxy-status` | – | proxy state; ports 80/443 busy (and by what); ufw; the server's own addresses; per domain the certificate actually served (`openssl s_client` / `x509`: issuer, expiry) |
 
-### Change / destructive (UI approval in the extension) — 16
+### Change / destructive (UI approval in the extension) — 18
 
 | Verb | Risk | Arguments | Docker argv | Checks |
 |---|---|---|---|---|
@@ -111,6 +112,8 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `builder-prune` | destructive | – | `buildx prune --builder baron-builder --all --force` | images and manifests are kept; never automatic |
 | `site-create` | change | `<site>` `<hash12>` `<mode>` `<tier>` `<apps>` `<registry>`; **stdin** `{"adminPassword"}` | – (starts the unit `baron-site-<slug>` running `site-run`) | image is a Baron image of the current template; apps exist in it; name free; memory and disk checked |
 | `site-start` / `site-stop` / `site-restart` | change | `<site>` | `compose -p baron-<slug> start\|stop\|restart` | site ready; Economy: the shared MariaDB is started first |
+| `site-domain` | change | `<site>` `<tls auto\|internal>` `<registry>` `[--www]` `[--email <e>]` | proxy compose `up -d` (first time), `network connect <site net> baron-proxy`, `caddy validate` + `caddy reload`, `frappe set-config host_name https://<site>` | site ready; ports 80/443 free (or already the proxy's); an invalid configuration is rolled back |
+| `site-domain-remove` | change | `<site>` | site file removed, `caddy reload`, `network disconnect`, `host_name` cleared | the site has a domain |
 | `site-remove` | destructive | `<site>` `[--delete-data]` | backup (`frappe backup --with-files`, copied to `/var/lib/baron/backups/<slug>/<UTC time>`), `compose down [-v]`; with `--delete-data` also `DROP DATABASE`/`DROP USER` in the shared MariaDB | the backup must succeed or nothing is removed |
 
 **Internal:** `build-run <hash12>` and `site-run <site>` run only inside the units started by `build-start` / `site-create`
@@ -142,6 +145,8 @@ Compose/site verbs (4e) are reserved and will be added only with their own appro
 | `<site>` | the final domain: lowercase, at least one dot, 4–63 characters (`erp.example.com`) |
 | `<mode>` / `<tier>` | `economy`\|`isolated` / `small`\|`medium`\|`large` |
 | `<apps>` | `none` or up to 20 comma-separated app names (`[a-z][a-z0-9_]{1,62}`) |
+| `<tls>` | `auto` (Let's Encrypt) \| `internal` (Caddy's own CA: tests / private networks) |
+| `--email` | an e-mail address (Let's Encrypt expiry notices) |
 
 ## Exec policy
 
@@ -160,8 +165,8 @@ A shell is refused (exit 65, with the reason) in a container that:
 
 | Someone has | Result |
 |---|---|
-| SSH access to `baron` (a developer) | the 28 fixed operations, each confirmed in their extension; no root, no `docker run`, no privileged/host shells |
-| Shell as `baron` without the extension | the same 28 operations by calling the helper directly — nothing more (no confirmation dialog, but still audited on the server) |
+| SSH access to `baron` (a developer) | the 31 fixed operations, each confirmed in their extension; no root, no `docker run`, no privileged/host shells |
+| Shell as `baron` without the extension | the same 31 operations by calling the helper directly — nothing more (no confirmation dialog, but still audited on the server) |
 | Write access to a repository used in a profile | its code runs only inside BuildKit build containers, on the restricted build network (below) — never on the host |
 | Root on the server | out of scope |
 | Tampered helper / config / sudoers / group / docker-config | detected on connect (sha256, owners, modes, symlinks, `sudo -n -l`, groups, socket mode) → read-only, never auto-repaired; the helper itself refuses to run; "Install Baron Helper" (sudo password) rewrites Baron's files |
@@ -325,6 +330,40 @@ own user, with privileges on that database only; Frappe creates both.
 - `site-remove` always takes a backup first, and refuses if it fails. Without `--delete-data` the volumes are kept and
   the record says `removed`. With `--delete-data` the volumes, the database and the database user are deleted.
 - No image used by a site is deleted by Baron's build verbs, and `image-rm` never uses `--force`.
+
+## Domains and HTTPS (Phase 5)
+
+One Caddy container per server, `baron-proxy`, is the only thing publishing ports 80 and 443. It uses the official
+`caddy:2.10-alpine` image, pinned by digest when it is first created, and runs with `cap_drop: ALL` plus
+`NET_BIND_SERVICE`, `no-new-privileges` and a 256 MB limit.
+
+**Files and volumes**
+- `/var/lib/baron/proxy/compose.yaml`.
+- `/var/lib/baron/proxy/caddy/Caddyfile`: the global options (the optional ACME e-mail) and `import sites/*.caddy`.
+- `/var/lib/baron/proxy/caddy/sites/<slug>.caddy`: one file per site domain.
+- The proxy's volumes keep the certificates and its internal CA.
+
+**Per site**
+- `https://<site>` is reverse-proxied to that site's own frontend container (`baron-<slug>-frontend-1:8080`).
+- The proxy joins **only** the networks of sites that have a domain, and leaves when the domain is removed.
+- `www.<site>` (optional) redirects with 301 to the main name. HTTP redirects to HTTPS with 308 (Caddy's default).
+- Frappe's `host_name` is set to `https://<site>`. The site's nginx passes the original scheme on, using
+  `X-Forwarded-Proto` from the proxy.
+- The site stays reachable through **Open Site** (SSH tunnel to `127.0.0.1`).
+
+**Safety**
+- Every change is checked with `caddy validate` before `caddy reload`. A configuration the proxy refuses is rolled back
+  to the previous one.
+- If ports 80/443 are used by anything else, the helper refuses and names what holds them; it never stops other
+  services.
+- ufw is reported, never changed.
+- Removing a site removes its domain first.
+
+**Certificates**
+- `auto`: Let's Encrypt through Caddy (HTTP-01 / TLS-ALPN), renewed automatically. Before asking, the extension checks
+  that every name resolves to the server: its own interfaces, not Docker bridges, plus the address used for SSH.
+  Otherwise it refuses and shows the records to create.
+- `internal`: Caddy's own CA, for tests and private networks. Browsers warn until its root is trusted.
 
 ## Commands
 

@@ -4,6 +4,9 @@
  */
 export const SITE_NAME_RE = /^(?=.{4,63}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
+/** Optional e-mail for Let's Encrypt (expiry notices). Empty = none. Same rule as the helper. */
+export const ACME_EMAIL_RE = /^$|^(?=.{3,254}$)[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+
 export type SiteMode = 'economy' | 'isolated';
 export type SiteTier = 'small' | 'medium' | 'large';
 export type SiteState = 'creating' | 'ready' | 'failed' | 'removed';
@@ -36,6 +39,17 @@ export interface SiteRecord {
   createdIn?: number;
   unitActive?: boolean;
   services?: SiteService[];
+  /** Phase 5: public domain served by the Baron proxy (Caddy). */
+  domain?: { name: string; www: boolean; tls: 'auto' | 'internal'; since: string } | null;
+}
+
+export interface ProxyStatus {
+  proxy: { exists: boolean; running: boolean };
+  portsBusy: Array<{ port: number; by: string[] }>;
+  ufw: { active: boolean; allows80: boolean; allows443: boolean } | null;
+  /** The server's own (global) addresses. */
+  addresses: string[];
+  domains: Array<{ site: string; name: string; www: boolean; tls: 'auto' | 'internal'; certificate?: { issuer: string | null; notAfter: string | null } }>;
 }
 
 /** gunicorn workers and the memory estimate per size (MiB), the same values the helper checks against. */

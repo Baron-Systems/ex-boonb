@@ -6,6 +6,7 @@ import { TokenSource } from '../docker/DockerService';
 import { ProfileService } from '../profiles/ProfileService';
 import { checkSiteName, SiteMode, SiteRecord, SiteTier, TIERS } from '../sites/model';
 import { NewSite, SiteService } from '../sites/SiteService';
+import { checkDns, explainDns, Resolver, systemResolver } from '../sites/dnsCheck';
 import { TunnelManager } from '../sites/TunnelManager';
 import { DocProvider } from '../ui/docs';
 import type { Prompter } from '../ui/prompter';
@@ -21,6 +22,10 @@ export interface SiteCommandDeps {
   output: { append(s: string): void; show(preserveFocus?: boolean): void };
   syncKnownHosts: () => Promise<void>;
   openExternal: (url: string) => Promise<unknown>;
+  /** baron.acme.email ('' = none) */
+  acmeEmail: () => string;
+  /** tests may replace the DNS resolver */
+  resolver?: Resolver;
 }
 
 interface SiteArgs {
@@ -160,6 +165,7 @@ export function renderSite(s: SiteRecord): string {
     '',
     `- Image \`${s.image}\` · ${s.mode} · ${s.tier} · applications: frappe${s.apps.length ? `, ${s.apps.join(', ')}` : ''}`,
     `- Compose project \`${s.project}\` · network ${s.subnet} · local port 127.0.0.1:${s.port} on the server`,
+    s.domain ? `- Domain https://${s.domain.name}${s.domain.www ? ` (+ www)` : ''} · certificate ${s.domain.tls === 'auto' ? "Let's Encrypt" : 'internal'} · since ${s.domain.since}` : '- Domain: none (Open Site uses the SSH tunnel)',
     s.createdIn ? `- Created ${s.createdAt} in ${s.createdIn}s` : `- Created ${s.createdAt ?? '?'}`,
     '',
     '## Containers',
@@ -204,6 +210,12 @@ export async function openSite(d: SiteCommandDeps, arg: unknown): Promise<string
     throw new BaronError('Validation', `${s.site} is ${s.state}; only a ready site can be opened.`);
   }
   await d.syncKnownHosts();
+  if (s.domain && !a.noBrowser) {
+    const https = `https://${s.domain.name}`;
+    await d.openExternal(https);
+    d.prompter().info(`${s.site} opened at ${https}.${s.domain.tls === 'internal' ? ' (internal certificate: the browser will warn)' : ''}`);
+    return https;
+  }
   const url = await d.tunnels.open(serverId, s.site, s.port);
   if (!a.noBrowser) {
     await d.openExternal(url);
@@ -242,3 +254,56 @@ export async function refreshSites(d: SiteCommandDeps, arg: unknown): Promise<Si
   return d.sites.list(serverId);
 }
 
+
+/** Set Domain: the site name is the domain (www optional); DNS checked before Let's Encrypt; HTTPS through the proxy. */
+export async function setDomain(d: SiteCommandDeps, arg: unknown): Promise<string> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Set Domain — server');
+  const s = await siteOf(d, serverId, a, 'Set Domain — site');
+  if (s.state !== 'ready') {
+    throw new BaronError('Validation', `${s.site} is ${s.state}; a domain needs a ready site.`);
+  }
+  const p = d.prompter();
+  const www = required(await p.pick<boolean>([
+    { label: `Only ${s.site}`, value: false },
+    { label: `${s.site} and www.${s.site}`, description: 'www redirects to the main domain', value: true },
+  ], { title: `Set Domain — ${s.site}: names` }));
+  const tls = required(await p.pick<'auto' | 'internal'>([
+    { label: "Let's Encrypt (recommended)", description: 'public certificate, renewed automatically', detail: 'The names must point to this server in public DNS.', value: 'auto' },
+    { label: 'Internal certificate', description: 'tests / private networks', detail: 'Issued by the proxy itself; browsers show a warning until its root is trusted.', value: 'internal' },
+  ], { title: `Set Domain — ${s.site}: certificate` }));
+  const status = await d.sites.proxyStatus(serverId);
+  if (!status.proxy.running && status.portsBusy.length) {
+    throw new BaronError('Validation', `Ports needed for HTTPS are in use on the server: ${status.portsBusy.map((b) => `${b.port} by ${b.by.join(', ')}`).join('; ')}. Baron never stops other services — free the ports first.`);
+  }
+  const names = www ? [s.site, `www.${s.site}`] : [s.site];
+  if (tls === 'auto') {
+    const server = d.servers.require(serverId);
+    const sshAddrs = await (d.resolver ?? systemResolver)(server.host).catch(() => [] as string[]);
+    const serverAddrs = [...new Set([...status.addresses, ...sshAddrs, ...(/^[0-9.]+$|:/.test(server.host) ? [server.host] : [])])];
+    const res = await checkDns(names, serverAddrs, d.resolver ?? systemResolver);
+    if (res.some((r) => !r.ok)) {
+      await d.docs.show(`DNS — ${s.site}`, explainDns(res, serverAddrs));
+      throw new BaronError('Validation', `DNS for ${res.filter((r) => !r.ok).map((r) => r.name).join(', ')} does not point to this server yet (details in the editor). Nothing was changed.`);
+    }
+  }
+  if (status.ufw?.active && !(status.ufw.allows80 && status.ufw.allows443)) {
+    p.warn('The server firewall (ufw) is active and does not allow ports 80/443. Baron does not change the firewall: allow them (e.g. "ufw allow 80,443/tcp"), or HTTPS will not be reachable.');
+  }
+  const url = await d.sites.setDomain(serverId, s.site, { www, tls, email: d.acmeEmail(), registry: d.build.effectiveSources().imageRegistry });
+  await d.sites.list(serverId).catch(() => undefined);
+  p.info(`${s.site} is served at ${url}${www ? ` (www.${s.site} redirects)` : ''}.${tls === 'auto' ? ' The certificate is requested now; the first visit may take a few seconds.' : ''}`);
+  return url;
+}
+
+export async function removeDomain(d: SiteCommandDeps, arg: unknown): Promise<void> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Remove Domain — server');
+  const s = await siteOf(d, serverId, a, 'Remove Domain — site');
+  if (!s.domain) {
+    throw new BaronError('Validation', `${s.site} has no domain.`);
+  }
+  await d.sites.removeDomain(serverId, s.site);
+  await d.sites.list(serverId).catch(() => undefined);
+  d.prompter().info(`${s.site} no longer has a public domain; Open Site uses the SSH tunnel again.`);
+}

@@ -38,7 +38,7 @@ if argv[:2] == ["ps", "-aq"]:
     done("".join(i + "\n" for i in C))
 if argv[:2] == ["ps", "-a"]:
     done("".join(json.dumps({"ID": i, "Names": d["Name"].lstrip("/")}) + "\n" for i, d in C.items()))
-if argv[:2] == ["container", "inspect"]:
+if argv[:2] == ["container", "inspect"] and argv[-1] not in ("baron-proxy", "baron-mariadb"):
     ids = argv[3:]
     docs = [C[i] for i in ids if i in C]
     done(json.dumps(docs), 0 if len(docs) == len(ids) else 1)
@@ -65,6 +65,16 @@ if argv[:2] == ["network", "ls"] and "-q" in argv:
     done("".join("n%d\n" % i for i, _ in enumerate(state.get("netSubnets", []))))
 if argv[:2] == ["network", "inspect"] and argv[2] == "--format" and "Subnet" in argv[3] and argv[-1] != "baron-build":
     done(" ".join(state.get("netSubnets", [])) + "\n")
+if argv[:2] == ["container", "inspect"] and argv[-1] == "baron-proxy":
+    if "--format" in argv:
+        done("true\n" if state.get("proxy") else "", 0 if state.get("proxy") else 1)
+    done("[]", 0 if state.get("proxy") else 1)
+if argv[:3] == ["exec", "baron-proxy", "caddy"]:
+    state.setdefault("caddy", []).append(argv[3:])
+    save()
+    if argv[3] == "validate" and state.get("caddyInvalid"):
+        done("Error: adapting config using caddyfile: bad\n", 1)
+    done("ok\n")
 if argv[:2] == ["container", "inspect"] and argv[-1] == "baron-mariadb":
     done("[]", 0 if state.get("sharedDb") else 1)
 if argv[:1] == ["compose"]:
@@ -74,6 +84,8 @@ if argv[:1] == ["compose"]:
     p_state["calls"].append(rest)
     if proj == "baron-mariadb" and rest[:2] == ["up", "-d"]:
         state["sharedDb"] = True
+    if proj == "baron-proxy" and rest[:2] == ["up", "-d"]:
+        state["proxy"] = True
     if rest[:1] == ["up"]:
         p_state["up"] = sorted(set(p_state["up"] + (rest[2:] or ["*"])))
     if rest[:1] == ["run"]:

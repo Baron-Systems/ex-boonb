@@ -3,7 +3,7 @@
 إضافة VS Code خاصة لإدارة سيرفرات VPS تعمل بـ Docker ونشر مواقع Frappe عليها عبر SSH.
 لا تعتمد على أي خدمة خارجية أو SaaS أو rtCamp، وليست منشورة على Marketplace.
 
-> **الحالة الحالية: Phase 4e (إنشاء المواقع).** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
+> **الحالة الحالية: Phase 5 (الدومين و HTTPS).** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
 > وتدير الحاويات والموارد. **كل عملية تغيّر السيرفر** تعرض الأمر والهدف ودرجة الخطورة والأثر، ولا تُنفَّذ إلا بموافقتك الصريحة.
 
 ## ما يعمل الآن
@@ -130,9 +130,21 @@
   - حذف البيانات تأكيد ثانٍ منفصل.
 - التفاصيل في الملف `docs/sites.md` في المستودع.
 
+### Phase 5: الدومين و HTTPS
+
+- **Set Domain (HTTPS)…** على الموقع الجاهز:
+  - الدومين، وهو اسم الموقع، ومعه `www` اختياريًا.
+  - الشهادة: **Let's Encrypt**، أو **شهادة داخلية** للاختبار والشبكات الخاصة.
+- **قبل Let's Encrypt:** يتحقق Baron أن DNS يشير إلى السيرفر. إن لم يكن، يعرض السجلات المطلوبة ولا يغيّر شيئًا.
+- **الـ Proxy:** حاوية Caddy واحدة للسيرفر، هي الوحيدة على المنفذين 80 و 443.
+  - إن كان المنفذان مستخدمين، يرفض Baron ويذكر من يستخدمهما، ولا يوقف أي خدمة.
+  - إن كان ufw يمنعهما، يحذّر فقط.
+- **Remove Domain…** يرجع الموقع إلى النفق فقط.
+- التفاصيل في الملف `docs/domains.md` في المستودع.
+
 ### الأوامر (`Ctrl+Shift+P` ← `Baron:`)
 
-`New Site…` · `Open Site` · `Show Site Status` · `Show Site Creation Log` · `Start / Stop / Restart Site` · `Remove Site…` · `Build Image…` · `Show Image / Build Status` · `Show Build Log` · `Cancel Image Build…` · `Clear Build Cache…` · `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
+`New Site…` · `Open Site` · `Set Domain (HTTPS)…` · `Remove Domain…` · `Show Site Status` · `Show Site Creation Log` · `Start / Stop / Restart Site` · `Remove Site…` · `Build Image…` · `Show Image / Build Status` · `Show Build Log` · `Cancel Image Build…` · `Clear Build Cache…` · `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
 
 أوامر الحاويات والموارد (Start، Stop، Restart، Logs، Shell، Remove) تظهر في القائمة اليمنى لكل عنصر في الشجرة حسب حالته. أوامر الـ Log (Filter، Stop، Save) تظهر في شريط عنوان مستند الـ Log.
 
@@ -155,6 +167,7 @@
 | `baron.sources.pypiIndexUrl` | `https://pypi.org/simple` | فهرس Python للبناء (يُستخدم من Phase 4d) |
 | `baron.sources.npmRegistry` | `https://registry.npmjs.org` | مستودع npm للبناء (يُستخدم من Phase 4d) |
 | `baron.sources.debianMirror` | `https://deb.debian.org/debian` | mirror لـ Debian داخل الصورة (التحديثات الأمنية من `<mirror>-security`) |
+| `baron.acme.email` | (فارغ) | بريد Let's Encrypt لتنبيهات انتهاء الشهادات (اختياري) |
 | `baron.sources.buildkitImage` | `docker.io/moby/buildkit:buildx-stable-1` | صورة BuildKit للـ builder المخصص (digest يُثبّت عند الإنشاء) |
 
 إعدادات `baron.sources.*`:
@@ -241,6 +254,7 @@ npm run test:vm4d0              # Baron Helper (الآلة الأولى، و 22.
 test/vm/baron-vms.sh create-build && test/vm/baron-vms.sh reset baron-test-build
 npm run test:vm4d               # بناء الصور: آلة البناء baron-test-build (8 GB / 4 CPU / 80 GB)
 npm run test:vm4e               # المواقع: على آلة البناء (تبني صورة ثم تنشئ المواقع)
+npm run test:vm5                # الدومين و HTTPS: على آلة البناء (شهادة داخلية)
 test/vm/baron-vms.sh destroy    # حذف الآلتين (يطلب تأكيدًا)
 ```
 

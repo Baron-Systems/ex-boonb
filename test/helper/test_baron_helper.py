@@ -827,3 +827,92 @@ class TestSites(TestBuild):
 
 for _name in [n for n in dir(TestBuild) if n.startswith("test_")]:
     setattr(TestSites, _name, None)  # the site tests reuse the build fixture, not the build tests
+
+
+class TestDomains(TestSites):
+    """Phase 5: site domains through the Baron proxy (Caddy)."""
+
+    def site(self, name="erp.example.com"):
+        h = self.image()
+        self.assertEqual(self.create(name, h)[0], 0)
+        return name
+
+    def proxy(self, *parts):
+        return os.path.join(self.h.root, "var/lib/baron/proxy", *parts)
+
+    def test_set_domain_renders_caddy_connects_the_proxy_and_sets_host_name(self):
+        site = self.site()
+        rc, out, err = self.h.run("site-domain", site, "internal", SITE_SOURCES, "--www", "--email", "ops@example.com")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(json.loads(out.strip().splitlines()[-1])["url"], "https://erp.example.com")
+        conf = open(self.proxy("caddy/sites/erp-example-com.caddy")).read()
+        for want in ("erp.example.com {", "tls internal", "reverse_proxy baron-erp-example-com-frontend-1:8080",
+                     "www.erp.example.com {", "redir https://erp.example.com{uri} permanent"):
+            self.assertIn(want, conf)
+        self.assertIn("email ops@example.com", open(self.proxy("caddy/Caddyfile")).read())
+        self.assertIn("import /etc/caddy/sites/*.caddy", open(self.proxy("caddy/Caddyfile")).read())
+        compose = open(self.proxy("compose.yaml")).read()
+        for want in ('ports: ["80:80", "443:443"]', "cap_drop: [ALL]", "cap_add: [NET_BIND_SERVICE]", "caddy@sha256:", "./caddy:/etc/caddy:ro"):
+            self.assertIn(want, compose)
+        f = self.fake()
+        self.assertIn(["network", "connect", "baron-erp-example-com_site", "baron-proxy"], f["netOps"])
+        self.assertEqual([c[0] for c in f["caddy"][-2:]], ["validate", "reload"])
+        calls = f["compose"]["baron-erp-example-com"]["calls"]
+        self.assertTrue(any("set-config" in c and "https://erp.example.com" in c for c in calls), "Frappe host_name")
+        self.assertTrue(any("nginx" in c and "reload" in c for c in calls), "nginx reloaded with the forwarded scheme")
+        self.assertIn("$baron_proto", open(os.path.join(self.site_dir(site), "nginx.conf")).read())
+        st = json.loads(self.h.run("site-status", site)[1])
+        self.assertEqual((st["domain"]["name"], st["domain"]["www"], st["domain"]["tls"]), (site, True, "internal"))
+        ps = json.loads(self.h.run("proxy-status")[1])
+        self.assertTrue(ps["proxy"]["running"])
+        self.assertEqual([d["site"] for d in ps["domains"]], [site])
+        self.assertIn("certificate", ps["domains"][0])
+
+    def test_busy_ports_are_refused_and_nothing_is_created(self):
+        site = self.site()
+        rc, out, _ = self.h.run("site-domain", site, "auto", SITE_SOURCES,
+                                extra_env={"BARON_HELPER_TEST_BUSY_PORTS": json.dumps([{"port": 80, "by": ["nginx"]}])})
+        self.assertEqual(rc, 65, out)
+        self.assertIn("80 by nginx", out)
+        self.assertIn("never stops other services", out)
+        self.assertFalse(os.path.exists(self.proxy("compose.yaml")))
+        self.assertFalse(self.fake().get("proxy"))
+
+    def test_an_invalid_proxy_configuration_keeps_the_previous_one(self):
+        site = self.site()
+        st = self.fake()
+        st["caddyInvalid"] = True
+        json.dump(st, open(self.h.state, "w"))
+        rc, out, _ = self.h.run("site-domain", site, "auto", SITE_SOURCES)
+        self.assertEqual(rc, 70, out)
+        self.assertIn("previous one kept", out)
+        self.assertFalse(os.path.exists(self.proxy("caddy/sites/erp-example-com.caddy")))
+        self.assertIsNone(json.loads(self.h.run("site-status", site)[1]).get("domain"))
+
+    def test_remove_domain_and_remove_site_drop_the_proxy_configuration(self):
+        site = self.site()
+        self.assertEqual(self.h.run("site-domain", site, "auto", SITE_SOURCES)[0], 0)
+        self.assertNotIn("tls internal", open(self.proxy("caddy/sites/erp-example-com.caddy")).read(), "Let's Encrypt = Caddy default")
+        rc, out, _ = self.h.run("site-domain-remove", site)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(self.proxy("caddy/sites/erp-example-com.caddy")))
+        f = self.fake()
+        self.assertIn(["network", "disconnect", "-f", "baron-erp-example-com_site", "baron-proxy"], f["netOps"])
+        self.assertTrue(any("set-config" in c and "host_name" in c and "" in c for c in f["compose"]["baron-erp-example-com"]["calls"]))
+        self.assertIsNone(json.loads(self.h.run("site-status", site)[1]).get("domain"))
+        self.assertEqual(self.h.run("site-domain-remove", site)[0], 65, "no domain")
+        self.assertEqual(self.h.run("site-domain", site, "auto", SITE_SOURCES)[0], 0)
+        self.assertEqual(self.h.run("site-remove", site, "--delete-data")[0], 0)
+        self.assertFalse(os.path.exists(self.proxy("caddy/sites/erp-example-com.caddy")), "removing the site removes its domain")
+
+    def test_domain_arguments_are_validated(self):
+        site = self.site()
+        for args in (["letsencrypt", SITE_SOURCES], ["auto", "https://docker.io"], ["auto", SITE_SOURCES, "--email", "not-an-email"],
+                     ["auto", SITE_SOURCES, "--email", "a@b.c;id"], ["auto", SITE_SOURCES, "--www", "--www"]):
+            rc, out, _ = self.h.run("site-domain", site, *args)
+            self.assertEqual(rc, 64, "%s %s" % (args, out))
+        self.assertEqual(self.h.run("site-domain", "nope.example.com", "auto", SITE_SOURCES)[0], 65)
+
+
+for _name in [n for n in dir(TestSites) if n.startswith("test_")]:
+    setattr(TestDomains, _name, None)

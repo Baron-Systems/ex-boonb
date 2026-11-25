@@ -27,8 +27,8 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.4.1"
-POLICY_VERSION = 5
+VERSION = "1.5.0"
+POLICY_VERSION = 6
 
 # ---------------------------------------------------------------- paths / test root
 
@@ -1540,6 +1540,8 @@ http {{
   uwsgi_temp_path /tmp/nginx-uwsgi; scgi_temp_path /tmp/nginx-scgi;
   client_max_body_size 50m;
   sendfile on; keepalive_timeout 65; server_tokens off;
+  # behind the Baron proxy (Phase 5) the original scheme comes from Caddy; directly (SSH tunnel) it is this request's
+  map $http_x_forwarded_proto $baron_proto {{ default $http_x_forwarded_proto; "" $scheme; }}
   upstream backend {{ server backend:8000; }}
   upstream socketio {{ server websocket:9000; }}
   server {{
@@ -1570,7 +1572,7 @@ http {{
     location @webserver {{
       proxy_http_version 1.1;
       proxy_set_header X-Forwarded-For $remote_addr;
-      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_set_header X-Forwarded-Proto $baron_proto;
       proxy_set_header X-Frappe-Site-Name {site};
       proxy_set_header Host $host;
       proxy_set_header X-Use-X-Accel-Redirect True;
@@ -2074,6 +2076,9 @@ def v_site_remove(cfg, uid, pos, opts, audit):
             rc, o, e = docker(["cp", "%s:%s/sites/%s/private/backups/." % (cid.decode().strip(), BENCH, site), backup], 1800)
             if rc != 0 or not os.listdir(backup):
                 raise Refused("backup", EX_INTERNAL, "could not copy the backup off the site; nothing was removed")
+        if doc.get("domain"):
+            _drop_domain(doc)
+            doc = _set_site(site, domain=None)
         site_cfg = _site_config(site) if delete and doc["mode"] == "economy" and not doc.get("dbName") else {}
         if doc["mode"] == "economy":
             docker(["network", "disconnect", "-f", doc["project"] + "_site", SHARED_DB], CHANGE_TIMEOUT)
@@ -2094,6 +2099,260 @@ def v_site_remove(cfg, uid, pos, opts, audit):
         else:
             _set_site(site, state="removed", step="removed", message="containers removed; data volumes kept", removedAt=_now_iso())
     out({"ok": True, "site": site, "backup": backup, "dataDeleted": delete})
+
+
+# ---------------------------------------------------------------- Phase 5: domains and HTTPS (Caddy)
+# One Caddy container per server ("baron-proxy") is the only thing publishing 80/443. It joins a site's network only
+# while that site has a domain and proxies to the site's own frontend container. Every Caddy file is rendered here.
+PROXY_DIR = ROOT + "/var/lib/baron/proxy"
+PROXY = "baron-proxy"
+CADDY_IMAGE = "caddy:2.10-alpine"
+
+RE.update({
+    "tls": re.compile(r"auto|internal"),
+    "email": re.compile(r"(?=.{3,254}$)[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+"),
+})
+
+VERBS.update({
+    "proxy-status": ("read", [], {}),
+    "site-domain": ("change", ["site", "tls", "registry"], {"--www": None, "--email": "email"}),
+    "site-domain-remove": ("change", ["site"], {}),
+})
+
+PROXY_COMPOSE = r'''# Rendered by baron-helper — the server's reverse proxy for site domains (Phase 5). Do not edit.
+name: baron-proxy
+services:
+  caddy:
+    image: {caddy}
+    container_name: baron-proxy
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./caddy:/etc/caddy:ro
+      - data:/data
+      - config:/config
+    mem_limit: 256m
+    labels:
+      com.baronsystems.managed: "true"
+      com.baronsystems.role: "proxy"
+volumes:
+  data: {{labels: {{com.baronsystems.managed: "true"}}}}
+  config: {{labels: {{com.baronsystems.managed: "true"}}}}
+'''
+
+CADDY_MAIN = '''# Rendered by baron-helper — do not edit. One file per site domain in sites/.
+{{
+{email}}}
+import /etc/caddy/sites/*.caddy
+'''
+
+CADDY_SITE = '''# Rendered by baron-helper for {site} — do not edit.
+{site} {{
+{tls}  encode zstd gzip
+  reverse_proxy {upstream}:8080
+}}
+{www}'''
+
+CADDY_WWW = '''www.{site} {{
+{tls}  redir https://{site}{{uri}} permanent
+}}
+'''
+
+
+def _proxy_exists():
+    return docker(["container", "inspect", PROXY], READ_TIMEOUT)[0] == 0
+
+
+def _ports_busy():
+    """Ports 80/443 taken by something other than the Baron proxy (nginx, Apache, another container…)."""
+    if ROOT:
+        return json.loads(os.environ.get("BARON_HELPER_TEST_BUSY_PORTS", "[]"))
+    busy = []
+    for port in (80, 443):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("0.0.0.0", port))
+        except OSError:
+            p = subprocess.run(["/usr/bin/ss", "-ltnpH", "sport = :%d" % port], capture_output=True, timeout=10, close_fds=True)
+            who = re.findall(r'users:\(\("([^"]+)"', p.stdout.decode())
+            busy.append({"port": port, "by": sorted(set(who)) or ["unknown"]})
+        finally:
+            s.close()
+    return busy
+
+
+def _ufw():
+    """→ None (no ufw / inactive) or {"active": True, "allows80", "allows443"} — reported, never changed."""
+    if ROOT or not os.path.exists("/usr/sbin/ufw"):
+        return None
+    p = subprocess.run(["/usr/sbin/ufw", "status"], capture_output=True, timeout=20, close_fds=True)
+    text = p.stdout.decode()
+    if "Status: active" not in text:
+        return None
+    allows = lambda port: bool(re.search(r"^(%d(/tcp)?|80,443/tcp|Nginx Full|Apache Full|WWW Full)\s+ALLOW" % port, text, re.M))
+    return {"active": True, "allows80": allows(80), "allows443": allows(443)}
+
+
+def _caddy(args, timeout=60):
+    return docker(["exec", PROXY, "caddy"] + args, timeout)
+
+
+def _ensure_proxy(registry, email, log):
+    os.makedirs(PROXY_DIR + "/caddy/sites", mode=0o755, exist_ok=True)
+    os.chmod(PROXY_DIR, 0o755)
+    main = CADDY_MAIN.format(email=("  email %s\n" % email) if email else "")
+    with open(PROXY_DIR + "/caddy/Caddyfile", "w") as f:
+        f.write(main)
+    if _proxy_exists():
+        docker(["start", PROXY], CHANGE_TIMEOUT)
+        return
+    busy = _ports_busy()
+    if busy:
+        raise Refused("ports", EX_POLICY, "ports needed for HTTPS are in use: %s. Baron never stops other services; free the ports "
+                      "(or move that service) and try again" % "; ".join("%d by %s" % (b["port"], ", ".join(b["by"])) for b in busy))
+    if not os.path.exists(PROXY_DIR + "/compose.yaml"):
+        with open(PROXY_DIR + "/compose.yaml", "w") as f:
+            f.write(PROXY_COMPOSE.format(caddy=_pin(registry, CADDY_IMAGE, log)))
+    rc, o, e = docker(["compose", "-p", "baron-proxy", "-f", PROXY_DIR + "/compose.yaml", "--project-directory", PROXY_DIR, "up", "-d"], 600)
+    if rc != 0:
+        raise Refused("proxy", EX_INTERNAL, "could not start the proxy: " + (o + e).decode("utf-8", "replace")[-300:])
+    for _ in range(30):
+        if _caddy(["version"])[0] == 0:
+            return
+        time.sleep(1)
+    raise Refused("proxy", EX_INTERNAL, "the proxy did not start")
+
+
+def _reload_proxy():
+    rc, o, e = _caddy(["validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"])
+    if rc != 0:
+        return "invalid configuration: " + (o + e).decode("utf-8", "replace").strip()[-300:]
+    rc, o, e = _caddy(["reload", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"])
+    return None if rc == 0 else "reload failed: " + (o + e).decode("utf-8", "replace").strip()[-300:]
+
+
+def _set_host_name(doc, value):
+    return _compose(doc["site"], ["exec", "-T", "backend", "python", "-m", "frappe.utils.bench_helper", "frappe", "--site", doc["site"],
+                                  "set-config", "host_name", value], 120)
+
+
+def _rewrite_nginx(doc):
+    """Sites created before Phase 5 get the current nginx configuration (forwarded scheme), then the frontend reloads it."""
+    with open(_site_dir(doc["site"]) + "/nginx.conf", "w") as f:
+        f.write(NGINX_CONF.format(site=doc["site"], bench=BENCH))
+    _compose(doc["site"], ["exec", "-T", "frontend", "nginx", "-e", "/dev/stderr", "-c", "/etc/baron/nginx.conf", "-s", "reload"], 60)
+
+
+def v_site_domain(cfg, uid, pos, opts, audit):
+    site, tls, registry = pos
+    www, email = bool(opts.get("--www")), opts.get("--email")
+    audit.set(site=site, tls=tls, www=www)
+    problem = registry_host_problem(registry)
+    if problem:
+        raise Refused("policy", EX_POLICY, "image registry: " + problem)
+    with _Lock(SITES_ROOT + "/.lock"):
+        doc = _site_ready(site)
+        if doc.get("state") != "ready":
+            raise Refused("policy", EX_POLICY, "the site is %s; a domain needs a ready site" % doc.get("state"))
+        os.makedirs(PROXY_DIR, mode=0o755, exist_ok=True)
+        log = os.fdopen(os.open(PROXY_DIR + "/proxy.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600), "a", buffering=1)
+        try:
+            _ensure_proxy(registry, email, log)
+        finally:
+            log.close()
+        rc, o, e = docker(["network", "connect", doc["project"] + "_site", PROXY], CHANGE_TIMEOUT)
+        if rc != 0 and b"already exists" not in o + e:
+            raise Refused("network", EX_INTERNAL, "could not connect the proxy to the site network")
+        path = "%s/caddy/sites/%s.caddy" % (PROXY_DIR, _slug(site))
+        old = open(path).read() if os.path.exists(path) else None
+        t = "  tls internal\n" if tls == "internal" else ""
+        with open(path, "w") as f:
+            f.write(CADDY_SITE.format(site=site, tls=t, upstream=doc["project"] + "-frontend-1",
+                                      www=CADDY_WWW.format(site=site, tls=t) if www else ""))
+        os.chmod(path, 0o644)
+        err = _reload_proxy()
+        if err:
+            if old is None:
+                os.unlink(path)
+            else:
+                with open(path, "w") as f:
+                    f.write(old)
+            _reload_proxy()
+            raise Refused("proxy", EX_INTERNAL, "the proxy refused the new configuration (previous one kept): " + err)
+        _rewrite_nginx(doc)
+        rc, o, e = _set_host_name(doc, "https://" + site)
+        if rc != 0:
+            raise Refused("site", EX_INTERNAL, "domain active, but host_name could not be set: " + (o + e).decode("utf-8", "replace")[-200:])
+        _set_site(site, domain={"name": site, "www": www, "tls": tls, "since": _now_iso()})
+    out({"ok": True, "site": site, "domain": site, "www": www, "tls": tls, "url": "https://" + site})
+
+
+def _drop_domain(doc):
+    path = "%s/caddy/sites/%s.caddy" % (PROXY_DIR, doc["slug"])
+    if os.path.exists(path):
+        os.unlink(path)
+    if _proxy_exists():
+        _reload_proxy()
+        docker(["network", "disconnect", "-f", doc["project"] + "_site", PROXY], CHANGE_TIMEOUT)
+
+
+def v_site_domain_remove(cfg, uid, pos, opts, audit):
+    site = pos[0]
+    audit.set(site=site)
+    with _Lock(SITES_ROOT + "/.lock"):
+        doc = _site_ready(site)
+        if not doc.get("domain"):
+            raise Refused("policy", EX_POLICY, "the site has no domain")
+        _drop_domain(doc)
+        if doc.get("state") == "ready":
+            _set_host_name(doc, "")
+        _set_site(site, domain=None)
+    out({"ok": True, "site": site, "domain": None})
+
+
+def _certificate(name):
+    """The certificate the proxy actually serves for a name (issuer, expiry) — read with openssl on the server."""
+    if ROOT:
+        return {"name": name, "issuer": "test", "notAfter": "2027-01-01T00:00:00Z"}
+    p = subprocess.run(["/usr/bin/openssl", "s_client", "-connect", "127.0.0.1:443", "-servername", name], input=b"",
+                       capture_output=True, timeout=20, close_fds=True)
+    q = subprocess.run(["/usr/bin/openssl", "x509", "-noout", "-issuer", "-enddate"], input=p.stdout, capture_output=True, timeout=20, close_fds=True)
+    text = q.stdout.decode("utf-8", "replace")
+    issuer = re.search(r"^issuer=(.*)$", text, re.M)
+    end = re.search(r"^notAfter=(.*)$", text, re.M)
+    return {"name": name, "issuer": issuer.group(1).strip() if issuer else None, "notAfter": end.group(1).strip() if end else None}
+
+
+def v_proxy_status(cfg, uid, pos, opts, audit):
+    running = False
+    if _proxy_exists():
+        rc, o, _ = docker(["container", "inspect", "--format", "{{.State.Running}}", PROXY], READ_TIMEOUT)
+        running = o.decode().strip() == "true"
+    domains = []
+    if os.path.isdir(SITES_ROOT):
+        for slug in sorted(os.listdir(SITES_ROOT)):
+            doc = _read_json("%s/%s/site.json" % (SITES_ROOT, slug))
+            if isinstance(doc, dict) and doc.get("domain"):
+                d = dict(doc["domain"], site=doc["site"])
+                if running:
+                    d["certificate"] = _certificate(doc["site"])
+                domains.append(d)
+    addrs = []
+    if not ROOT:
+        p = subprocess.run(["/usr/sbin/ip" if os.path.exists("/usr/sbin/ip") else "/usr/bin/ip", "-o", "addr", "show", "scope", "global"],
+                           capture_output=True, timeout=10, close_fds=True)
+        # the server's own interfaces only: Docker bridges (docker0, br-*, baron-build0, veth*) are not reachable from outside
+        addrs = [a for dev, a in re.findall(r"^\d+:\s+(\S+)\s+inet6? ([0-9a-f.:]+)/", p.stdout.decode(), re.M)
+                 if not re.match(r"(docker\d*|br-[0-9a-f]+|baron-build\d*|veth\w*)$", dev)]
+        addrs.sort(key=lambda a: ":" in a)  # IPv4 first
+    else:
+        addrs = json.loads(os.environ.get("BARON_HELPER_TEST_OWN", "[]"))
+    out({"ok": True, "proxy": {"exists": _proxy_exists(), "running": running}, "portsBusy": [] if running else _ports_busy(),
+         "ufw": _ufw(), "addresses": addrs, "domains": domains})
 
 
 HANDLERS = {
@@ -2127,6 +2386,9 @@ HANDLERS = {
     "site-stop": v_site_action("stop"),
     "site-restart": v_site_action("restart"),
     "site-remove": v_site_remove,
+    "proxy-status": v_proxy_status,
+    "site-domain": v_site_domain,
+    "site-domain-remove": v_site_domain_remove,
 }
 
 
