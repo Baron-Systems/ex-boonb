@@ -223,6 +223,16 @@ async function until<T>(f: () => Promise<T | undefined | false>, ms: number, wha
     notes.push(`6 backup reporting frappe 16.99.0: refused; with the typed override → restored (${st.message}); audit: ${audit.trim()}`);
   });
 
+  test('6b Delete Backup (id typed): removed from the server and from the list', async () => {
+    const victim = (await list()).find((x) => x.kind === 'uploaded')!;
+    api.setPrompter(new ScriptedPrompter([true, victim.id]));
+    const deleted = await vscode.commands.executeCommand('baron.backups.delete', { serverId: sid, site: SITE, backupId: victim.id });
+    assert.equal(deleted, victim.id);
+    assert.match(root(`test -e ${bdir(victim.id)} && echo present || echo gone`), /gone/);
+    assert.ok(!(await list()).some((x) => x.id === victim.id));
+    notes.push(`6b deleted ${victim.id} (typed id) → gone on the server and from the list`);
+  });
+
   test('7 leftovers: no running backup/site job units, empty upload staging', async () => {
     const left = root([
       "systemctl list-units --plain --no-legend 'baron-site-*' --state=active,activating | grep -v '\\.timer' | wc -l",

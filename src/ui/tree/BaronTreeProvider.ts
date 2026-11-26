@@ -24,7 +24,7 @@ import {
   SiteNode,
   VolumeNode,
 } from './nodes';
-import { certificateLabel, SiteRecord } from '../../sites/model';
+import { backupProblem, certificateLabel, SiteRecord } from '../../sites/model';
 
 import { describeAccess, HelperStatus } from '../../helper/HelperService';
 
@@ -50,7 +50,7 @@ export interface TreeSources {
   helper?: (serverId: string) => HelperStatus | undefined;
   sites?: (serverId: string) => SiteRecord[] | undefined;
   tunnelPort?: (serverId: string, site: string) => number | undefined;
-  backups?: (serverId: string, site: string) => { schedule: { hour: string } | null; backups: import('../../sites/model').BackupInfo[] } | undefined;
+  backups?: (serverId: string, site: string) => import('../../sites/model').BackupList | undefined;
 }
 
 const GB = 1024 ** 3;
@@ -129,7 +129,8 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
           ...(x.message ? [new InfoNode(`${sid}:msg`, 'Message', x.message, 'warning')] : []),
           ...(x.state === 'removed' ? [] : [new BackupsNode(node.serverId, x.site, (() => {
             const v = this.src.backups?.(node.serverId, x.site);
-            return v ? `${v.backups.length}${v.schedule ? ` · daily ${v.schedule.hour}:00` : ' · no schedule'}` : undefined;
+            const problem = backupProblem(v);
+            return v ? `${problem ? '⚠ ' + problem + ' · ' : ''}${v.backups.length}${v.schedule ? ` · daily ${v.schedule.hour}:00` : ' · no schedule'}` : undefined;
           })())]),
         ];
       }

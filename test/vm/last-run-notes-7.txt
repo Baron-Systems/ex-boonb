@@ -1,23 +1,25 @@
 setup: frappe-only image 5ef36078d82f; site bk.example.com (Economy, Small); ToDos 1; private file before.txt yes
 
-1 20261125-234750-manual: database.sql.gz 241645 B, files.tar 10240 B, private-files.tar 10240 B, site_config_backup.json 213 B; manifest checksums = sha256sum; perms 700 root/600 root; verify intact
+1 20261126-004415-manual: database.sql.gz 241608 B, files.tar 10240 B, private-files.tar 10240 B, site_config_backup.json 213 B; manifest checksums = sha256sum; perms 700 root/600 root; verify intact
 
-2 downloaded 20261125-234750-manual → /tmp/baron-vm7-MWBT7y/20261125-234750-manual (4 files, sha256 ok); uploaded back as 20261125-234801-uploaded, verified intact
+2 downloaded 20261126-004415-manual → /tmp/baron-vm7-TIANrT/20261126-004415-manual (4 files, sha256 ok); uploaded back as 20261126-004426-uploaded, verified intact
 
-3 tampered 20261125-234801-uploaded: verify → 20261126_051748-bk_example_com-database.sql.gz: checksum mismatch; restore refused, site ready
+3 tampered 20261126-004426-uploaded: verify → 20261126_061414-bk_example_com-database.sql.gz: checksum mismatch; restore refused, site ready
 
-4 restore 20261125-234750-manual → ToDos 1, before.txt yes, after.txt no; restore 20261125-234820-pre-restore → ToDos 2, after.txt yes
-database restored from 20261126_051748-bk_example_com-database.sql.gz
-private/files restored from 20261126_051748-bk_example_com-private-files.tar
-public/files restored from 20261126_051748-bk_example_com-files.tar
-RESTORED bk.example.com from 20261125-234750-manual in 41s (pre-restore backup /var/lib/baron/backups/bk-example-com/20261125-234820-pre-restore)
-database restored from 20261126_051819-bk_example_com-database.sql.gz
-private/files restored from 20261126_051819-bk_example_com-private-files.tar
-public/files restored from 20261126_051819-bk_example_com-files.tar
-RESTORED bk.example.com from 20261125-234820-pre-restore in 42s (pre-restore backup /var/lib/baron/backups/bk-example-com/20261125-234913-pre-restore)
+4 restore 20261126-004415-manual → ToDos 1, before.txt yes, after.txt no; restore 20261126-004445-pre-restore → ToDos 2, after.txt yes
+database restored from 20261126_061414-bk_example_com-database.sql.gz
+private/files restored from 20261126_061414-bk_example_com-private-files.tar
+public/files restored from 20261126_061414-bk_example_com-files.tar
+RESTORED bk.example.com from 20261126-004415-manual in 39s (pre-restore backup /var/lib/baron/backups/bk-example-com/20261126-004445-pre-restore)
+database restored from 20261126_061443-bk_example_com-database.sql.gz
+private/files restored from 20261126_061443-bk_example_com-private-files.tar
+public/files restored from 20261126_061443-bk_example_com-files.tar
+RESTORED bk.example.com from 20261126-004445-pre-restore in 40s (pre-restore backup /var/lib/baron/backups/bk-example-com/20261126-004533-pre-restore)
 
-5 schedule 02:00 keep 2+1: after 3 runs 20261125-235024-scheduled, 20261125-235015-scheduled; other kinds 4; after reboot: enabled Thu 2026-11-26 02:03:20 UTC 2h 12min Wed 2026-11-25 23:50:00 UTC - baron-site-bk-example-com-backup.timer baron-site-bk-example-com-backup.service
+5 schedule 02:00 keep 2+1: after 3 runs 20261126-004639-scheduled, 20261126-004631-scheduled; other kinds 4; after reboot: enabled Thu 2026-11-26 02:04:25 UTC 1h 17min Thu 2026-11-26 00:46:17 UTC - baron-site-bk-example-com-backup.timer baron-site-bk-example-com-backup.service
 
-6 backup reporting frappe 16.99.0: refused; with the typed override → restored (restored from 20261125-234750-manual (previous state kept as 20261125-235111-pre-restore)); audit: "allowVersionLabel":false "result":"refused" "allowVersionLabel":true "result":"ok"
+6 backup reporting frappe 16.99.0: refused; with the typed override → restored (restored from 20261126-004415-manual (previous state kept as 20261126-004724-pre-restore)); audit: "allowVersionLabel":false "result":"refused" "allowVersionLabel":true "result":"ok"
+
+6b deleted 20261126-004426-uploaded (typed id) → gone on the server and from the list
 
 7 leftovers: job units 0, upload staging 0

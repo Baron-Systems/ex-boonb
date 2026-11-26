@@ -27,7 +27,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 POLICY_VERSION = 8
 
 # ---------------------------------------------------------------- paths / test root
@@ -2689,6 +2689,7 @@ VERBS.update({
     "backup-upload": ("change", ["site", "upload", "bfile", "chunk"], {}),  # stdin: base64 of the chunk
     "backup-upload-finish": ("change", ["site", "upload"], {}),
     "site-restore": ("destructive", ["site", "backup"], {"--allow-version-label": None}),
+    "backup-delete": ("destructive", ["site", "backup"], {}),
 })
 VERBS["site-update"] = ("change", ["site", "hash12"], {"--allow-version-label": None})
 
@@ -2713,7 +2714,9 @@ def _write_manifest(dest, doc, kind, versions=None):
             versions = _image_versions(doc["hash12"])
         except Refused:
             versions = {}
-    man = {"schema": 1, "site": doc["site"], "kind": kind, "createdAt": _now_iso(), "image": doc["hash12"], "versions": versions,
+    installed = ["frappe"] + list(doc.get("apps") or [])
+    man = {"schema": 1, "site": doc["site"], "kind": kind, "createdAt": _now_iso(), "image": doc["hash12"],
+           "versions": {a: v for a, v in versions.items() if a in installed}, "installedApps": installed,
            "mode": doc["mode"], "helper": VERSION, "files": files}
     _write_json(dest + "/manifest.json", man, 0o600)
     return man
@@ -2781,7 +2784,8 @@ def v_backup_list(cfg, uid, pos, opts, audit):
     doc = _site(pos[0])
     if not doc:
         raise Refused("not-found", EX_POLICY, "no site " + pos[0])
-    out({"ok": True, "site": doc["site"], "schedule": doc.get("backupSchedule"), "backups": _list_backups(doc)})
+    out({"ok": True, "site": doc["site"], "schedule": doc.get("backupSchedule"), "backups": _list_backups(doc),
+         "last": doc.get("lastBackup"), "lastError": doc.get("lastBackupError")})
 
 
 def _backup_unit(doc):
@@ -2992,6 +2996,11 @@ def v_backup_upload(cfg, uid, pos, opts, audit):
     if not doc:
         raise Refused("not-found", EX_POLICY, "no site " + site)
     d = "%s/%s/%s" % (UPLOADS, doc["slug"], up)
+    base = os.path.dirname(d)
+    if os.path.isdir(base):  # interrupted uploads are discarded after 24 hours
+        for other in os.listdir(base):
+            if other != up and time.time() - os.path.getmtime(base + "/" + other) > 24 * 3600:
+                _rm(base + "/" + other)
     os.makedirs(d, mode=0o700, exist_ok=True)
     prog = _read_json(d + "/.progress") or {}
     if int(chunk) != prog.get(name, 0):
@@ -3046,6 +3055,18 @@ def v_backup_upload_finish(cfg, uid, pos, opts, audit):
         return 0
     finally:
         _rm(d)
+
+
+def v_backup_delete(cfg, uid, pos, opts, audit):
+    site, bid = pos
+    audit.set(site=site, backup=bid)
+    doc, dest = _backup_ready(site, bid)
+    if os.path.basename((doc.get("previous") or {}).get("backup") or "") == bid:
+        raise Refused("policy", EX_POLICY, "this backup is needed for Rollback Update of %s; it can be deleted after the rollback or the next update" % site)
+    if doc.get("restoreFrom") == bid and doc.get("state") == "restoring":
+        raise Refused("busy", EX_BUSY, "this backup is being restored")
+    _rm(dest)
+    out({"ok": True, "site": site, "deleted": bid})
 
 
 def _restore_into(doc, backup, h, log):
@@ -3119,6 +3140,10 @@ def v_site_restore(cfg, uid, pos, opts, audit):
         if problems and problems != ["no manifest (a backup made before Baron 0.10)"]:
             raise Refused("policy", EX_POLICY, "the backup is not intact: " + "; ".join(problems))
         man = _read_json(dest + "/manifest.json") or {}
+        foreign = sorted(set(man.get("installedApps") or []) - set(["frappe"] + list(doc.get("apps") or [])))  # since 1.7.1
+        if foreign:
+            raise Refused("policy", EX_POLICY, "the backup contains applications this site does not have (%s); restore it into a site with them"
+                          % ", ".join(foreign))
         vp = _version_problem(["frappe"] + list(doc.get("apps") or []), man.get("versions") or {}, _image_versions(doc["hash12"]), allow)
         if vp:
             raise Refused("policy", EX_POLICY, "the backup comes from NEWER code than the site runs (%s): update the site first%s"
@@ -3206,6 +3231,7 @@ HANDLERS = {
     "backup-upload": v_backup_upload,
     "backup-upload-finish": v_backup_upload_finish,
     "site-restore": v_site_restore,
+    "backup-delete": v_backup_delete,
 }
 
 

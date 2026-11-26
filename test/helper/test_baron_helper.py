@@ -1206,5 +1206,49 @@ class TestBackups(TestUpdates):
         self.assertFalse(os.path.exists(os.path.join(self.h.root, "etc/systemd/system/baron-site-erp-example-com-backup.timer")))
 
 
+    def test_delete_backup_except_the_one_a_rollback_needs(self):
+        h1, h2 = self.ready_site()
+        self.assertEqual(self.h.run("backup-now", "erp.example.com", timeout=120)[0], 0)
+        bid = self.backups()[0]["id"]
+        rc, out, _ = self.h.run("backup-delete", "erp.example.com", bid)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(self.bdir(bid)))
+        self.assertEqual(self.h.run("backup-delete", "erp.example.com", bid)[0], 65, "gone")
+        self.assertEqual(self.h.run("site-update", "erp.example.com", h2, timeout=120)[0], 0)
+        pre = [b["id"] for b in self.backups() if b["kind"] == "pre-update"][0]
+        rc, out, _ = self.h.run("backup-delete", "erp.example.com", pre)
+        self.assertEqual(rc, 65)
+        self.assertIn("needed for Rollback Update", out)
+
+    def test_restore_refuses_a_backup_with_apps_the_site_lacks_and_stale_uploads_are_swept(self):
+        import base64
+        self.ready_site()
+        self.assertEqual(self.h.run("backup-now", "erp.example.com", timeout=120)[0], 0)
+        bid = self.backups()[0]["id"]
+        mpath = os.path.join(self.bdir(bid), "manifest.json")
+        man = json.load(open(mpath))
+        self.assertEqual(man["installedApps"], ["frappe", "erpnext"])
+        self.assertNotIn("private_app", man["versions"], "versions of the INSTALLED apps only")
+        man["installedApps"].append("hrms")
+        json.dump(man, open(mpath, "w"))
+        rc, out, _ = self.h.run("site-restore", "erp.example.com", bid)
+        self.assertEqual(rc, 65)
+        self.assertIn("applications this site does not have (hrms)", json.loads(out)["message"])
+        stale = os.path.join(self.h.root, "var/lib/baron/uploads/erp-example-com/aaaaaaaaaaaaaaaa")
+        os.makedirs(stale)
+        old = time.time() - 25 * 3600
+        os.utime(stale, (old, old))
+        self.assertEqual(self.h.run("backup-upload", "erp.example.com", "bbbbbbbbbbbbbbbb", "manifest.json", "0", stdin=base64.b64encode(b"{}"))[0], 0)
+        self.assertFalse(os.path.exists(stale), "interrupted upload older than 24 h discarded")
+
+    def test_list_reports_the_last_scheduled_failure(self):
+        self.ready_site()
+        self.set_fake(backupMode="fail")
+        self.h.run("backup-run", "erp.example.com", "scheduled", timeout=120)
+        lst = json.loads(self.h.run("backup-list", "erp.example.com")[1])
+        self.assertEqual(lst["lastError"]["kind"], "scheduled")
+        self.assertIn("backup failed", lst["lastError"]["message"])
+
+
 for _name in [n for n in dir(TestUpdates) if n.startswith("test_")]:
     setattr(TestBackups, _name, None)

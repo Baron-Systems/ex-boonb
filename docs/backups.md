@@ -1,7 +1,8 @@
 # Backups and restore (Phase 7)
 
-Every site has **Backups** in the tree: its backups with date, kind and size. The menu of a backup has **Verify**,
-**Download** and **Restore…**. The menu of **Backups** has **Backup Now**, **Schedule Backups…**, **Show Backups** and
+Every site has **Backups** in the tree: its backups with date, kind and size, and a warning when the last backup
+failed. The menu of a backup has **Verify**, **Download**, **Restore…** and **Delete Backup…** (the backup id is typed;
+the backup a Rollback needs cannot be deleted). The menu of **Backups** has **Backup Now**, **Schedule Backups…**, **Show Backups** and
 **Upload Backup…**.
 
 ## Where backups live
@@ -41,7 +42,7 @@ part of this phase.
 - **Upload:** a folder downloaded with Baron (it contains `manifest.json`).
   - It is sent in 8 MiB parts to a root-only staging area.
   - It is accepted only if every file matches the manifest; otherwise it is discarded.
-  - The upload itself restores nothing.
+  - The upload itself restores nothing. Interrupted uploads are discarded after 24 hours.
 
 ## Restore Backup…
 
@@ -50,6 +51,8 @@ part of this phase.
    credentials**: no root password enters a container. Public and private files are replaced. A backup of another site
    can be used; its file paths are renamed to this site.
 3. `migrate` runs with the site's current image, then the site starts and is checked.
+
+A backup of a site with applications this site does not have is refused.
 
 Everything written after the backup is lost, but it remains in the pre-restore backup, which you can restore to go back.
 

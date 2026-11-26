@@ -669,6 +669,7 @@ export const OP_H_BACKUP_READ = hop({ id: 'helper.backup-read', title: 'Download
 /** Writes only a root-only staging area; nothing is used until backup-upload-finish (approved). Hence no approval per chunk. */
 export const OP_H_BACKUP_UPLOAD = hop({ id: 'helper.backup-upload', title: 'Upload backup chunk (staging)', risk: 'read', params: [P.siteName, P.uploadId, P.backupFile, P.chunk], timeoutMs: 600_000, display: hdisplay('backup-upload'), helper: H('backup-upload', undefined, false, false, true) });
 export const OP_H_BACKUP_UPLOAD_FINISH = hop({ id: 'helper.backup-upload-finish', title: 'Accept uploaded backup', risk: 'change', params: [P.siteName, P.uploadId], timeoutMs: 3_600_000, display: (a) => `sudo -n ${HELPER_PATH} backup-upload-finish ${a[0]} ${a[1]}  (verified against its manifest, then kept as <time>-uploaded)`, helper: H('backup-upload-finish') });
+export const OP_H_BACKUP_DELETE = hop({ id: 'helper.backup-delete', title: 'Delete backup', risk: 'destructive', params: [P.siteName, P.backupId], timeoutMs: 600_000, display: (a) => `sudo -n ${HELPER_PATH} backup-delete ${a[0]} ${a[1]}  (the backup folder is deleted on the server; refused if a rollback needs it)`, helper: H('backup-delete') });
 export const OP_H_SITE_RESTORE = hop({
   id: 'helper.site-restore',
   title: 'Restore site from backup',
@@ -753,7 +754,7 @@ export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
     OP_H_VOLUME_RM, OP_H_EXEC_SHELL, OP_H_BUILD_START, OP_H_BUILD_STATUS, OP_H_BUILD_LOG, OP_H_BUILD_CANCEL, OP_H_BUILDER_PRUNE, OP_H_SITE_LIST, OP_H_SITE_STATUS, OP_H_SITE_LOG, OP_H_SITE_CREATE,
     OP_H_SITE_START, OP_H_SITE_STOP, OP_H_SITE_RESTART, OP_H_SITE_REMOVE, OP_H_PROXY_STATUS, OP_H_SITE_DOMAIN, OP_H_SITE_DOMAIN_REMOVE,
     OP_H_SITE_UPDATE, OP_H_SITE_ROLLBACK, OP_H_SITE_RESIZE, OP_H_IMAGES_UNUSED, OP_H_BACKUP_LIST, OP_H_BACKUP_NOW, OP_H_BACKUP_SCHEDULE,
-    OP_H_BACKUP_VERIFY, OP_H_BACKUP_READ, OP_H_BACKUP_UPLOAD, OP_H_BACKUP_UPLOAD_FINISH, OP_H_SITE_RESTORE,
+    OP_H_BACKUP_VERIFY, OP_H_BACKUP_READ, OP_H_BACKUP_UPLOAD, OP_H_BACKUP_UPLOAD_FINISH, OP_H_SITE_RESTORE, OP_H_BACKUP_DELETE,
     OP_HELPER_PROBE, OP_HELPER_INSTALL, OP_HELPER_REMOVE, OP_BUILDER_RESOLVE_H,
   ].map((o) => [o.id, o]),
 );

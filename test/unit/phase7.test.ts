@@ -1,12 +1,14 @@
 import * as assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promises as fs, mkdtempSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { renderBackups } from '../../src/commands/siteCommands';
-import { HELPER_SOURCE } from '../../src/helper/helperSource.generated';
+import { HELPER_SOURCE, HELPER_VERSION } from '../../src/helper/helperSource.generated';
+import { KNOWN_HELPER_RELEASES } from '../../src/helper/scripts';
 import { CATALOG, checkArgs, helperArgv, OP_H_BACKUP_READ, OP_H_BACKUP_SCHEDULE, OP_H_BACKUP_UPLOAD, OP_H_SITE_RESTORE, OP_H_SITE_UPDATE } from '../../src/ops/catalog';
-import { BackupInfo } from '../../src/sites/model';
+import { BackupInfo, backupProblem } from '../../src/sites/model';
 import { SiteService } from '../../src/sites/SiteService';
 
 const SITE = 'erp.example.com';
@@ -45,6 +47,31 @@ suite('7: backup operations', () => {
     const md = renderBackups(SITE, { schedule: { hour: '02', keepDaily: 7, keepWeekly: 4 }, backups: [b] });
     assert.match(md, /daily at 02:00/);
     assert.match(md, /\| `20261126-020000-scheduled` \| scheduled \| 5 MiB \| frappe 16\.23\.0 \|/);
+  });
+});
+
+suite('7: 0.10.1 fixes', () => {
+  test('a failed backup newer than the last good one is shown; an older failure is not', () => {
+    const base = { schedule: null, backups: [] };
+    assert.match(backupProblem({ ...base, last: { id: 'a', at: '2026-11-26T02:00:00Z', kind: 'scheduled' }, lastError: { at: '2026-11-27T02:00:00Z', message: 'disk full', kind: 'scheduled' } })!, /last scheduled backup FAILED \(2026-11-27 02:00\): disk full/);
+    assert.equal(backupProblem({ ...base, last: { id: 'b', at: '2026-11-28T02:00:00Z', kind: 'scheduled' }, lastError: { at: '2026-11-27T02:00:00Z', message: 'x', kind: 'scheduled' } }), undefined);
+    assert.ok(backupProblem({ ...base, last: null, lastError: { at: 'x', message: 'y', kind: 'manual' } }));
+  });
+
+  test('delete needs the backup id typed; helper keeps the rollback backup and refuses foreign-app restores', async () => {
+    const reqs: Array<{ confirmName: string; impact: { requireTypedConfirmation: boolean } }> = [];
+    const s = new SiteService(
+      { require: () => ({ id: 's1', name: 'vm' }) } as never,
+      { run: async () => ({ code: 0, stdout: '{"ok":true,"backups":[]}', stderr: '' }) } as never,
+      { request: async (r: never) => (reqs.push(r), { id: 'a' }), record: async () => undefined } as never,
+      { assertCanManage: async () => undefined, runChange: async () => ({ code: 0, stdout: '{"ok":true}', stderr: '' }) } as never,
+      { info: () => undefined } as never,
+    );
+    await s.deleteBackup('s1', SITE, { id: BID } as BackupInfo);
+    assert.deepEqual([reqs[0].confirmName, reqs[0].impact.requireTypedConfirmation], [BID, true]);
+    assert.match(HELPER_SOURCE, /needed for Rollback Update/);
+    assert.match(HELPER_SOURCE, /applications this site does not have/);
+    assert.match(HELPER_SOURCE, /interrupted uploads are discarded after 24 hours/);
   });
 });
 
@@ -93,5 +120,31 @@ suite('7: SiteService download / upload', () => {
     assert.deepEqual(Buffer.from(ups[1].stdinData!, 'base64'), db);
     assert.equal(new Set(ups.map((c) => c.args[1])).size, 1, 'one upload id');
     assert.equal(calls.at(-1)?.op, 'helper.backup-upload-finish');
+  });
+});
+
+suite('7: helper upgrade path', () => {
+  test('every helper shipped by an earlier tag is a known release (upgrade shows "outdated", not "integrity failed")', () => {
+    const repo = path.resolve(__dirname, '../../..');
+    let tags: string[] = [];
+    try {
+      tags = execFileSync('git', ['tag', '--list', 'v0.*'], { cwd: repo, encoding: 'utf8' }).trim().split('\n').filter(Boolean);
+    } catch {
+      return; // not a git checkout
+    }
+    const missing: string[] = [];
+    for (const t of tags) {
+      let src: string;
+      try {
+        src = execFileSync('git', ['show', `${t}:helper/baron-helper.py`], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      } catch {
+        continue; // tag before the helper existed
+      }
+      const v = /^VERSION = "([0-9.]+)"$/m.exec(src)![1];
+      if (v !== HELPER_VERSION && KNOWN_HELPER_RELEASES[v] !== sha(Buffer.from(src))) {
+        missing.push(`${t}: helper ${v}`);
+      }
+    }
+    assert.deepEqual(missing, []);
   });
 });

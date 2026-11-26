@@ -7,6 +7,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs, createReadStream, createWriteStream } from 'node:fs';
 import * as path from 'node:path';
 import {
+  OP_H_BACKUP_DELETE,
   OP_H_BACKUP_LIST,
   OP_H_BACKUP_NOW,
   OP_H_BACKUP_READ,
@@ -35,7 +36,7 @@ import {
 import { SafetyGate } from '../ops/safety';
 import { ConnectionManager } from '../transport/ConnectionManager';
 import { CancelToken } from '../transport/ssh/process';
-import { BackupInfo, BackupManifest, BackupSchedule, BaronImage, ProxyStatus, SiteMode, SiteRecord, SiteTier, TIERS } from './model';
+import { BackupInfo, BackupList, BackupManifest, BaronImage, ProxyStatus, SiteMode, SiteRecord, SiteTier, TIERS } from './model';
 
 export interface NewSite {
   site: string;
@@ -390,19 +391,19 @@ export class SiteService {
   }
 
   // ---------------------------------------------------------------- Phase 7: backups
-  private readonly backupCache = new Map<string, { schedule: BackupSchedule | null; backups: BackupInfo[] }>();
+  private readonly backupCache = new Map<string, BackupList>();
 
-  backupsCached(serverId: string, site: string): { schedule: BackupSchedule | null; backups: BackupInfo[] } | undefined {
+  backupsCached(serverId: string, site: string): BackupList | undefined {
     return this.backupCache.get(`${serverId}:${site}`);
   }
 
-  async backups(serverId: string, site: string): Promise<{ schedule: BackupSchedule | null; backups: BackupInfo[] }> {
+  async backups(serverId: string, site: string): Promise<BackupList> {
     const r = await this.connections.run(serverId, OP_H_BACKUP_LIST, [site]);
-    const reply = helperReply(r.stdout) as { ok: boolean; schedule?: BackupSchedule | null; backups?: BackupInfo[]; message?: string } | undefined;
+    const reply = helperReply(r.stdout) as (BackupList & { ok: boolean; message?: string }) | undefined;
     if (!reply?.ok) {
       throw new BaronError('Remote', `Backups unavailable: ${reply?.message ?? `exit ${r.code}`}`);
     }
-    const v = { schedule: reply.schedule ?? null, backups: reply.backups ?? [] };
+    const v: BackupList = { schedule: reply.schedule ?? null, backups: reply.backups ?? [], last: reply.last ?? null, lastError: reply.lastError ?? null };
     this.backupCache.set(`${serverId}:${site}`, v);
     this.emit(serverId);
     return v;
@@ -526,6 +527,13 @@ export class SiteService {
     ]);
     await this.backups(serverId, site).catch(() => undefined);
     return String(reply.backup);
+  }
+
+  async deleteBackup(serverId: string, site: string, b: BackupInfo): Promise<void> {
+    await this.approved(serverId, OP_H_BACKUP_DELETE, [site, b.id], b.id, [
+      `Deletes backup ${b.id} of ${site} (${b.kind}) from the server. This cannot be undone — download it first if you may need it.`,
+    ], true, b.id);
+    await this.backups(serverId, site).catch(() => undefined);
   }
 
   async restore(serverId: string, s: SiteRecord, b: BackupInfo, allowVersionLabel: boolean): Promise<string> {

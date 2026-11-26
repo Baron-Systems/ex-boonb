@@ -62,7 +62,7 @@ import { describeAccess, HelperService } from './helper/HelperService';
 import { BuildService } from './build/BuildService';
 import { SiteService } from './sites/SiteService';
 import { TunnelManager } from './sites/TunnelManager';
-import { backupNow, downloadBackup, newSite, openSite, refreshBackups, refreshSites, removeDomain, removeSite, removeUnusedImages, resizeSite, restoreBackup, rollbackSite, scheduleBackups, setDomain, showBackups, showSiteLog, showSiteStatus, siteAction, updateSite, uploadBackup, verifyBackup } from './commands/siteCommands';
+import { backupNow, deleteBackup, downloadBackup, newSite, openSite, refreshBackups, refreshSites, removeDomain, removeSite, removeUnusedImages, resizeSite, restoreBackup, rollbackSite, scheduleBackups, setDomain, showBackups, showSiteLog, showSiteStatus, siteAction, updateSite, uploadBackup, verifyBackup } from './commands/siteCommands';
 import { ACME_EMAIL_RE } from './sites/model';
 import { BaronError } from './core/errors';
 import { buildImage, cancelBuild, pruneBuilder, showBuildLog, showBuildStatus } from './commands/buildCommands';
@@ -465,6 +465,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     registry.add({ id: 'baron.backups.download', handler: (arg) => downloadBackup(siteDeps, arg) }),
     registry.add({ id: 'baron.backups.upload', handler: (arg) => uploadBackup(siteDeps, arg) }),
     registry.add({ id: 'baron.backups.restore', handler: (arg) => restoreBackup(siteDeps, arg) }),
+    registry.add({ id: 'baron.backups.delete', handler: (arg) => deleteBackup(siteDeps, arg) }),
     registry.add({ id: 'baron.sites.rollback', handler: (arg) => rollbackSite(siteDeps, arg) }),
     registry.add({ id: 'baron.sites.resize', handler: (arg) => resizeSite(siteDeps, arg) }),
     registry.add({ id: 'baron.images.removeUnused', handler: (arg) => removeUnusedImages(siteDeps, (arg as { server?: { id?: string } })?.server?.id ? { serverId: (arg as { server: { id: string } }).server.id } : arg) }),

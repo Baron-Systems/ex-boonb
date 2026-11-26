@@ -25,3 +25,10 @@ Status legend: ☐ open · ☑ done (evidence in the delivery report).
 - Local: helper Python 53, unit 543, integration 40, lint clean.
 - Deviation from the approved plan (stated in the report): the override cannot require "the same commits" — the
   version-number fix is itself a commit; it is frappe-only plus a typed phrase.
+
+## 0.10.1-7 (after the Phase 7 review, 2026-11-26)
+- Delete Backup (typed id; the rollback backup is protected).
+- The last failed backup is shown in the tree.
+- Interrupted uploads are discarded after 24 h.
+- Restores of backups with applications the site lacks are refused (the manifest records `installedApps`).
+- Tests: helper Python 56, unit 545, VM Phase 7 8/8 (incl. delete), vm4d0 14 (helper 1.7.1 sha `b3cfcc60…b04b`).

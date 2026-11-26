@@ -123,3 +123,18 @@ export interface BackupSchedule {
   keepWeekly: number;
   timer: string;
 }
+
+export interface BackupList {
+  schedule: BackupSchedule | null;
+  backups: BackupInfo[];
+  last?: { id: string; at: string; kind: string } | null;
+  lastError?: { at: string; message: string; kind: string } | null;
+}
+
+/** A failed backup that is newer than the last successful one (shown in the tree until a backup succeeds). */
+export function backupProblem(v: BackupList | undefined): string | undefined {
+  if (!v?.lastError) {
+    return undefined;
+  }
+  return !v.last || v.lastError.at > v.last.at ? `last ${v.lastError.kind} backup FAILED (${v.lastError.at.slice(0, 16).replace('T', ' ')}): ${v.lastError.message}` : undefined;
+}

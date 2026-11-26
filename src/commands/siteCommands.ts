@@ -593,3 +593,13 @@ export async function refreshBackups(d: SiteCommandDeps, arg: unknown): Promise<
   const s = await siteOf(d, serverId, a, 'Backups — site');
   await d.sites.backups(serverId, s.site);
 }
+
+export async function deleteBackup(d: SiteCommandDeps, arg: unknown): Promise<string> {
+  const a = args(arg);
+  const serverId = await serverOf(d, a, 'Delete Backup — server');
+  const s = await siteOf(d, serverId, a, 'Delete Backup — site');
+  const b = await backupOf(d, serverId, s.site, a, 'Delete Backup — backup');
+  await d.sites.deleteBackup(serverId, s.site, b);
+  d.prompter().info(`Backup ${b.id} deleted.`);
+  return b.id;
+}
