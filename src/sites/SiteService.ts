@@ -10,6 +10,9 @@ import {
   OP_H_BACKUP_DELETE,
   OP_H_BACKUP_LIST,
   OP_H_SITE_APPLOGS,
+  OP_H_SITE_TUNNEL,
+  OP_H_TUNNEL_DOWN,
+  OP_H_TUNNEL_UP,
   OP_H_BACKUP_NOW,
   OP_H_BACKUP_READ,
   OP_H_BACKUP_SCHEDULE,
@@ -279,6 +282,71 @@ export class SiteService {
       throw new BaronError('Remote', `The domain was not set: ${reply?.message ?? r.stdout.trim().split('\n').pop()}`);
     }
     return String(reply.url);
+  }
+
+  /** Cloudflare Tunnel connector up (token on stdin; nothing restarts when the token is unchanged). */
+  async tunnelUp(serverId: string, token: string, registry: string): Promise<void> {
+    const server = this.store.require(serverId);
+    await this.helper.assertCanManage(serverId);
+    const req = {
+      server, op: OP_H_TUNNEL_UP, args: [registry], target: 'Cloudflare Tunnel connector', confirmName: server.name,
+      impact: {
+        level: 'isolated' as const,
+        blockers: [],
+        effects: [
+          'Starts (or keeps) the container baron-tunnel (cloudflared, pinned image). It connects OUT to Cloudflare; no port is opened on the server.',
+          'The tunnel token is stored root-only on the server (needed to reconnect after a reboot). It is never shown or logged.',
+        ],
+        affectedGroups: [],
+        requireTypedConfirmation: false,
+      },
+    };
+    const approval = await this.gate.request(req);
+    const r = await this.helper.runChange(serverId, OP_H_TUNNEL_UP, [registry], approval, { secretStdin: JSON.stringify({ token }) });
+    const reply = helperReply(r.stdout);
+    await this.gate.record(req, r.code === 0 && reply?.ok ? 'succeeded' : 'failed', String(reply?.message ?? reply?.tunnel ?? ''));
+    if (r.code !== 0 || !reply?.ok) {
+      throw new BaronError('Remote', `The tunnel connector did not start: ${reply?.message ?? r.stdout.trim().split('\n').pop()}`);
+    }
+  }
+
+  /** The tunnel connector joins the site network; returns the upstream for the ingress rule. */
+  async siteTunnel(serverId: string, site: string): Promise<string> {
+    const server = this.store.require(serverId);
+    await this.helper.assertCanManage(serverId);
+    const req = {
+      server, op: OP_H_SITE_TUNNEL, args: [site], target: `domain ${site} (Cloudflare Tunnel)`, confirmName: site,
+      impact: {
+        level: 'isolated' as const,
+        blockers: [],
+        effects: [`https://${site} is served through Cloudflare Tunnel (HTTPS by Cloudflare).`, 'The tunnel connector joins this site\'s network only. Frappe host_name becomes the https URL.'],
+        affectedGroups: [],
+        requireTypedConfirmation: false,
+      },
+    };
+    const approval = await this.gate.request(req);
+    const r = await this.helper.runChange(serverId, OP_H_SITE_TUNNEL, [site], approval);
+    const reply = helperReply(r.stdout);
+    await this.gate.record(req, r.code === 0 && reply?.ok ? 'succeeded' : 'failed', String(reply?.upstream ?? reply?.message ?? ''));
+    if (r.code !== 0 || !reply?.ok) {
+      throw new BaronError('Remote', `The site was not published through the tunnel: ${reply?.message ?? r.stdout.trim().split('\n').pop()}`);
+    }
+    return String(reply.upstream);
+  }
+
+  async tunnelDown(serverId: string): Promise<void> {
+    const server = this.store.require(serverId);
+    await this.helper.assertCanManage(serverId);
+    const req = {
+      server, op: OP_H_TUNNEL_DOWN, args: [], target: 'Cloudflare Tunnel connector', confirmName: server.name,
+      impact: { level: 'isolated' as const, blockers: [], effects: ['Stops and removes baron-tunnel and deletes its token from the server. Refused while a site still uses it.'], affectedGroups: [], requireTypedConfirmation: false },
+    };
+    const approval = await this.gate.request(req);
+    const r = await this.helper.runChange(serverId, OP_H_TUNNEL_DOWN, [], approval);
+    await this.gate.record(req, r.code === 0 ? 'succeeded' : 'failed', `rc ${r.code}`);
+    if (r.code !== 0) {
+      throw new BaronError('Remote', `The tunnel connector was not removed: ${helperReply(r.stdout)?.message ?? r.stdout.trim().split('\n').pop()}`);
+    }
   }
 
   async removeDomain(serverId: string, site: string): Promise<void> {

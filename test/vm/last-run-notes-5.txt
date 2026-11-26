@@ -4,12 +4,14 @@ setup: image baron/frappe:d3a436a38518; sites erp.example.com (erpnext) and shop
 
 2 Let's Encrypt + public DNS of erp.example.com: - `erp.example.com`: points to nothing (no A/AAAA record) — needs an A record → 192.168.122.15
 
-3 erp.example.com: https ping {"message":"pong"} (issuer Caddy Local Authority - ECC Intermediate); http → 308 https://erp.example.com/login; www → 301 https://erp.example.com/app?x=1; css 200; socket.io ok; logged in as {"message":"Administrator"}; listening 0.0.0.0:443, 0.0.0.0:80, [::]:443, [::]:80; tunnel still http://127.0.0.1:42877
+3 erp.example.com: https ping {"message":"pong"} (issuer Caddy Local Authority - ECC Intermediate); http → 308 https://erp.example.com/login; www → 301 https://erp.example.com/app?x=1; css 200; socket.io ok; logged in as {"message":"Administrator"}; listening 0.0.0.0:443, 0.0.0.0:80, [::]:443, [::]:80; tunnel still http://127.0.0.1:44301
 
-4 routing: erp.example.com apps frappe+erpnext, shop.example.com apps frappe; proxy networks baron-erp-example-com_site, baron-proxy_default, baron-shop-example-com_site; certificates erp.example.com until Nov 26 07:56:04 2026 GMT; shop.example.com until Nov 26 07:56:16 2026 GMT
+4 routing: erp.example.com apps frappe+erpnext, shop.example.com apps frappe; proxy networks baron-erp-example-com_site, baron-proxy_default, baron-shop-example-com_site; certificates erp.example.com until Nov 27 05:32:44 2026 GMT; shop.example.com until Nov 27 05:32:59 2026 GMT
 
-5 shop.example.com domain removed → https refused (write EPROTO 3143916480768:error:10000438:SSL routines:OPENS); erp.example.com still pong; Open Site → http://127.0.0.1:42435
+5 shop.example.com domain removed → https refused (write EPROTO 17746836243072:error:10000438:SSL routines:OPEN); erp.example.com still pong; Open Site → http://127.0.0.1:40005
 
 6 reboot → https://erp.example.com {"message":"pong"}
 
 7 erp.example.com removed with its data → proxy site files 0, proxy running 1, networks baron-proxy_default
+
+8 Cloudflare fake: conflicts A/AAAA replaced after typed name; A shop.example.com → 203.0.113.10 (DNS only, Baron comment); https ok; Remove Domain deleted only Baron's record; token not in the audit log

@@ -75,7 +75,7 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 - **Limits.** Reads time out after 30 s, changes after 120 s, streams after 12 h at most. Output is capped at 16 MiB.
 - **Exit codes.** 0 ok · 64 invalid request · 65 policy refusal · 69 Docker unavailable · 70 internal/integrity · 75 busy.
 
-## Allowed operations (47 + 3 internal)
+## Allowed operations (50 + 3 internal)
 
 ### Read — 18
 
@@ -128,6 +128,9 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `monitor` | read | `[--certs]` | `/proc` + `statvfs` on the host; `ps -aq`, `container inspect` (state, restarts, OOM, limits; environment dropped), `stats --no-stream`; site states; with `--certs` the served certificates (`openssl s_client`) | – |
 | `site-logs` | read | `<site>` `<lines 1–99999>` `[--service <svc>]` `[--since <t>]` `[--follow]` | `compose -p baron-<slug> logs --timestamps --no-color --tail <n> [--since] [--follow] [svc]` | services from a fixed list; follow ends when the client goes away |
 | `site-applog` | read | `<site>` `[--file bench/<x>.log\|site/<x>.log]` `[--lines <n>]` | none (files read from the volume mountpoints): list, or the last lines (≤ 4 MiB) | every path component opened with `O_NOFOLLOW`; regular files only |
+| `tunnel-up` | change | `<registry>`; **stdin** `{"token"}` | writes `/var/lib/baron/tunnel/token.env` (0600, dir 0700) and the template compose (cloudflared, pinned digest, read-only, `cap_drop: ALL`, no ports), `compose up -d`; the container re-joins the networks of tunnel sites | token grammar checked; unchanged token + running → nothing restarted |
+| `site-tunnel` | change | `<site>` | `network connect <site net> baron-tunnel`, nginx config refreshed, `host_name https://<site>`; domain recorded `via: tunnel` | site ready, no other domain, connector running |
+| `tunnel-down` | change | – | `compose down` of the connector, token file deleted | refused while a site uses the tunnel |
 | `site-resize` | change | `<site>` `<tier>` | compose re-rendered with the new limits/workers, `up -d` (restored on failure) | memory check for the larger size |
 | `site-domain-remove` | change | `<site>` | site file removed, `caddy reload`, `network disconnect`, `host_name` cleared | the site has a domain |
 | `site-remove` | destructive | `<site>` `[--delete-data]` | backup (`frappe backup --with-files`, copied to `/var/lib/baron/backups/<slug>/<UTC time>`), `compose down [-v]`; with `--delete-data` also `DROP DATABASE`/`DROP USER` in the shared MariaDB | the backup must succeed or nothing is removed |
@@ -182,8 +185,8 @@ A shell is refused (exit 65, with the reason) in a container that:
 
 | Someone has | Result |
 |---|---|
-| SSH access to `baron` (a developer) | the 47 fixed operations, each confirmed in their extension; no root, no `docker run`, no privileged/host shells |
-| Shell as `baron` without the extension | the same 47 operations by calling the helper directly — nothing more (no confirmation dialog, but still audited on the server) |
+| SSH access to `baron` (a developer) | the 50 fixed operations, each confirmed in their extension; no root, no `docker run`, no privileged/host shells |
+| Shell as `baron` without the extension | the same 50 operations by calling the helper directly — nothing more (no confirmation dialog, but still audited on the server) |
 | Write access to a repository used in a profile | its code runs only inside BuildKit build containers, on the restricted build network (below) — never on the host |
 | Root on the server | out of scope |
 | Tampered helper / config / sudoers / group / docker-config | detected on connect (sha256, owners, modes, symlinks, `sudo -n -l`, groups, socket mode) → read-only, never auto-repaired; the helper itself refuses to run; "Install Baron Helper" (sudo password) rewrites Baron's files |

@@ -6,7 +6,9 @@ import { TokenSource } from '../docker/DockerService';
 import { ProfileService } from '../profiles/ProfileService';
 import { certificateLabel, checkSiteName, SiteMode, SiteRecord, SiteTier, TIERS } from '../sites/model';
 import { NewSite, SiteService } from '../sites/SiteService';
-import { checkDns, explainDns, Resolver, systemResolver } from '../sites/dnsCheck';
+import { checkDns, explainDns, publicResolver, Resolver, systemResolver } from '../sites/dnsCheck';
+import { CF_COMMENT_PREFIX, CloudflareClient, CfZone, describePlan, isPublicIp, planRecords } from '../dns/cloudflare';
+import * as https from 'node:https';
 import * as path from 'node:path';
 import { existsSync } from 'node:fs';
 import type { BackupInfo } from '../sites/model';
@@ -31,6 +33,14 @@ export interface SiteCommandDeps {
   resolver?: Resolver;
   docker: { refresh(serverId: string): Promise<unknown>; removeImage(serverId: string, imageId: string): Promise<void> };
   localBackupDir: () => string;
+  /** Cloudflare client when a token is stored (Connect Cloudflare…), else undefined */
+  cloudflare?: () => Promise<CloudflareClient | undefined>;
+  /** registers a secret with the log redactor (the tunnel token) */
+  addSecret?: (v: string) => void;
+  /** tests: replaces the https reachability check */
+  httpsPing?: (site: string) => Promise<boolean>;
+  /** tests: how long to wait for DNS / the certificate (ms) */
+  waitMs?: { dns: number; cert: number; every: number };
 }
 
 interface SiteArgs {
@@ -279,11 +289,24 @@ export async function setDomain(d: SiteCommandDeps, arg: unknown): Promise<strin
     throw new BaronError('Validation', `${s.site} is ${s.state}; a domain needs a ready site.`);
   }
   const p = d.prompter();
+  const cf = await cloudflareFor(d, s.site);
+  type How = 'grey' | 'orange' | 'tunnel' | 'manual';
+  const how: How = cf
+    ? required(await p.pick<How>([
+      { label: 'Cloudflare DNS — DNS only (grey cloud)', description: `zone ${cf.zone.name}`, detail: 'Records → this server; Caddy + Let\'s Encrypt on ports 80/443. For servers with a public IP. Recommended.', value: 'grey' },
+      { label: 'Cloudflare DNS — Proxied (orange cloud)', description: 'hides the server address', detail: 'Like DNS only, switched to Proxied once the certificate is issued. Needs SSL/TLS "Full (strict)".', value: 'orange' },
+      { label: 'Cloudflare Tunnel — no open ports', description: 'behind NAT / no public IP', detail: 'The server connects out to Cloudflare; HTTPS by Cloudflare. No router or firewall change.', value: 'tunnel' },
+      { label: 'I manage DNS myself', value: 'manual' },
+    ], { title: `Set Domain — ${s.site}: how is the site reached?` }))
+    : 'manual';
+  if (how === 'tunnel') {
+    return tunnelDomain(d, cf!.client, cf!.zone, serverId, s.site);
+  }
   const www = required(await p.pick<boolean>([
     { label: `Only ${s.site}`, value: false },
     { label: `${s.site} and www.${s.site}`, description: 'www redirects to the main domain', value: true },
   ], { title: `Set Domain — ${s.site}: names` }));
-  const tls = required(await p.pick<'auto' | 'internal'>([
+  const tls: 'auto' | 'internal' = how === 'orange' ? 'auto' : required(await p.pick<'auto' | 'internal'>([
     { label: "Let's Encrypt (recommended)", description: 'public certificate, renewed automatically', detail: 'The names must point to this server in public DNS.', value: 'auto' },
     { label: 'Internal certificate', description: 'tests / private networks', detail: 'Issued by the proxy itself; browsers show a warning until its root is trusted.', value: 'internal' },
   ], { title: `Set Domain — ${s.site}: certificate` }));
@@ -292,14 +315,27 @@ export async function setDomain(d: SiteCommandDeps, arg: unknown): Promise<strin
     throw new BaronError('Validation', `Ports needed for HTTPS are in use on the server: ${status.portsBusy.map((b) => `${b.port} by ${b.by.join(', ')}`).join('; ')}. Baron never stops other services — free the ports first.`);
   }
   const names = www ? [s.site, `www.${s.site}`] : [s.site];
+  const server = d.servers.require(serverId);
+  const sshAddrs = await (d.resolver ?? systemResolver)(server.host).catch(() => [] as string[]);
+  const serverAddrs = [...new Set([...status.addresses, ...sshAddrs, ...(/^[0-9.]+$|:/.test(server.host) ? [server.host] : [])])];
+  const proxied = how === 'orange';
+  if (cf && how !== 'manual') {
+    // behind NAT the typed public address is this server's too (the DNS check below compares against it)
+    serverAddrs.push(...(await applyCloudflare(d, cf.client, cf.zone, s.site, names, serverAddrs.filter(isPublicIp))).filter((a) => !serverAddrs.includes(a)));
+  }
   if (tls === 'auto') {
-    const server = d.servers.require(serverId);
-    const sshAddrs = await (d.resolver ?? systemResolver)(server.host).catch(() => [] as string[]);
-    const serverAddrs = [...new Set([...status.addresses, ...sshAddrs, ...(/^[0-9.]+$|:/.test(server.host) ? [server.host] : [])])];
-    const res = await checkDns(names, serverAddrs, d.resolver ?? systemResolver);
+    const wait = d.waitMs ?? { dns: 180_000, cert: 300_000, every: 5000 };
+    // records just created: ask public resolvers (the local cache may still hold the old answer) and give them time
+    const viaCf = !!cf && how !== 'manual';
+    const resolve = viaCf ? (d.resolver ?? publicResolver) : (d.resolver ?? systemResolver);
+    let res = await checkDns(names, serverAddrs, resolve);
+    for (const start = Date.now(); viaCf && res.some((r) => !r.ok) && Date.now() - start < wait.dns; ) {
+      await new Promise((r) => setTimeout(r, wait.every));
+      res = await checkDns(names, serverAddrs, resolve);
+    }
     if (res.some((r) => !r.ok)) {
       await d.docs.show(`DNS — ${s.site}`, explainDns(res, serverAddrs));
-      throw new BaronError('Validation', `DNS for ${res.filter((r) => !r.ok).map((r) => r.name).join(', ')} does not point to this server yet (details in the editor). Nothing was changed.`);
+      throw new BaronError('Validation', `DNS for ${res.filter((r) => !r.ok).map((r) => r.name).join(', ')} does not point to this server yet (details in the editor). Nothing was changed on the server.`);
     }
   }
   if (status.ufw?.active && !(status.ufw.allows80 && status.ufw.allows443)) {
@@ -307,6 +343,9 @@ export async function setDomain(d: SiteCommandDeps, arg: unknown): Promise<strin
   }
   const url = await d.sites.setDomain(serverId, s.site, { www, tls, email: d.acmeEmail(), registry: d.build.effectiveSources().imageRegistry });
   await d.sites.list(serverId).catch(() => undefined);
+  if (cf && proxied) {
+    await switchToProxied(d, cf.client, cf.zone, serverId, s.site, names);
+  }
   p.info(`${s.site} is served at ${url}${www ? ` (www.${s.site} redirects)` : ''}.${tls === 'auto' ? ' The certificate is requested now; the first visit may take a few seconds.' : ''}`);
   return url;
 }
@@ -320,7 +359,219 @@ export async function removeDomain(d: SiteCommandDeps, arg: unknown): Promise<vo
   }
   await d.sites.removeDomain(serverId, s.site);
   await d.sites.list(serverId).catch(() => undefined);
+  const cf = await cloudflareFor(d, s.site);
+  if (cf && s.domain?.via === 'tunnel') {
+    await dropTunnelRoute(d, cf.client, cf.zone, serverId, s.site);
+  }
+  if (cf) {
+    const names = [s.site, `www.${s.site}`];
+    const ours = (await Promise.all(names.map((n) => cf.client.records(cf.zone.id, n)))).flat().filter((r) => r.comment === CF_COMMENT_PREFIX + s.site);
+    if (ours.length && (await d.prompter().confirm(`Also delete the ${ours.length} Cloudflare DNS record(s) Baron created for ${s.site}?`, ours.map((r) => `${r.type} ${r.name} → ${r.content}`).join('\n'), 'Delete DNS records'))) {
+      for (const r of ours) {
+        await cf.client.remove(cf.zone.id, r.id);
+      }
+    }
+  }
   d.prompter().info(`${s.site} no longer has a public domain; Open Site uses the SSH tunnel again.`);
+}
+
+/** The Cloudflare zone of a site name, when a token is stored and covers it. */
+async function cloudflareFor(d: SiteCommandDeps, site: string): Promise<{ client: CloudflareClient; zone: CfZone } | undefined> {
+  const client = await d.cloudflare?.();
+  if (!client) {
+    return undefined;
+  }
+  const zone = await client.findZone(site);
+  return zone ? { client, zone } : undefined;
+}
+
+/** Plan → shown in the editor → confirmed (conflicts: typed site name) → applied as DNS only, marked with a comment. */
+async function applyCloudflare(d: SiteCommandDeps, cf: CloudflareClient, zone: CfZone, site: string, names: string[], publicTargets: string[]): Promise<string[]> {
+  let targets = publicTargets;
+  if (!targets.length) {
+    // behind NAT (cloud instances, floating IPs) the public address is not on any interface: ask for it
+    const ip = required(await d.prompter().input({
+      title: 'Cloudflare DNS — public IP address of the server',
+      prompt: 'The server shows only private addresses. Enter the public IPv4 (or IPv6) address that reaches it.',
+      validate: (v) => (isPublicIp(v.trim()) ? undefined : 'A public IPv4 or IPv6 address'),
+    })).trim();
+    targets = [ip];
+  }
+  const existing = (await Promise.all(names.map((n) => cf.records(zone.id, n)))).flat();
+  const plan = planRecords(names, existing, targets);
+  await d.docs.show(`Cloudflare DNS — ${site}`, describePlan(zone, plan, false));
+  const proxiedKeep = plan.keep.filter((r) => r.proxied);
+  if (!plan.create.length && !plan.conflicts.length && !proxiedKeep.length) {
+    return targets;
+  }
+  const p = d.prompter();
+  if (!(await p.confirm(`Change Cloudflare DNS for ${site}?`, `Create ${plan.create.length} record(s)${plan.conflicts.length ? `, replace ${plan.conflicts.length} conflicting record(s)` : ''}${proxiedKeep.length ? `, set ${proxiedKeep.length} proxied record(s) to DNS only until the certificate is issued` : ''} in zone ${zone.name} (details in the editor).`, 'Change DNS'))) {
+    throw new BaronError('Cancelled', 'DNS not changed.');
+  }
+  if (plan.conflicts.length) {
+    required(await p.input({ title: `Type ${site} to replace the conflicting records`, prompt: plan.conflicts.map((r) => `${r.type} ${r.name} → ${r.content}`).join(', '), validate: (v) => (v === site ? undefined : `Type ${site}`) }));
+    for (const r of plan.conflicts) {
+      await cf.remove(zone.id, r.id);
+    }
+  }
+  for (const r of plan.create) {
+    await cf.create(zone.id, { ...r, proxied: false, comment: CF_COMMENT_PREFIX + site });
+  }
+  for (const r of proxiedKeep) {
+    await cf.update(zone.id, r.id, { type: r.type, name: r.name, content: r.content, proxied: false, comment: r.comment ?? CF_COMMENT_PREFIX + site });
+  }
+  return targets;
+}
+
+function tunnelName(d: SiteCommandDeps, serverId: string): string {
+  const n = d.servers.require(serverId).name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'server';
+  return `baron-${n}-${serverId.replace(/[^a-z0-9]/gi, '').slice(0, 8).toLowerCase()}`;
+}
+
+/**
+ * Cloudflare Tunnel: one tunnel per server (found or created in the zone's account), connector on the server (token on
+ * stdin), the connector joins the site network, ingress rule site → its frontend, proxied CNAME → <tunnel>.cfargotunnel.com.
+ */
+async function tunnelDomain(d: SiteCommandDeps, cf: CloudflareClient, zone: CfZone, serverId: string, site: string): Promise<string> {
+  if (!zone.accountId) {
+    throw new BaronError('Remote', `Cloudflare did not report the account of ${zone.name}; Cloudflare Tunnel needs it.`);
+  }
+  const acc = zone.accountId;
+  const p = d.prompter();
+  const name = tunnelName(d, serverId);
+  const existingTunnel = await cf.findTunnel(acc, name);
+  const target = existingTunnel ? `${existingTunnel.id}.cfargotunnel.com` : '<new tunnel>.cfargotunnel.com';
+  const records = await cf.records(zone.id, site);
+  const conflicts = records.filter((r) => !(r.type === 'CNAME' && r.content === target));
+  await d.docs.show(`Cloudflare Tunnel — ${site}`, [
+    `# Cloudflare Tunnel — ${site}`,
+    '',
+    `- Tunnel \`${name}\` in your Cloudflare account (${existingTunnel ? 'existing, shared by this server\'s sites' : 'created now'}).`,
+    '- On the server: the container `baron-tunnel` (cloudflared) connects OUT to Cloudflare. No port is opened; the router is not changed.',
+    `- Cloudflare: route \`${site}\` → this site's frontend; DNS \`CNAME ${site} → ${target}\` (proxied, comment \`${CF_COMMENT_PREFIX}${site}\`).`,
+    '- HTTPS is provided by Cloudflare.',
+    '',
+    '## Conflicting records on this name (replaced only if you type the site name)',
+    ...(conflicts.length ? conflicts.map((r) => `- \`${r.type} ${r.name} → ${r.content}\``) : ['- none']),
+    '',
+  ].join('\n'));
+  if (!(await p.confirm(`Publish ${site} through Cloudflare Tunnel?`, `Tunnel ${name}; ${conflicts.length ? `${conflicts.length} conflicting record(s) replaced; ` : ''}details in the editor.`, 'Publish'))) {
+    throw new BaronError('Cancelled', 'Nothing was changed.');
+  }
+  if (conflicts.length) {
+    required(await p.input({ title: `Type ${site} to replace the conflicting records`, prompt: conflicts.map((r) => `${r.type} ${r.name} → ${r.content}`).join(', '), validate: (v) => (v === site ? undefined : `Type ${site}`) }));
+  }
+  let tunnel: { id: string; name: string };
+  let token: string;
+  try {
+    tunnel = existingTunnel ?? (await cf.createTunnel(acc, name));
+    token = await cf.tunnelToken(acc, tunnel.id);
+  } catch (e) {
+    if (e instanceof BaronError && e.kind === 'Auth') {
+      throw new BaronError('Auth', `${e.message} — the Cloudflare token needs "Account → Cloudflare Tunnel → Edit" (Account Resources: your account). Nothing was changed.`);
+    }
+    throw e;
+  }
+  d.addSecret?.(token);
+  let upstream: string;
+  try {
+    await d.sites.tunnelUp(serverId, token, d.build.effectiveSources().imageRegistry);
+    upstream = await d.sites.siteTunnel(serverId, site);
+  } catch (e) {
+    if (!existingTunnel) {
+      // a tunnel created just now is not left behind in the Cloudflare account
+      await cf.deleteTunnel(acc, tunnel.id).catch(() => undefined);
+    }
+    throw e;
+  }
+  const rules = (await cf.ingress(acc, tunnel.id)).filter((r) => r.hostname !== site);
+  await cf.setIngress(acc, tunnel.id, [...rules, { hostname: site, service: upstream }]);
+  for (const r of conflicts) {
+    await cf.remove(zone.id, r.id);
+  }
+  const cname = `${tunnel.id}.cfargotunnel.com`;
+  if (!records.some((r) => r.type === 'CNAME' && r.content === cname)) {
+    await cf.create(zone.id, { type: 'CNAME', name: site, content: cname, proxied: true, comment: CF_COMMENT_PREFIX + site });
+  }
+  await d.sites.list(serverId).catch(() => undefined);
+  const wait = d.waitMs ?? { dns: 180_000, cert: 300_000, every: 5000 };
+  const start = Date.now();
+  let ok = false;
+  while (!ok && Date.now() - start < wait.dns) {
+    ok = await (d.httpsPing ?? httpsPing)(site).catch(() => false);
+    if (!ok) {
+      await new Promise((r) => setTimeout(r, wait.every));
+    }
+  }
+  p.info(ok ? `${site} is served at https://${site} through Cloudflare Tunnel.` : `${site} is published through Cloudflare Tunnel; it may take a few minutes until https://${site} answers.`);
+  return `https://${site}`;
+}
+
+/** https://<site>/api/method/ping answers pong (reachable from this computer through Cloudflare). */
+function httpsPing(site: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const req = https.get(`https://${site}/api/method/ping`, { timeout: 15_000 }, (res) => {
+      let t = '';
+      res.on('data', (c) => (t += c));
+      res.on('end', () => resolve(/pong/.test(t)));
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => req.destroy());
+  });
+}
+
+/** Remove Domain of a tunnel site: its ingress rule goes; the last site also offers to remove the tunnel and connector. */
+async function dropTunnelRoute(d: SiteCommandDeps, cf: CloudflareClient, zone: CfZone, serverId: string, site: string): Promise<void> {
+  if (!zone.accountId) {
+    return;
+  }
+  const tunnel = await cf.findTunnel(zone.accountId, tunnelName(d, serverId));
+  if (!tunnel) {
+    return;
+  }
+  const rules = (await cf.ingress(zone.accountId, tunnel.id)).filter((r) => r.hostname !== site);
+  await cf.setIngress(zone.accountId, tunnel.id, rules);
+  if (!rules.length && (await d.prompter().confirm(`No site uses the tunnel ${tunnel.name} any more. Remove it?`, 'Stops and removes baron-tunnel on the server (its token is deleted there) and deletes the tunnel in Cloudflare.', 'Remove tunnel'))) {
+    await d.sites.tunnelDown(serverId);
+    await cf.deleteTunnel(zone.accountId, tunnel.id);
+  }
+}
+
+/** After the certificate is issued: Baron's records → proxied, only when Cloudflare checks the origin certificate. */
+async function switchToProxied(d: SiteCommandDeps, cf: CloudflareClient, zone: CfZone, serverId: string, site: string, names: string[]): Promise<void> {
+  const p = d.prompter();
+  let mode: string;
+  try {
+    mode = await cf.sslMode(zone.id);
+  } catch (e) {
+    // the domain already works (DNS only): never fail the whole command here
+    p.warn(`Could not read the SSL/TLS mode of ${zone.name} (${e instanceof Error ? e.message : String(e)}) — the token needs "Zone → Zone Settings → Read". The records stay DNS only.`);
+    return;
+  }
+  if (mode !== 'strict' && mode !== 'full') {
+    p.warn(`Cloudflare SSL/TLS mode of ${zone.name} is "${mode}"; proxying would break HTTPS (redirect loop). The records stay DNS only — set "Full (strict)" in Cloudflare, then run Set Domain again.`);
+    return;
+  }
+  const wait = d.waitMs ?? { dns: 180_000, cert: 300_000, every: 5000 };
+  const issued = async () => {
+    const c = (await d.sites.proxyStatus(serverId)).domains.find((x) => x.site === site)?.certificate;
+    return !!c?.notAfter && !/Caddy Local Authority/.test(c.issuer ?? '');
+  };
+  for (const start = Date.now(); !(await issued().catch(() => false)); ) {
+    if (Date.now() - start > wait.cert) {
+      p.warn(`The certificate for ${site} is not issued yet; the records stay DNS only. Run Set Domain again later to switch to Proxied.`);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, wait.every));
+  }
+  for (const n of names) {
+    for (const r of (await cf.records(zone.id, n)).filter((x) => x.comment === CF_COMMENT_PREFIX + site && !x.proxied)) {
+      await cf.update(zone.id, r.id, { type: r.type, name: r.name, content: r.content, proxied: true, comment: CF_COMMENT_PREFIX + site });
+    }
+  }
+  if (mode === 'full') {
+    p.warn(`Cloudflare SSL/TLS mode of ${zone.name} is "Full": it works, but "Full (strict)" also verifies the server's certificate. Recommended.`);
+  }
 }
 
 async function followJob(d: SiteCommandDeps, serverId: string, site: string, what: string): Promise<SiteRecord> {
@@ -602,4 +853,24 @@ export async function deleteBackup(d: SiteCommandDeps, arg: unknown): Promise<st
   await d.sites.deleteBackup(serverId, s.site, b);
   d.prompter().info(`Backup ${b.id} deleted.`);
   return b.id;
+}
+
+/** Connect Cloudflare…: the API token is checked, then kept in SecretStorage on this computer only. */
+export async function connectCloudflare(d: { prompter: () => Prompter; secrets: { setGlobal(k: string, v: string): Promise<void> }; client: (token: string) => CloudflareClient }, arg?: unknown): Promise<string[]> {
+  const given = (arg as { token?: string } | undefined)?.token;
+  const token = given ?? required(await d.prompter().input({
+    title: 'Connect Cloudflare — API token',
+    prompt: 'Custom token with Zone → DNS → Edit, Zone → Zone → Read, Zone → Zone Settings → Read, limited to your zones. Stored in the OS keychain on this computer only.',
+    password: true,
+    validate: (v) => (/^[A-Za-z0-9_-]{20,200}$/.test(v.trim()) ? undefined : 'Paste the API token (not the Global API Key).'),
+  })).trim();
+  const c = d.client(token);
+  await c.verify();
+  const zones = (await c.zones()).map((z) => z.name);
+  if (!zones.length) {
+    throw new BaronError('Validation', 'The token is valid but sees no active zone. Give it access to your domains (Zone Resources).');
+  }
+  await d.secrets.setGlobal('baron.cloudflare.apiToken', token);
+  d.prompter().info(`Cloudflare connected: ${zones.join(', ')}. Set Domain now offers to create the DNS records.`);
+  return zones;
 }

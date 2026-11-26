@@ -37,6 +37,9 @@ export class CommandRegistry {
     return this.ids;
   }
 
+  /** The last command failures (redacted), newest last — shown to the user as notifications; kept for tests. */
+  readonly recentErrors: string[] = [];
+
   add(spec: CommandSpec): { dispose(): unknown } {
     if (this.ids.includes(spec.id)) {
       throw new BaronError('Internal', `Command ${spec.id} registered twice.`);
@@ -58,6 +61,8 @@ export class CommandRegistry {
         return undefined;
       }
       const msg = userMessage(err);
+      this.recentErrors.push(`${spec.id}: ${this.logger.redactor.redact(msg)}`);
+      this.recentErrors.splice(0, Math.max(0, this.recentErrors.length - 50));
       const level = err instanceof BaronError && err.kind === 'Validation' ? 'warn' : 'error';
       this.logger[level](`command ${spec.id} failed: ${msg}`, err);
       // Do not await: a non-modal notification only resolves when dismissed, which would hang the command.

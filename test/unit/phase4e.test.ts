@@ -27,7 +27,7 @@ suite('4e: site names, operations and templates', () => {
     assert.equal(SITE_NAME_RE.source, `^${py}$`, 'extension and helper use the same grammar');
   });
 
-  test('site operations: catalogued, validated, risk levels; only site-create takes stdin', () => {
+  test('site operations: catalogued, validated, risk levels; site-create and tunnel-up take secret stdin', () => {
     const args = [SITE, 'ab12cd34ef56', 'economy', 'small', 'erpnext', 'docker.io/library'];
     assert.equal(checkArgs(OP_H_SITE_CREATE, args), undefined);
     for (const [i, v] of [[0, 'Erp.example.com'], [1, 'ab12'], [2, 'shared'], [3, 'huge'], [4, 'erpnext;id'], [4, 'Erp'], [5, 'https://docker.io']] as const) {
@@ -38,7 +38,7 @@ suite('4e: site names, operations and templates', () => {
     assert.equal(OP_H_SITE_CREATE.risk, 'change');
     assert.equal(OP_H_SITE_REMOVE.risk, 'destructive');
     assert.equal(OP_H_SITE_CREATE.helper!.secretStdin, true);
-    assert.deepEqual([...CATALOG.values()].filter((o) => o.helper?.secretStdin).map((o) => o.id), ['helper.site-create']);
+    assert.deepEqual([...CATALOG.values()].filter((o) => o.helper?.secretStdin).map((o) => o.id), ['helper.site-create', 'helper.tunnel-up'], 'secrets on stdin: the Administrator password and the tunnel token (0.11.0) only');
     assert.equal(remoteCommand(OP_H_SITE_CREATE, args), `sudo -n /opt/baron/bin/baron-helper 'site-create' ${args.map((x) => `'${x}'`).join(' ')}`);
     assert.doesNotMatch(remoteCommand(OP_H_SITE_CREATE, args), /assword/);
     assert.deepEqual(helperArgv(OP_H_SITE_REMOVE.helper!, [SITE, '1']), [SITE, '--delete-data']);

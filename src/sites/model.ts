@@ -40,7 +40,7 @@ export interface SiteRecord {
   unitActive?: boolean;
   services?: SiteService[];
   /** Phase 5: public domain served by the Baron proxy (Caddy). */
-  domain?: { name: string; www: boolean; tls: 'auto' | 'internal'; since: string } | null;
+  domain?: { name: string; www: boolean; tls: 'auto' | 'internal' | 'cloudflare'; since: string; via?: 'tunnel' } | null;
   /** Phase 6: image being updated to; what a rollback would return to; app versions of the last update. */
   target?: string | null;
   previous?: { hash12: string; backup: string; at: string } | null;
@@ -53,11 +53,12 @@ export interface SiteRecord {
 
 export interface ProxyStatus {
   proxy: { exists: boolean; running: boolean };
+  tunnel?: { exists: boolean; running: boolean };
   portsBusy: Array<{ port: number; by: string[] }>;
   ufw: { active: boolean; allows80: boolean; allows443: boolean } | null;
   /** The server's own (global) addresses. */
   addresses: string[];
-  domains: Array<{ site: string; name: string; www: boolean; tls: 'auto' | 'internal'; certificate?: { issuer: string | null; notAfter: string | null } }>;
+  domains: Array<{ site: string; name: string; www: boolean; tls: 'auto' | 'internal' | 'cloudflare'; via?: 'tunnel'; certificate?: { issuer: string | null; notAfter: string | null } }>;
 }
 
 /** gunicorn workers and the memory estimate per size (MiB), the same values the helper checks against. */

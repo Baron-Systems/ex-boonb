@@ -1,0 +1,11 @@
+setup: server 192.168.88.73, image 5ef36078d82f, site baron-test.mby-solution.vip
+
+1 zones visible to the token: mby-solution.vip
+
+2 tunnel: https://baron-test.mby-solution.vip → ping {"message":"pong"} via "cloudflare", issuer Google Trust Services WE1; /login 200; connector true baron-baron-test-mby-solution-vip_site baron-tunnel_default; prompts 4
+
+3 removed: connector containers 0, token files 0
+
+4 skipped: ports 80/443 are not reachable from the internet on this network (set BARON_REAL_PORTS_OPEN=1 when they are)
+
+5 cleanup: pre-remove backup /var/lib/baron/backups/baron-test-mby-solution-vip/20261126-150132-pre-remove; site deleted; server left: (no access to docker as this user — expected)

@@ -1353,3 +1353,100 @@ class TestMonitoring(TestSites):
         self.assertEqual(rc, 65)
         for bad in ("../../etc/shadow", "bench/../x.log", "bench/frappe.txt", "other/frappe.log", "bench/Frappe.log"):
             self.assertEqual(self.h.run("site-applog", "erp.example.com", "--file", bad)[0], 64, bad)
+
+
+class TestTunnel(TestSites):
+    """0.11.0: Cloudflare Tunnel connector (token on stdin only), sites published through it, removal rules."""
+
+    TOKEN = "eyJhIjoiYWNjb3VudCIsInQiOiJ0dW5uZWwiLCJzIjoic2VjcmV0LXZhbHVlLWZvci10ZXN0cyJ9"
+
+    def test_tunnel_up_token_only_on_stdin_root_file_pinned_image(self):
+        rc, out, _ = self.h.run("tunnel-up", SITE_SOURCES, stdin=json.dumps({"token": self.TOKEN}).encode())
+        self.assertEqual(rc, 0, out)
+        d = os.path.join(self.h.root, "var/lib/baron/tunnel")
+        env = os.path.join(d, "token.env")
+        self.assertEqual(open(env).read(), "TUNNEL_TOKEN=%s\n" % self.TOKEN)
+        self.assertEqual(stat.S_IMODE(os.stat(env).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700)
+        compose = open(os.path.join(d, "compose.yaml")).read()
+        self.assertRegex(compose, r"image: .*cloudflared@sha256:")
+        pulled = json.load(open(self.h.state)).get("pulled", [])
+        self.assertTrue(any(re.fullmatch(r"docker\.io/cloudflare/cloudflared:[0-9.]+", x) for x in pulled), pulled)
+        self.assertFalse(any("library/cloudflare" in x for x in pulled), "not inside library/")
+        for want in ("read_only: true", "cap_drop: [ALL]", "no-new-privileges:true", "env_file: [./token.env]", "--no-autoupdate"):
+            self.assertIn(want, compose)
+        self.assertNotIn("ports:", compose, "no port is opened")
+        self.assertNotIn(self.TOKEN, open(self.h.log).read(), "never on a docker command line")
+        self.assertNotIn(self.TOKEN, self.h.audit_raw())
+        # same token again: nothing restarted
+        rc, out, _ = self.h.run("tunnel-up", SITE_SOURCES, stdin=json.dumps({"token": self.TOKEN}).encode())
+        self.assertFalse(json.loads(out)["changed"])
+        for bad in (b"", b"{}", json.dumps({"token": "short"}).encode(), json.dumps({"token": "x y" * 40}).encode()):
+            self.assertEqual(self.h.run("tunnel-up", SITE_SOURCES, stdin=bad)[0], 64, bad)
+
+    def test_site_through_the_tunnel_then_removed(self):
+        h = self.image()
+        self.assertEqual(self.create("erp.example.com", h)[0], 0)
+        self.assertEqual(self.h.run("site-tunnel", "erp.example.com")[0], 65, "refused while no connector runs")
+        self.assertEqual(self.h.run("tunnel-up", SITE_SOURCES, stdin=json.dumps({"token": self.TOKEN}).encode())[0], 0)
+        self.h.clear_calls()
+        rc, out, err = self.h.run("site-tunnel", "erp.example.com")
+        self.assertEqual(rc, 0, out + err)
+        r = json.loads(out)
+        self.assertEqual((r["via"], r["upstream"]), ("tunnel", "http://baron-erp-example-com-frontend-1:8080"))
+        self.assertIn(["network", "connect", "baron-erp-example-com_site", "baron-tunnel"], self.h.docker_calls())
+        st = json.loads(self.h.run("site-status", "erp.example.com")[1])
+        self.assertEqual((st["domain"]["via"], st["domain"]["tls"]), ("tunnel", "cloudflare"))
+        self.assertEqual(self.h.run("site-tunnel", "erp.example.com")[0], 65, "already has a domain")
+        ps = json.loads(self.h.run("proxy-status")[1])
+        self.assertEqual(ps["tunnel"], {"exists": True, "running": True})
+        self.assertNotIn("certificate", ps["domains"][0], "no openssl probe for tunnel domains")
+        rc, out, _ = self.h.run("tunnel-down")
+        self.assertEqual(rc, 65)
+        self.assertIn("erp.example.com", out)
+        self.h.clear_calls()
+        self.assertEqual(self.h.run("site-domain-remove", "erp.example.com")[0], 0)
+        self.assertIn(["network", "disconnect", "-f", "baron-erp-example-com_site", "baron-tunnel"], self.h.docker_calls())
+        self.assertEqual(self.h.run("tunnel-down")[0], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.h.root, "var/lib/baron/tunnel/token.env")))
+
+
+class TestHyphenatedSite(TestBackups):
+    """0.11.0 fix (found on a real server): Frappe keeps hyphens in backup file names (baron-test_example_com-…)."""
+
+    def test_backup_and_remove_of_a_site_name_with_hyphens(self):
+        h1, _ = self.two_images()
+        self.set_fake(withFiles=True, backupSlug="my-shop_example_com")
+        self.assertEqual(self.create("my-shop.example.com", h1)[0], 0)
+        rc, out, err = self.h.run("backup-now", "my-shop.example.com", timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        b = json.loads(self.h.run("backup-list", "my-shop.example.com")[1])["backups"]
+        self.assertEqual(sorted(f.split("-", 1)[1] for f in b[0]["files"]), sorted([
+            "my-shop_example_com-database.sql.gz", "my-shop_example_com-files.tar", "my-shop_example_com-private-files.tar",
+            "my-shop_example_com-site_config_backup.json"]))
+        self.assertTrue(json.loads(self.h.run("backup-verify", "my-shop.example.com", b[0]["id"])[1])["intact"])
+        rc, out, _ = self.h.run("site-remove", "my-shop.example.com", "--delete-data", timeout=120)
+        self.assertEqual(rc, 0, out)
+
+
+class TestPullFailureLeavesNothing(Base):
+    """0.11.0 fix (found on a real server): a failed image pull left an EMPTY compose file, so every later attempt failed."""
+
+    def test_failed_pull_then_retry(self):
+        tok = json.dumps({"token": TestTunnel.TOKEN}).encode()
+        with open(self.h.state) as f:
+            st = json.load(f)
+        st["pullFail"] = ["cloudflared"]
+        with open(self.h.state, "w") as f:
+            json.dump(st, f)
+        rc, out, _ = self.h.run("tunnel-up", "docker.io/library", stdin=tok)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("could not pull", out)
+        compose = os.path.join(self.h.root, "var/lib/baron/tunnel/compose.yaml")
+        self.assertFalse(os.path.exists(compose), "no empty file left behind")
+        st["pullFail"] = []
+        with open(self.h.state, "w") as f:
+            json.dump(st, f)
+        rc, out, _ = self.h.run("tunnel-up", "docker.io/library", stdin=tok)
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(open(compose).read(), r"cloudflared@sha256:")

@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { BaronApi } from '../../src/extension';
 import type { SiteRecord } from '../../src/sites/model';
+import { CF_FAKE_TOKEN, fakeCloudflareServer } from '../fakes/cloudflare';
 import { Answer, ScriptedPrompter } from './scripted';
 
 /**
@@ -249,5 +250,38 @@ interface Reply { status: number; headers: http.IncomingHttpHeaders; text: strin
     assert.deepEqual(left, ['0', '1']);
     assert.deepEqual(proxyNets(), ['baron-proxy_default']);
     notes.push(`7 ${ERP} removed with its data → proxy site files ${left[0]}, proxy running ${left[1]}, networks ${proxyNets().join(', ')}`);
+  });
+
+  test('8 Cloudflare (fake API): connect, records planned and created (conflicts only with the typed name), removed with the domain', async () => {
+    const cf = await fakeCloudflareServer([{ id: 'z1', name: 'example.com' }], [
+      { id: 'old-a', type: 'A', name: SHOP, content: '198.51.100.9', proxied: false },
+      { id: 'old-aaaa', type: 'AAAA', name: SHOP, content: '2a01:4f8::99', proxied: false },
+      { id: 'other', type: 'A', name: 'mail.example.com', content: '198.51.100.20', proxied: false },
+    ]);
+    process.env.BARON_CLOUDFLARE_API = cf.url;
+    try {
+      api.setPrompter(new ScriptedPrompter([]));
+      assert.deepEqual(await vscode.commands.executeCommand('baron.cloudflare.connect', { token: CF_FAKE_TOKEN }), ['example.com']);
+      // the VM has only private addresses → the public IP is asked for (NAT / cloud instances)
+      const p = new ScriptedPrompter([{ pick: 'grey' }, { pick: false }, { pick: 'internal' }, '203.0.113.10', true, SHOP, true]);
+      api.setPrompter(p);
+      await vscode.commands.executeCommand('baron.sites.setDomain', { serverId: sid, site: SHOP });
+      assert.equal(p.remaining, 0, p.asked.join(' | '));
+      const shop = cf.records.filter((r) => r.name === SHOP);
+      assert.deepEqual(shop.map((r) => [r.type, r.content, r.proxied, r.comment]), [['A', '203.0.113.10', false, `baron-server-manager:${SHOP}`]]);
+      assert.ok(cf.records.some((r) => r.id === 'other'), 'other records untouched');
+      await until(async () => /pong/.test((await req('https', SHOP, '/api/method/ping')).text), 120_000, 'shop https', 2000);
+      api.setPrompter(new ScriptedPrompter([true, true]));
+      await vscode.commands.executeCommand('baron.sites.removeDomain', { serverId: sid, site: SHOP });
+      assert.deepEqual(cf.records.map((r) => r.id), ['other'], 'only Baron\'s records are deleted');
+      const audit = await fs.readFile(api.audit.path, 'utf8').catch(() => '');
+      assert.ok(!audit.includes(CF_FAKE_TOKEN), 'the token is never logged');
+      api.setPrompter(new ScriptedPrompter([true]));
+      assert.equal(await vscode.commands.executeCommand('baron.cloudflare.disconnect'), true);
+      notes.push(`8 Cloudflare fake: conflicts A/AAAA replaced after typed name; A ${SHOP} → 203.0.113.10 (DNS only, Baron comment); https ok; Remove Domain deleted only Baron's record; token not in the audit log`);
+    } finally {
+      delete process.env.BARON_CLOUDFLARE_API;
+      await cf.close();
+    }
   });
 });

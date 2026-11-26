@@ -58,6 +58,27 @@ export class Secrets {
     await this.backend.delete(Secrets.key(serverId, kind));
   }
 
+  /** Account-wide secrets (not tied to one server). */
+  static readonly CLOUDFLARE_TOKEN = 'baron.cloudflare.apiToken';
+
+  async getGlobal(key: typeof Secrets.CLOUDFLARE_TOKEN): Promise<string | undefined> {
+    const v = await this.backend.get(key);
+    this.redactor.addSecret(v);
+    return v;
+  }
+
+  async setGlobal(key: typeof Secrets.CLOUDFLARE_TOKEN, value: string): Promise<void> {
+    if (!value) {
+      throw new BaronError('Validation', 'Secret value must not be empty.');
+    }
+    this.redactor.addSecret(value);
+    await this.backend.store(key, value);
+  }
+
+  async deleteGlobal(key: typeof Secrets.CLOUDFLARE_TOKEN): Promise<void> {
+    await this.backend.delete(key);
+  }
+
   /** Remove every secret belonging to a server (used when the server is removed). */
   async deleteAllForServer(serverId: string): Promise<void> {
     for (const kind of SERVER_SECRET_KINDS) {

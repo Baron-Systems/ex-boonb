@@ -62,7 +62,7 @@ import { describeAccess, HelperService } from './helper/HelperService';
 import { BuildService } from './build/BuildService';
 import { SiteService } from './sites/SiteService';
 import { TunnelManager } from './sites/TunnelManager';
-import { backupNow, deleteBackup, downloadBackup, newSite, openSite, refreshBackups, refreshSites, removeDomain, removeSite, removeUnusedImages, resizeSite, restoreBackup, rollbackSite, scheduleBackups, setDomain, showBackups, showSiteLog, showSiteStatus, siteAction, updateSite, uploadBackup, verifyBackup } from './commands/siteCommands';
+import { connectCloudflare, backupNow, deleteBackup, downloadBackup, newSite, openSite, refreshBackups, refreshSites, removeDomain, removeSite, removeUnusedImages, resizeSite, restoreBackup, rollbackSite, scheduleBackups, setDomain, showBackups, showSiteLog, showSiteStatus, siteAction, updateSite, uploadBackup, verifyBackup } from './commands/siteCommands';
 import { ACME_EMAIL_RE } from './sites/model';
 import { BaronError } from './core/errors';
 import { buildImage, cancelBuild, pruneBuilder, showBuildLog, showBuildStatus } from './commands/buildCommands';
@@ -75,6 +75,7 @@ import { runProcess } from './transport/ssh/process';
 import { Prompter, VsCodePrompter } from './ui/prompter';
 import { ActiveServer, AlertStatus } from './ui/statusBar';
 import { MonitorService } from './monitor/MonitorService';
+import { CF_API, CloudflareClient } from './dns/cloudflare';
 import { MonitorPanel } from './ui/webview/MonitorPanel';
 import { frappeLogs, MonitorCommandDeps, openMonitor, showAlerts, siteLogs } from './commands/monitorCommands';
 import { BaronTreeProvider } from './ui/tree/BaronTreeProvider';
@@ -113,6 +114,7 @@ export interface BaronApi {
   monitor: MonitorService;
   alertStatus: AlertStatus;
   monitorPanel: (serverId: string) => MonitorPanel | undefined;
+  commandErrors: () => readonly string[];
   commandIds: readonly string[];
   setPrompter(p: Prompter | undefined): void;
 }
@@ -416,12 +418,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     syncKnownHosts: () => connections.syncKnownHosts(),
   };
   const monitorDeps: MonitorCommandDeps = { servers: store, sites, monitor, logs, prompter, openPanel: openMonitorPanel };
+  // tests may point the client at a fake API (test mode only)
+  const cfClient = (token: string) => new CloudflareClient(token, testMode && process.env.BARON_CLOUDFLARE_API ? process.env.BARON_CLOUDFLARE_API : CF_API);
   const siteDeps = {
     servers: store, profiles, build, sites, tunnels, docs, prompter, output: siteOutput,
     syncKnownHosts: () => connections.syncKnownHosts(),
     openExternal: async (url: string) => vscode.env.openExternal(vscode.Uri.parse(url)),
     docker,
     localBackupDir: () => settings().localBackupDir,
+    addSecret: (v: string) => redactor.addSecret(v),
+    cloudflare: async () => {
+      const token = await secrets.getGlobal(Secrets.CLOUDFLARE_TOKEN);
+      return token ? cfClient(token) : undefined;
+    },
     acmeEmail: () => {
       const v = (vscode.workspace.getConfiguration('baron').get<string>('acme.email') ?? '').trim();
       if (!ACME_EMAIL_RE.test(v)) {
@@ -499,6 +508,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     registry.add({ id: 'baron.backups.upload', handler: (arg) => uploadBackup(siteDeps, arg) }),
     registry.add({ id: 'baron.backups.restore', handler: (arg) => restoreBackup(siteDeps, arg) }),
     registry.add({ id: 'baron.backups.delete', handler: (arg) => deleteBackup(siteDeps, arg) }),
+    registry.add({ id: 'baron.cloudflare.connect', handler: (arg) => connectCloudflare({ prompter, secrets, client: cfClient }, arg) }),
+    registry.add({
+      id: 'baron.cloudflare.disconnect',
+      handler: async () => {
+        if (!(await secrets.getGlobal(Secrets.CLOUDFLARE_TOKEN))) {
+          prompter().info('Cloudflare is not connected.');
+          return false;
+        }
+        if (!(await prompter().confirm('Disconnect Cloudflare?', 'The API token is deleted from this computer. DNS records and sites are not changed.', 'Disconnect'))) {
+          return false;
+        }
+        await secrets.deleteGlobal(Secrets.CLOUDFLARE_TOKEN);
+        prompter().info('Cloudflare disconnected; the token was deleted from this computer.');
+        return true;
+      },
+    }),
     registry.add({ id: 'baron.monitor.open', handler: (arg) => openMonitor(monitorDeps, arg) }),
     registry.add({ id: 'baron.monitor.alerts', handler: () => showAlerts(monitorDeps) }),
     registry.add({ id: 'baron.sites.logs', handler: (arg) => siteLogs(monitorDeps, arg) }),
@@ -670,6 +695,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     monitor,
     alertStatus,
     monitorPanel: (id: string) => MonitorPanel.get(id),
+    commandErrors: () => registry.recentErrors,
     commandIds: registry.registeredIds,
     setPrompter: (p) => {
       prompterOverride = p;

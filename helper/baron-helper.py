@@ -1519,7 +1519,11 @@ def _image_apps(h):
 
 
 def _pin(registry, image, log):
-    """Pull <registry>/<image> and return its repo digest (compose then uses the digest, never a moving tag)."""
+    """Pull <registry>/<image> and return its repo digest (compose then uses the digest, never a moving tag).
+    <registry> points at the official images (docker.io/library or a mirror of it); an image of another namespace
+    (cloudflare/cloudflared) lives next to "library", not inside it."""
+    if "/" in image.split(":", 1)[0] and registry.endswith("/library"):
+        registry = registry[: -len("/library")]
     ref = "%s/%s" % (registry, image)
     if _run_logged(log, [DOCKER, "pull", "-q", ref], DOCKER_ENV, 900) != 0:
         raise Refused("pull", EX_INTERNAL, "could not pull " + ref)
@@ -1891,15 +1895,29 @@ def _create_site_db(container, root_pw):
     return name, pw
 
 
+def _write_once(path, render, mode=0o644):
+    """Write a generated file unless a non-empty one exists. The content (which may pull and pin an image) is produced
+    BEFORE the file is created, and the file appears atomically: a failed pull never leaves an empty file behind."""
+    try:
+        if os.path.getsize(path) > 0:
+            return
+    except OSError:
+        pass
+    text = render()
+    tmp = path + ".tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode), "w") as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    os.rename(tmp, path)
+
+
 def _ensure_shared_db(registry, log):
     os.makedirs(MARIADB_DIR + "/secrets", mode=0o700, exist_ok=True)
     pw = MARIADB_DIR + "/secrets/root_password"
     if not os.path.exists(pw):
         with os.fdopen(os.open(pw, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w") as f:
             f.write(_secret())
-    if not os.path.exists(MARIADB_DIR + "/compose.yaml"):
-        with open(MARIADB_DIR + "/compose.yaml", "w") as f:
-            f.write(SHARED_DB_COMPOSE.format(mariadb=_pin(registry, MARIADB_IMAGE, log)))
+    _write_once(MARIADB_DIR + "/compose.yaml", lambda: SHARED_DB_COMPOSE.format(mariadb=_pin(registry, MARIADB_IMAGE, log)))
     if _run_logged(log, [DOCKER, "compose", "-p", "baron-mariadb", "-f", MARIADB_DIR + "/compose.yaml", "--project-directory", MARIADB_DIR,
                          "up", "-d"], DOCKER_ENV, 600) != 0:
         raise Refused("db", EX_INTERNAL, "could not start the shared MariaDB")
@@ -2225,9 +2243,7 @@ def _ensure_proxy(registry, email, log):
     if busy:
         raise Refused("ports", EX_POLICY, "ports needed for HTTPS are in use: %s. Baron never stops other services; free the ports "
                       "(or move that service) and try again" % "; ".join("%d by %s" % (b["port"], ", ".join(b["by"])) for b in busy))
-    if not os.path.exists(PROXY_DIR + "/compose.yaml"):
-        with open(PROXY_DIR + "/compose.yaml", "w") as f:
-            f.write(PROXY_COMPOSE.format(caddy=_pin(registry, CADDY_IMAGE, log)))
+    _write_once(PROXY_DIR + "/compose.yaml", lambda: PROXY_COMPOSE.format(caddy=_pin(registry, CADDY_IMAGE, log)))
     rc, o, e = docker(["compose", "-p", "baron-proxy", "-f", PROXY_DIR + "/compose.yaml", "--project-directory", PROXY_DIR, "up", "-d"], 600)
     if rc != 0:
         raise Refused("proxy", EX_INTERNAL, "could not start the proxy: " + (o + e).decode("utf-8", "replace")[-300:])
@@ -2303,6 +2319,9 @@ def v_site_domain(cfg, uid, pos, opts, audit):
 
 
 def _drop_domain(doc):
+    if (doc.get("domain") or {}).get("via") == "tunnel":
+        docker(["network", "disconnect", "-f", doc["project"] + "_site", "baron-tunnel"], CHANGE_TIMEOUT)
+        return
     path = "%s/caddy/sites/%s.caddy" % (PROXY_DIR, doc["slug"])
     if os.path.exists(path):
         os.unlink(path)
@@ -2349,7 +2368,7 @@ def v_proxy_status(cfg, uid, pos, opts, audit):
             doc = _read_json("%s/%s/site.json" % (SITES_ROOT, slug))
             if isinstance(doc, dict) and doc.get("domain"):
                 d = dict(doc["domain"], site=doc["site"])
-                if running:
+                if running and d.get("via") != "tunnel":
                     d["certificate"] = _certificate(doc["site"])
                 domains.append(d)
     addrs = []
@@ -2362,7 +2381,8 @@ def v_proxy_status(cfg, uid, pos, opts, audit):
         addrs.sort(key=lambda a: ":" in a)  # IPv4 first
     else:
         addrs = json.loads(os.environ.get("BARON_HELPER_TEST_OWN", "[]"))
-    out({"ok": True, "proxy": {"exists": _proxy_exists(), "running": running}, "portsBusy": [] if running else _ports_busy(),
+    out({"ok": True, "proxy": {"exists": _proxy_exists(), "running": running}, "tunnel": {"exists": _tunnel_exists(), "running": _tunnel_running()},
+         "portsBusy": [] if running else _ports_busy(),
          "ufw": _ufw(), "addresses": addrs, "domains": domains})
 
 
@@ -2671,7 +2691,7 @@ BACKUP_KINDS = ("manual", "scheduled", "pre-update", "pre-remove", "pre-restore"
 
 RE.update({
     "backup": re.compile(r"[0-9]{8}-[0-9]{6}-(manual|scheduled|pre-update|pre-remove|pre-restore|uploaded)"),
-    "bfile": re.compile(r"[0-9]{8}_[0-9]{6}-[a-z0-9_]{1,80}-(database\.sql\.gz|files\.tar|private-files\.tar|site_config_backup\.json)|manifest\.json"),
+    "bfile": re.compile(r"[0-9]{8}_[0-9]{6}-[a-z0-9_-]{1,80}-(database\.sql\.gz|files\.tar|private-files\.tar|site_config_backup\.json)|manifest\.json"),
     "upload": re.compile(r"[0-9a-f]{16}"),
     "chunk": re.compile(r"[0-9]{1,6}"),
     "hour": re.compile(r"[01][0-9]|2[0-3]|off"),
@@ -3324,10 +3344,11 @@ def v_monitor(cfg, uid, pos, opts, audit):
                 continue
             s = {k: doc.get(k) for k in ("site", "state", "mode", "tier", "message", "lastBackup", "lastBackupError", "backupSchedule", "createdAt")}
             s["domain"] = (doc.get("domain") or {}).get("name") if isinstance(doc.get("domain"), dict) else None
+            s["domainVia"] = (doc.get("domain") or {}).get("via", "proxy") if s["domain"] else None
             s["newestBackup"] = _newest_backup(doc)
             if doc.get("tier") in TIERS and doc.get("mode") in ("economy", "isolated"):
                 s["estimate"] = _site_estimate(doc["mode"], doc["tier"])
-            if s["domain"] and proxy_running:
+            if s["domain"] and proxy_running and s["domainVia"] != "tunnel":
                 s["certificate"] = _certificate(doc["site"])
             sites.append(s)
     out({"ok": True, "at": _now_iso(), "host": _host(), "containers": _containers(), "sites": sites})
@@ -3438,6 +3459,155 @@ def v_site_applog(cfg, uid, pos, opts, audit):
     return 0
 
 
+# ---------------------------------------------------------------- 0.11.0: Cloudflare Tunnel (servers without public reachability)
+# One cloudflared container per server ("baron-tunnel"), started from the helper's template with a pinned image. It dials
+# OUT to Cloudflare; no port is opened. Like the proxy, it joins only the networks of the sites published through it and
+# reaches each site's own frontend. The tunnel token arrives on stdin and is kept in a root-only env file (needed to
+# reconnect after a reboot); it is never on a command line or in a log. Ingress rules and DNS live in Cloudflare and are
+# managed by the extension through the Cloudflare API from the user's computer.
+TUNNEL_DIR = ROOT + "/var/lib/baron/tunnel"
+TUNNEL = "baron-tunnel"
+CLOUDFLARED_IMAGE = "cloudflare/cloudflared:2026.11.2"
+
+VERBS.update({
+    "tunnel-up": ("change", ["registry"], {}),  # stdin: {"token": …}
+    "tunnel-down": ("change", [], {}),  # stops an UNUSED connector: no data is lost, the tunnel can be set up again
+    "site-tunnel": ("change", ["site"], {}),
+})
+
+TUNNEL_COMPOSE = r'''# Rendered by baron-helper — Cloudflare Tunnel connector for site domains. Do not edit.
+name: baron-tunnel
+services:
+  cloudflared:
+    image: {image}
+    container_name: baron-tunnel
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run"]
+    env_file: [./token.env]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    labels:
+      com.baronsystems.managed: "true"
+      com.baronsystems.role: "tunnel"
+'''
+
+
+def _tunnel_exists():
+    rc, _, _ = docker(["container", "inspect", "--format", "{{.Id}}", TUNNEL], READ_TIMEOUT)
+    return rc == 0
+
+
+def _tunnel_running():
+    rc, o, _ = docker(["container", "inspect", "--format", "{{.State.Running}}", TUNNEL], READ_TIMEOUT)
+    return rc == 0 and o.decode().strip() == "true"
+
+
+def _read_tunnel_token():
+    data = b""
+    while len(data) < 8192:
+        r, _, _ = select.select([0], [], [], 10.0)
+        if not r:
+            break
+        chunk = os.read(0, 8192)
+        if not chunk:
+            break
+        data += chunk
+    try:
+        tok = json.loads(data.decode()).get("token")
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        tok = None
+    if not isinstance(tok, str) or not re.fullmatch(r"[A-Za-z0-9+/=_-]{50,4000}", tok):
+        raise Refused("bad-argument", EX_USAGE, "the tunnel token (sent on stdin) is missing or malformed")
+    return tok
+
+
+def _tunnel_sites():
+    out_ = []
+    if os.path.isdir(SITES_ROOT):
+        for slug in sorted(os.listdir(SITES_ROOT)):
+            doc = _read_json("%s/%s/site.json" % (SITES_ROOT, slug))
+            if isinstance(doc, dict) and isinstance(doc.get("domain"), dict) and doc["domain"].get("via") == "tunnel":
+                out_.append(doc)
+    return out_
+
+
+def v_tunnel_up(cfg, uid, pos, opts, audit):
+    registry = pos[0]
+    problem = registry_host_problem(registry)
+    if problem:
+        raise Refused("policy", EX_POLICY, "image registry: " + problem)
+    token = _read_tunnel_token()
+    with _Lock(SITES_ROOT + "/.lock"):
+        os.makedirs(TUNNEL_DIR, mode=0o700, exist_ok=True)
+        os.chmod(TUNNEL_DIR, 0o700)
+        env = TUNNEL_DIR + "/token.env"
+        new = "TUNNEL_TOKEN=%s\n" % token
+        same = os.path.exists(env) and open(env).read() == new
+        fd = os.open(env + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, new.encode())
+        finally:
+            os.close(fd)
+        os.rename(env + ".tmp", env)
+        log = os.fdopen(os.open(TUNNEL_DIR + "/tunnel.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600), "a", buffering=1)
+        try:
+            _write_once(TUNNEL_DIR + "/compose.yaml", lambda: TUNNEL_COMPOSE.format(image=_pin(registry, CLOUDFLARED_IMAGE, log)))
+        finally:
+            log.close()
+        if same and _tunnel_running():
+            out({"ok": True, "tunnel": "running", "changed": False})
+            return 0
+        rc, o, e = docker(["compose", "-p", "baron-tunnel", "-f", TUNNEL_DIR + "/compose.yaml", "--project-directory", TUNNEL_DIR,
+                           "up", "-d", "--force-recreate"], 600)
+        if rc != 0:
+            raise Refused("tunnel", EX_INTERNAL, "could not start the tunnel connector: " + (o + e).decode("utf-8", "replace")[-300:])
+        for doc in _tunnel_sites():  # a recreated container must join the site networks again
+            docker(["network", "connect", doc["project"] + "_site", TUNNEL], CHANGE_TIMEOUT)
+    out({"ok": True, "tunnel": "running", "changed": True})
+
+
+def v_site_tunnel(cfg, uid, pos, opts, audit):
+    """Publish a ready site through the tunnel: the connector joins the site network; host_name = https://<site>."""
+    site = pos[0]
+    audit.set(site=site)
+    with _Lock(SITES_ROOT + "/.lock"):
+        doc = _site_ready(site)
+        if doc.get("state") != "ready":
+            raise Refused("policy", EX_POLICY, "the site is %s; a domain needs a ready site" % doc.get("state"))
+        if doc.get("domain"):
+            raise Refused("policy", EX_POLICY, "the site already has a domain; remove it first")
+        if not _tunnel_running():
+            raise Refused("policy", EX_POLICY, "the tunnel connector is not running (tunnel-up first)")
+        rc, o, e = docker(["network", "connect", doc["project"] + "_site", TUNNEL], CHANGE_TIMEOUT)
+        if rc != 0 and b"already exists" not in o + e:
+            raise Refused("network", EX_INTERNAL, "could not connect the tunnel to the site network")
+        _rewrite_nginx(doc)
+        rc, o, e = _set_host_name(doc, "https://" + site)
+        if rc != 0:
+            docker(["network", "disconnect", "-f", doc["project"] + "_site", TUNNEL], CHANGE_TIMEOUT)
+            raise Refused("site", EX_INTERNAL, "host_name could not be set: " + (o + e).decode("utf-8", "replace")[-200:])
+        _set_site(site, domain={"name": site, "www": False, "tls": "cloudflare", "via": "tunnel", "since": _now_iso()})
+    out({"ok": True, "site": site, "domain": site, "via": "tunnel", "upstream": "http://%s-frontend-1:8080" % doc["project"],
+         "url": "https://" + site})
+
+
+def v_tunnel_down(cfg, uid, pos, opts, audit):
+    with _Lock(SITES_ROOT + "/.lock"):
+        users = [d["site"] for d in _tunnel_sites()]
+        if users:
+            raise Refused("policy", EX_POLICY, "sites still use the tunnel: " + ", ".join(users))
+        if os.path.exists(TUNNEL_DIR + "/compose.yaml"):
+            docker(["compose", "-p", "baron-tunnel", "-f", TUNNEL_DIR + "/compose.yaml", "--project-directory", TUNNEL_DIR, "down"], 300)
+        for f in ("token.env", "token.env.tmp"):
+            try:
+                os.unlink(TUNNEL_DIR + "/" + f)
+            except FileNotFoundError:
+                pass
+    out({"ok": True, "tunnel": "removed"})
+
+
 HANDLERS = {
     "version": v_version,
     "docker-info": v_docker_info,
@@ -3489,6 +3659,9 @@ HANDLERS = {
     "monitor": v_monitor,
     "site-logs": v_site_logs,
     "site-applog": v_site_applog,
+    "tunnel-up": v_tunnel_up,
+    "tunnel-down": v_tunnel_down,
+    "site-tunnel": v_site_tunnel,
 }
 
 

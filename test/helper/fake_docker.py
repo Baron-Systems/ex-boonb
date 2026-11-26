@@ -43,6 +43,8 @@ if argv[:2] == ["ps", "-aq"]:
     done("".join(i + "\n" for i in C))
 if argv[:2] == ["ps", "-a"]:
     done("".join(json.dumps({"ID": i, "Names": d["Name"].lstrip("/")}) + "\n" for i, d in C.items()))
+if argv[:2] == ["container", "inspect"] and argv[-1] == "baron-tunnel":
+    done("true\n" if state.get("tunnel") else "", 0 if state.get("tunnel") else 1)
 if argv[:2] == ["container", "inspect"] and argv[-1] not in ("baron-proxy", "baron-mariadb"):
     ids = argv[3:]
     docs = [C[i] for i in ids if i in C]
@@ -59,6 +61,8 @@ def save():
 built = state.setdefault("built", {})
 # ---- Phase 4e: sites (compose projects, shared MariaDB, pulls)
 sites_state = state.setdefault("compose", {})
+if argv[:1] == ["pull"] and any(x in argv[-1] for x in state.get("pullFail", [])):
+    done("Error response from daemon: pull access denied\n", 1)
 if argv[:1] == ["pull"]:
     state.setdefault("pulled", []).append(argv[-1])
     save()
@@ -91,6 +95,10 @@ if argv[:1] == ["compose"]:
         state["sharedDb"] = True
     if proj == "baron-proxy" and rest[:2] == ["up", "-d"]:
         state["proxy"] = True
+    if proj == "baron-tunnel" and rest[:2] == ["up", "-d"]:
+        state["tunnel"] = state.get("tunnel", 0) + 1
+    if proj == "baron-tunnel" and rest[:1] == ["down"]:
+        state["tunnel"] = 0
     if rest[:1] == ["logs"]:
         save()
         done("backend-1  | 2026-11-26T10:00:00Z booted\n")
@@ -171,8 +179,9 @@ if argv[:1] == ["run"] and "--entrypoint" in argv and argv[argv.index("--entrypo
             ti.size = len(data)
             t.addfile(ti, io.BytesIO(data))
         stamp = "20261125_00000%d" % n
-        add(stamp + "-site-database.sql.gz", gzip.compress(b"CREATE TABLE t (x int);\n"))
-        add(stamp + "-site-site_config_backup.json", b'{"db_name": "_0123456789abcdef"}')
+        slug = state.get("backupSlug", "site")  # Frappe: dots → underscores, hyphens kept
+        add(stamp + "-%s-database.sql.gz" % slug, gzip.compress(b"CREATE TABLE t (x int);\n"))
+        add(stamp + "-%s-site_config_backup.json" % slug, b'{"db_name": "_0123456789abcdef"}')
         if state.get("withFiles"):
             for kind in ("files", "private-files"):
                 inner = io.BytesIO()
@@ -180,7 +189,7 @@ if argv[:1] == ["run"] and "--entrypoint" in argv and argv[argv.index("--entrypo
                     ti = tarfile.TarInfo("./erp.example.com/%s/x.txt" % ("public/files" if kind == "files" else "private/files"))
                     ti.size = 1
                     it.addfile(ti, io.BytesIO(b"x"))
-                add("%s-site-%s.tar" % (stamp, kind), inner.getvalue())
+                add("%s-%s-%s.tar" % (stamp, slug, kind), inner.getvalue())
     sys.stdout.buffer.write(buf.getvalue())
     sys.exit(0)
 if argv[:1] == ["run"] and "--entrypoint" in argv and argv[argv.index("--entrypoint") + 1] == "python" and "str(getattr(importlib.import_module(a)" in argv[-1]:

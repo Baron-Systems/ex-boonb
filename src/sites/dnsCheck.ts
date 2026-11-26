@@ -19,6 +19,14 @@ export const systemResolver: Resolver = async (name) => {
   return [...a, ...aaaa];
 };
 
+/** Public resolvers (1.1.1.1, 8.8.8.8): right after records were created the local resolver may still cache "no record". */
+export const publicResolver: Resolver = async (name) => {
+  const r = new dns.Resolver({ timeout: 5000, tries: 2 });
+  r.setServers(['1.1.1.1', '8.8.8.8']);
+  const [a, aaaa] = await Promise.all([r.resolve4(name).catch(() => [] as string[]), r.resolve6(name).catch(() => [] as string[])]);
+  return [...a, ...aaaa];
+};
+
 /**
  * Before asking Let's Encrypt for a certificate: every name must resolve, and ONLY to this server — a stray AAAA record
  * (Let's Encrypt prefers IPv6) or an old A record makes validation fail. "This server" = its own

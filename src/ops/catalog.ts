@@ -115,7 +115,7 @@ export const P = {
   siteApps: { name: 'applications', re: /^(none|[a-z][a-z0-9_]{1,62}(,[a-z][a-z0-9_]{1,62}){0,19})$/ },
   tlsMode: { name: 'certificate', re: /^(auto|internal)$/ },
   backupId: { name: 'backup', re: /^\d{8}-\d{6}-(manual|scheduled|pre-update|pre-remove|pre-restore|uploaded)$/ },
-  backupFile: { name: 'backup file', re: /^(\d{8}_\d{6}-[a-z0-9_]{1,80}-(database\.sql\.gz|files\.tar|private-files\.tar|site_config_backup\.json)|manifest\.json)$/ },
+  backupFile: { name: 'backup file', re: /^(\d{8}_\d{6}-[a-z0-9_-]{1,80}-(database\.sql\.gz|files\.tar|private-files\.tar|site_config_backup\.json)|manifest\.json)$/ },
   uploadId: { name: 'upload id', re: /^[0-9a-f]{16}$/ },
   chunk: { name: 'chunk', re: /^\d{1,6}$/ },
   backupHour: { name: 'hour', re: /^([01]\d|2[0-3]|off)$/ },
@@ -692,6 +692,18 @@ export const OP_H_SITE_APPLOG = hop({
   display: (a) => `sudo -n ${HELPER_PATH} site-applog ${a[0]} --file ${a[1]} --lines ${a[2]}`,
   helper: H('site-applog', (a) => ({ pos: [a[0]], flags: { file: a[1], lines: a[2] } }), true),
 });
+/** Cloudflare Tunnel connector (one per server): the tunnel token travels on stdin only. */
+export const OP_H_TUNNEL_UP = hop({
+  id: 'helper.tunnel-up',
+  title: 'Start Cloudflare Tunnel connector',
+  risk: 'change',
+  params: [P.imageRegistry],
+  timeoutMs: 900_000,
+  display: (a) => `sudo -n ${HELPER_PATH} tunnel-up ${a[0]}  (cloudflared from the helper's template, pinned image; token on stdin → root-only file; no port opened)`,
+  helper: H('tunnel-up', undefined, false, true),
+});
+export const OP_H_TUNNEL_DOWN = hop({ id: 'helper.tunnel-down', title: 'Remove Cloudflare Tunnel connector', risk: 'change', params: [], timeoutMs: 300_000, display: hdisplay('tunnel-down'), helper: H('tunnel-down') });
+export const OP_H_SITE_TUNNEL = hop({ id: 'helper.site-tunnel', title: 'Publish site through Cloudflare Tunnel', risk: 'change', params: [P.siteName], timeoutMs: 180_000, display: hdisplay('site-tunnel'), helper: H('site-tunnel') });
 export const OP_H_BACKUP_LIST = hop({ id: 'helper.backup-list', title: 'List backups', risk: 'read', params: [P.siteName], timeoutMs: 60_000, display: hdisplay('backup-list'), helper: H('backup-list') });
 export const OP_H_BACKUP_NOW = hop({ id: 'helper.backup-now', title: 'Back up site now', risk: 'change', params: [P.siteName], timeoutMs: 7_500_000, display: (a) => `sudo -n ${HELPER_PATH} backup-now ${a[0]}  (frappe backup --with-files → /var/lib/baron/backups/<site>/<time>-manual + manifest)`, helper: H('backup-now') });
 export const OP_H_BACKUP_SCHEDULE = hop({
@@ -794,7 +806,7 @@ export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
     OP_H_SITE_START, OP_H_SITE_STOP, OP_H_SITE_RESTART, OP_H_SITE_REMOVE, OP_H_PROXY_STATUS, OP_H_SITE_DOMAIN, OP_H_SITE_DOMAIN_REMOVE,
     OP_H_SITE_UPDATE, OP_H_SITE_ROLLBACK, OP_H_SITE_RESIZE, OP_H_IMAGES_UNUSED, OP_H_BACKUP_LIST, OP_H_BACKUP_NOW, OP_H_BACKUP_SCHEDULE,
     OP_H_BACKUP_VERIFY, OP_H_BACKUP_READ, OP_H_BACKUP_UPLOAD, OP_H_BACKUP_UPLOAD_FINISH, OP_H_SITE_RESTORE, OP_H_BACKUP_DELETE,
-    OP_H_MONITOR, OP_H_SITE_LOGS, OP_H_SITE_APPLOGS, OP_H_SITE_APPLOG,
+    OP_H_MONITOR, OP_H_SITE_LOGS, OP_H_SITE_APPLOGS, OP_H_SITE_APPLOG, OP_H_TUNNEL_UP, OP_H_TUNNEL_DOWN, OP_H_SITE_TUNNEL,
     OP_HELPER_PROBE, OP_HELPER_INSTALL, OP_HELPER_REMOVE, OP_BUILDER_RESOLVE_H,
   ].map((o) => [o.id, o]),
 );

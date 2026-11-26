@@ -51,6 +51,8 @@ export interface SiteMonitor {
   tier: SiteTier;
   message?: string | null;
   domain: string | null;
+  /** 'proxy' (Caddy) or 'tunnel' (Cloudflare Tunnel) */
+  domainVia?: 'proxy' | 'tunnel' | null;
   certificate?: { issuer: string | null; notAfter: string | null };
   lastBackup: { id: string; at: string; kind: string } | null;
   lastBackupError: { at: string; message: string; kind: string } | null;
@@ -205,8 +207,12 @@ export function evaluateAlerts(s: MonitorSnapshot, t: AlertThresholds, now = Dat
   if (hasEconomy && sharedDb && !sharedDb.running) {
     out.push({ key: 'shared-db', level: 'error', message: 'Shared MariaDB (baron-mariadb) is not running — every Economy site is affected' });
   }
+  const tunnel = s.containers.find((c) => c.name === 'baron-tunnel');
+  if (s.sites.some((x) => x.domainVia === 'tunnel') && (!tunnel || !tunnel.running || tunnel.restarting)) {
+    out.push({ key: 'tunnel', level: 'error', message: 'Cloudflare Tunnel connector (baron-tunnel) is not running — sites published through it are unreachable' });
+  }
   const proxy = s.containers.find((c) => c.name === 'baron-proxy');
-  if (s.sites.some((x) => x.domain) && proxy && !proxy.running) {
+  if (s.sites.some((x) => x.domain && x.domainVia !== 'tunnel') && proxy && !proxy.running) {
     out.push({ key: 'proxy', level: 'error', message: 'Reverse proxy (baron-proxy) is not running — no domain is reachable' });
   }
   return out;

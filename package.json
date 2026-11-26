@@ -561,6 +561,17 @@
         "title": "Frappe Log Files…",
         "category": "Baron",
         "icon": "$(file-text)"
+      },
+      {
+        "command": "baron.cloudflare.connect",
+        "title": "Connect Cloudflare…",
+        "category": "Baron",
+        "icon": "$(cloud)"
+      },
+      {
+        "command": "baron.cloudflare.disconnect",
+        "title": "Disconnect Cloudflare…",
+        "category": "Baron"
       }
     ],
     "menus": {
@@ -1344,7 +1355,8 @@
     "test:vm5": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm5 node out/test/integration/runTests.js",
     "test:vm6": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm6 node out/test/integration/runTests.js",
     "test:vm7": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm7 node out/test/integration/runTests.js",
-    "test:vm8": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm8 node out/test/integration/runTests.js"
+    "test:vm8": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm8 node out/test/integration/runTests.js",
+    "test:real": "npm run build && npm run compile-tests && env $(grep -v '^#' ~/.local/share/baron-test-vms/real.env | xargs) BARON_REAL=1 BARON_VM_TESTS=1 BARON_TEST_ONLY=real node out/test/integration/runTests.js"
   },
   "devDependencies": {
     "@eslint/js": "9.14.0",
