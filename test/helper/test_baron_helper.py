@@ -1252,3 +1252,104 @@ class TestBackups(TestUpdates):
 
 for _name in [n for n in dir(TestUpdates) if n.startswith("test_")]:
     setattr(TestBackups, _name, None)
+
+
+class TestMonitoring(TestSites):
+    """Phase 8: monitor snapshot, site logs, Frappe application logs (all read-only)."""
+
+    def fake_proc(self, idle_step=50):
+        proc = os.path.join(self.h.root, "proc")
+        os.makedirs(proc, exist_ok=True)
+        with open(os.path.join(proc, "stat"), "w") as f:
+            f.write("cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 50 0 50 400 0 0 0 0\ncpu1 50 0 50 400 0 0 0 0\nintr 1\n")
+        with open(os.path.join(proc, "meminfo"), "w") as f:
+            f.write("MemTotal:        8000000 kB\nMemAvailable:    2000000 kB\nSwapTotal:       1000000 kB\nSwapFree:         500000 kB\n")
+        with open(os.path.join(proc, "loadavg"), "w") as f:
+            f.write("0.50 0.40 0.30 1/200 1234\n")
+        with open(os.path.join(proc, "uptime"), "w") as f:
+            f.write("3600.5 7000.0\n")
+
+    def set_fake(self, **kw):
+        f = self.fake()
+        f.update(kw)
+        with open(self.h.state, "w") as fh:
+            json.dump(f, fh)
+
+    def test_monitor_reports_host_containers_and_sites(self):
+        h = self.image()
+        self.assertEqual(self.create("erp.example.com", h)[0], 0)
+        self.fake_proc()
+        f = self.fake()
+        cid = "a" * 64
+        f["containers"] = {cid: {"Id": cid, "Name": "/baron-erp-example-com-backend-1", "RestartCount": 3,
+                                 "State": {"Status": "running", "Running": True, "OOMKilled": True, "ExitCode": 0},
+                                 "Config": {"Labels": {"com.baronsystems.site": "erp.example.com", "com.docker.compose.service": "backend"},
+                                            "Env": ["DB_PASSWORD=s3cr3t-value"]},
+                                 "HostConfig": {"Memory": 768 * 1024 ** 2}}}
+        f["stats"] = [{"ID": cid, "CPUPerc": "12.50%", "MemUsage": "512MiB / 768MiB"}]
+        with open(self.h.state, "w") as fh:
+            json.dump(f, fh)
+        rc, out, err = self.h.run("monitor")
+        self.assertEqual(rc, 0, out + err)
+        m = json.loads(out)
+        host = m["host"]
+        self.assertEqual((host["cpus"], host["memTotal"], host["memAvailable"], host["load"], host["uptime"]),
+                         (2, 8000000 * 1024, 2000000 * 1024, [0.5, 0.4, 0.3], 3600))
+        self.assertEqual(host["disks"][0]["path"], "/")
+        self.assertTrue(0 <= host["disks"][0]["percent"] <= 100)
+        c = m["containers"][0]
+        self.assertEqual((c["site"], c["service"], c["restartCount"], c["oomKilled"], c["cpuPercent"], c["mem"], c["memLimit"]),
+                         ("erp.example.com", "backend", 3, True, 12.5, 512 * 1024 ** 2, 768 * 1024 ** 2))
+        self.assertNotIn("s3cr3t-value", out, "no environment values in the snapshot")
+        s = m["sites"][0]
+        self.assertEqual((s["site"], s["state"], s["tier"], s["domain"], s["newestBackup"]), ("erp.example.com", "ready", "small", None, None))
+        self.assertEqual(s["estimate"], 1100 * 1024 ** 2)
+        self.assertNotIn("dbPassword", out)
+        self.assertEqual(self.h.audit()[-1]["verb"], "monitor")
+
+    def test_site_logs_streams_compose_logs_with_validated_options(self):
+        h = self.image()
+        self.assertEqual(self.create("erp.example.com", h)[0], 0)
+        self.h.clear_calls()
+        rc, out, _ = self.h.run("site-logs", "erp.example.com", "200", "--service", "worker", "--since", "30m")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("booted", out)
+        call = [c for c in self.h.docker_calls() if "logs" in c][-1]
+        self.assertEqual(call[call.index("logs"):], ["logs", "--timestamps", "--no-color", "--tail", "200", "--since", "30m", "worker"])
+        for bad in (["site-logs", "erp.example.com", "all"], ["site-logs", "erp.example.com", "100000"],
+                    ["site-logs", "erp.example.com", "10", "--service", "baron-proxy"], ["site-logs", "erp.example.com", "10", "--service", "-f"]):
+            self.assertEqual(self.h.run(*bad)[0], 64, bad)
+        self.assertEqual(self.h.run("site-logs", "nosuch.example.com", "10")[0], 65)
+
+    def test_applog_lists_and_reads_files_without_following_links(self):
+        h = self.image()
+        self.assertEqual(self.create("erp.example.com", h)[0], 0)
+        vols = os.path.join(self.h.root, "var/lib/docker/volumes")
+        logs = os.path.join(vols, "baron-erp-example-com_logs/_data")
+        site_logs = os.path.join(vols, "baron-erp-example-com_sites/_data/erp.example.com/logs")
+        os.makedirs(logs)
+        os.makedirs(site_logs)
+        with open(os.path.join(logs, "frappe.log"), "w") as f:
+            f.write("".join("line %d\n" % i for i in range(1000)))
+        with open(os.path.join(site_logs, "scheduler.log"), "w") as f:
+            f.write("job ok\n")
+        secret = os.path.join(self.h.root, "secret.txt")
+        with open(secret, "w") as f:
+            f.write("TOP-SECRET\n")
+        os.symlink(secret, os.path.join(logs, "worker.log"))
+        rc, out, _ = self.h.run("site-applog", "erp.example.com")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([x["file"] for x in json.loads(out)["files"]], ["bench/frappe.log", "site/scheduler.log"])
+        rc, out, _ = self.h.run("site-applog", "erp.example.com", "--file", "bench/frappe.log", "--lines", "3")
+        self.assertEqual(out, "line 997\nline 998\nline 999\n")
+        self.assertEqual(self.h.run("site-applog", "erp.example.com", "--file", "site/scheduler.log")[1], "job ok\n")
+        rc, out, _ = self.h.run("site-applog", "erp.example.com", "--file", "bench/worker.log")
+        self.assertEqual(rc, 65)
+        self.assertNotIn("TOP-SECRET", out)
+        # a linked directory on the way is refused too
+        shutil.rmtree(site_logs)
+        os.symlink(logs, site_logs)
+        rc, out, _ = self.h.run("site-applog", "erp.example.com", "--file", "site/frappe.log")
+        self.assertEqual(rc, 65)
+        for bad in ("../../etc/shadow", "bench/../x.log", "bench/frappe.txt", "other/frappe.log", "bench/Frappe.log"):
+            self.assertEqual(self.h.run("site-applog", "erp.example.com", "--file", bad)[0], 64, bad)

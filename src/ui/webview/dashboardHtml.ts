@@ -49,7 +49,7 @@ export function renderDashboardHtml(model: DashboardModel, cspSource: string, st
 </head>
 <body>
 <header>
-  <h1>Baron Frappe Manager</h1>
+  <h1>Baron Server Manager</h1>
   <span class="muted">v${escapeHtml(model.version)} · Phase 2 (connection &amp; read-only inspection)</span>
 </header>
 <section class="stats" aria-label="Summary">

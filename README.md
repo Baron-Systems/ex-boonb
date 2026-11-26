@@ -1,22 +1,22 @@
-# Baron Frappe Manager
+# Baron Server Manager
 
 إضافة VS Code خاصة لإدارة سيرفرات VPS تعمل بـ Docker ونشر مواقع Frappe عليها عبر SSH.
 لا تعتمد على أي خدمة خارجية أو SaaS أو rtCamp، وليست منشورة على Marketplace.
 
-> **الحالة الحالية: Phase 7 (النسخ الاحتياطي والاستعادة).** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
+> **الحالة الحالية: Phase 8 (المراقبة والتنبيهات والسجلات)، المرحلة الأخيرة.** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
 > وتدير الحاويات والموارد. **كل عملية تغيّر السيرفر** تعرض الأمر والهدف ودرجة الخطورة والأثر، ولا تُنفَّذ إلا بموافقتك الصريحة.
 
 ## ما يعمل الآن
 
 | الميزة | التفاصيل |
 |---|---|
-| أيقونة Activity Bar | لوحة **Baron Frappe Manager** وفيها عرض **Servers** |
+| أيقونة Activity Bar | لوحة **Baron Server Manager** وفيها عرض **Servers** |
 | Tree View | السيرفر ← Overview / Sites / Infrastructure (Containers, Databases, Redis, Networks, Volumes, Reverse Proxy). الأقسام غير المتاحة بعد تظهر كـ «Not connected» مع المرحلة التي ستعمل فيها |
 | إضافة سيرفر | نموذج من 8 خطوات مع تحقق فوري: الاسم، Host/IP، المنفذ، المستخدم، المصادقة (ssh-agent / ملف مفتاح / alias)، البيئة، علامة test target، tags |
 | تعديل وحذف | من الأيقونات بجانب السيرفر، أو القائمة اليمنى، أو Command Palette. الحذف يطلب تأكيدًا ويحذف أسرار السيرفر من SecretStorage |
 | السيرفر النشط | في Status Bar. النقر عليه يفتح قائمة الاختيار، ويُحفظ لكل workspace |
 | Dashboard | Webview بلا JavaScript مع CSP صارم، ويتبع ثيم VS Code الفاتح والداكن |
-| Logs | قناة Output باسم «Baron Frappe Manager»، وتُخفى الأسرار منها تلقائيًا |
+| Logs | قناة Output باسم «Baron Server Manager»، وتُخفى الأسرار منها تلقائيًا |
 
 ### Phase 2: الاتصال والتحقق والفحص
 
@@ -167,9 +167,24 @@
   - تجاوز تصحيح رقم الإصدار بتأكيد مكتوب.
 - التفاصيل في الملف `docs/backups.md` في المستودع.
 
+### Phase 8: المراقبة والتنبيهات والسجلات
+
+- **Open Monitor:** لوحة لكل سيرفر تعرض:
+  - المعالج والذاكرة والقرص ومدة التشغيل.
+  - لكل موقع: المعالج، والذاكرة مقارنة بحدود الحجم، وإعادات التشغيل، والقتل لنفاد الذاكرة، وآخر نسخة، والشهادة.
+  - رسمًا لآخر 30 دقيقة.
+  - تتحدث كل 10 ثوانٍ وهي ظاهرة فقط.
+- **التنبيهات:** فحص كل دقيقة لكل سيرفر متصل. تظهر ⚠ في الشجرة وعدّاد في شريط الحالة وإشعار مرة واحدة عند ظهور المشكلة.
+  - **ما تغطيه:** القرص، والذاكرة، وخدمة متوقفة، وإعادة تشغيل، والمواقع الفاشلة، والشهادة، والنسخ الاحتياطي، و MariaDB والـ proxy المشتركين.
+  - **حدودها:** تعمل داخل VS Code فقط، ولا يُثبَّت شيء على السيرفر.
+- **السجلات:**
+  - **Site Logs:** كل خدمات الموقع أو خدمة واحدة، بمدة أو متابعة حية.
+  - **Frappe Log Files:** ملفات سجل Frappe، بلا اتباع أي رابط داخل الـ volume.
+- التفاصيل في الملف `docs/monitoring.md` في المستودع.
+
 ### الأوامر (`Ctrl+Shift+P` ← `Baron:`)
 
-`New Site…` · `Open Site` · `Set Domain (HTTPS)…` · `Remove Domain…` · `Update Site…` · `Rollback Update…` · `Change Size…` · `Remove Unused Images…` · `Backup Now` · `Schedule Backups…` · `Verify / Download / Upload / Restore Backup` · `Show Site Status` · `Show Site Creation Log` · `Start / Stop / Restart Site` · `Remove Site…` · `Build Image…` · `Show Image / Build Status` · `Show Build Log` · `Cancel Image Build…` · `Clear Build Cache…` · `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
+`Open Monitor` · `Show Alerts` · `Site Logs (all services)…` · `Frappe Log Files…` · `New Site…` · `Open Site` · `Set Domain (HTTPS)…` · `Remove Domain…` · `Update Site…` · `Rollback Update…` · `Change Size…` · `Remove Unused Images…` · `Backup Now` · `Schedule Backups…` · `Verify / Download / Upload / Restore Backup` · `Show Site Status` · `Show Site Creation Log` · `Start / Stop / Restart Site` · `Remove Site…` · `Build Image…` · `Show Image / Build Status` · `Show Build Log` · `Cancel Image Build…` · `Clear Build Cache…` · `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
 
 أوامر الحاويات والموارد (Start، Stop، Restart، Logs، Shell، Remove) تظهر في القائمة اليمنى لكل عنصر في الشجرة حسب حالته. أوامر الـ Log (Filter، Stop، Save) تظهر في شريط عنوان مستند الـ Log.
 
@@ -178,7 +193,11 @@
 | المفتاح | الافتراضي | الاستخدام |
 |---|---|---|
 | `baron.localBackupDir` | `~/BaronBackups` | تنزيل النسخ الاحتياطية (Phase 7) |
-| `baron.monitor.intervalSec` | `30` | فترة المراقبة (Phase 8) |
+| `baron.monitor.intervalSec` | `30` | تحديث Docker (قسم Containers) أثناء الاتصال |
+| `baron.monitor.dashboardSec` | `10` | تحديث لوحة المراقبة وهي ظاهرة (Phase 8) |
+| `baron.alerts.enabled` | `true` | الفحص كل دقيقة والتنبيهات (Phase 8) |
+| `baron.alerts.diskPercent` / `memPercent` | `85` / `90` | حدود القرص والذاكرة |
+| `baron.alerts.certDays` / `backupHours` | `14` / `48` | انتهاء الشهادة، وعمر أحدث نسخة مجدولة |
 | `baron.network.subnetPool` | `10.210.0.0/16` | النطاق الذي تُقتطع منه subnets شبكات المواقع (Phase 4)، ويجب أن يكون نطاقًا خاصًا |
 | `baron.log.level` | `info` | `debug` / `info` / `warn` / `error` |
 | `baron.ssh.path` | `ssh` | مسار OpenSSH client (`ssh` أو مسار مطلق لملف اسمه `ssh`) |
@@ -239,7 +258,7 @@
 ```bash
 npm install
 npm run package                      # typecheck + production bundle + VSIX
-code --install-extension baron-frappe-manager-0.4.0-4c.vsix
+code --install-extension baron-server-manager-0.4.0-4c.vsix
 ```
 
 ## التطوير والاختبار
@@ -282,6 +301,7 @@ npm run test:vm4e               # المواقع: على آلة البناء (ت
 npm run test:vm5                # الدومين و HTTPS: على آلة البناء (شهادة داخلية)
 npm run test:vm6                # التحديثات: ثلاث صور، تحديث، فشل، Rollback، الحجم، الصور
 npm run test:vm7                # النسخ الاحتياطي: يدوي، مجدول، تنزيل/رفع، تحقق، استعادة
+npm run test:vm8                # المراقبة: اللقطة، التنبيهات (خدمة متوقفة، إعادة تشغيل، قرص ممتلئ)، السجلات
 test/vm/baron-vms.sh destroy    # حذف الآلتين (يطلب تأكيدًا)
 ```
 

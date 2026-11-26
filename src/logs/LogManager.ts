@@ -14,7 +14,7 @@ interface Session {
   uri: vscode.Uri;
   serverId: string;
   serverName: string;
-  container: ContainerInfo;
+  title: string;
   args: string[];
   op: OpSpec;
   buffer: LogBuffer;
@@ -57,7 +57,7 @@ export class LogManager implements vscode.TextDocumentContentProvider, vscode.Di
     const lines = s.buffer.view(s.filter);
     return renderLog(
       {
-        title: `${s.container.name} (${s.container.image}) on ${s.serverName}`,
+        title: `${s.title} on ${s.serverName}`,
         state: s.state === 'streaming' ? 'FOLLOWING (live)' : s.state === 'error' ? `ERROR: ${s.error}` : s.state === 'stopped' ? 'stopped' : 'complete',
         command: s.op.display(s.args),
         filter: s.filter?.raw,
@@ -79,21 +79,29 @@ export class LogManager implements vscode.TextDocumentContentProvider, vscode.Di
   }
 
   async open(serverId: string, serverName: string, container: ContainerInfo, opts: LogOptions): Promise<vscode.TextDocument> {
-    const id = `s${++this.counter}-${Date.now().toString(36)}`;
-    const safe = container.name.replace(/[^A-Za-z0-9_.-]/g, '_');
-    const uri = vscode.Uri.from({ scheme: LOG_SCHEME, path: `/${serverName.replace(/[^A-Za-z0-9_.-]/g, '_')}/${safe}.log`, query: id });
     const args = [container.id, opts.tail, opts.since, opts.follow ? '1' : '0'];
     const via = await this.readVia(serverId);
     if (via === 'none') {
       throw new BaronError('Validation', 'No Docker access for this account. Install Baron Helper ("Baron: Install Baron Helper…").');
     }
     const op = via === 'helper' ? OP_H_LOGS : OP_DOCKER_LOGS;
+    return this.openStream(serverId, serverName, `${container.name} (${container.image})`, container.name, op, args);
+  }
+
+  /**
+   * Any read-only text stream as a log document (Phase 8: a site's services, a Frappe log file). The operation is a
+   * catalogued read op; its stdout becomes the document.
+   */
+  async openStream(serverId: string, serverName: string, title: string, fileName: string, op: OpSpec, args: string[]): Promise<vscode.TextDocument> {
+    const id = `s${++this.counter}-${Date.now().toString(36)}`;
+    const safe = fileName.replace(/[^A-Za-z0-9_.-]/g, '_');
+    const uri = vscode.Uri.from({ scheme: LOG_SCHEME, path: `/${serverName.replace(/[^A-Za-z0-9_.-]/g, '_')}/${safe}.log`, query: id });
     const s: Session = {
       id,
       uri,
       serverId,
       serverName,
-      container,
+      title,
       args,
       op,
       buffer: new LogBuffer(),

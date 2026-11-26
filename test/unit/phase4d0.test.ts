@@ -46,7 +46,7 @@ suite('4d.0: helper source, catalog and invocation', () => {
     assert.equal(HELPER_VERSION, /^VERSION = "([0-9.]+)"$/m.exec(src)![1]);
   });
 
-  test('catalog helper verbs are exactly the helper verb table (15 + 5 build + 8 site + 3 domain + 4 update + 9 backup operations; build-run, site-run and backup-run are internal)', () => {
+  test('catalog helper verbs are exactly the helper verb table (15 + 5 build + 8 site + 3 domain + 4 update + 9 backup + 3 monitoring operations; build-run, site-run and backup-run are internal)', () => {
     const verbsBlock = [...HELPER_SOURCE.matchAll(/^VERBS(?: = |\.update\()\{([\s\S]*?)\n\}/gm)].map((m) => m[1]).join('\n');
     const all = [...verbsBlock.matchAll(/^\s+"([a-z-]+)": \("([a-z]+)"/gm)];
     assert.deepEqual(all.filter((m) => m[2] === 'internal').map((m) => m[1]), ['build-run', 'site-run', 'backup-run'], 'only the unit runners are internal (refused through sudo)');
@@ -54,7 +54,7 @@ suite('4d.0: helper source, catalog and invocation', () => {
     const tsVerbs = [...CATALOG.values()].filter((o) => o.helper).map((o) => o.helper!.verb);
     assert.deepEqual([...new Set(tsVerbs)].sort(), pyVerbs);
     assert.doesNotMatch(OP_BUILDER_RESOLVE_H.script, /baron-helper|docker/);
-    assert.equal(pyVerbs.length, 44, '7 read + 7 docker change + exec-shell + 5 build + 8 site + 3 domain + 4 update + 9 backup');
+    assert.equal(pyVerbs.length, 47, '7 read + 7 docker change + exec-shell + 5 build + 8 site + 3 domain + 4 update + 9 backup + 3 monitoring');
     assert.doesNotMatch(verbsBlock, /challenge|approval|ticket|signed|exec-authorize/);
     assert.doesNotMatch(HELPER_SOURCE, /verify_approval|ed25519|pkeyutl|nonce/i, 'no signing machinery left in the helper');
     assert.deepEqual([...new Set([...HELPER_SOURCE.matchAll(/"\/usr\/bin\/openssl", "([a-z_0-9]+)"/g)].map((m) => m[1]))].sort(), ['s_client', 'x509'], 'openssl only reads the served certificate (Phase 5)');
@@ -108,7 +108,7 @@ suite('4d.0: helper source, catalog and invocation', () => {
     assert.doesNotMatch(HELPER_REMOVE_SCRIPT, /usermod|gpasswd -a/);
     assert.doesNotMatch(HELPER_PROBE_SCRIPT, /sudo -S|sudo -n (?!-l\b|\/opt\/baron\/bin\/baron-helper version\b)/, 'probe never asks for a password');
     assert.equal(sudoersFor('baron'), [
-      '# Managed by Baron Frappe Manager. Grants ONLY the root-owned helper, without password.',
+      '# Managed by Baron Server Manager. Grants ONLY the root-owned helper, without password.',
       'Defaults:baron !requiretty',
       'Defaults:baron listpw=never',
       'Defaults!/opt/baron/bin/baron-helper env_reset, !setenv, secure_path="/usr/sbin:/usr/bin:/sbin:/bin"',

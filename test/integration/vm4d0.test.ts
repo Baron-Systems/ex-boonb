@@ -20,7 +20,7 @@ import { ScriptedPrompter } from './scripted';
  * The admin channel (`vmsh`/`root`) is independent of Baron and is used for fixtures and out-of-band verification.
  */
 const VM = process.env.BARON_VM_TESTS === '1';
-const EXT_ID = 'baron-systems.baron-frappe-manager';
+const EXT_ID = 'baron-systems.baron-server-manager';
 const SCRIPT = path.resolve(__dirname, '../../../test/vm/baron-vms.sh');
 const REPO = path.resolve(__dirname, '../../..');
 const HELPER = '/opt/baron/bin/baron-helper';

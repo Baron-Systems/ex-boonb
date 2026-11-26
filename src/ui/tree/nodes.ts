@@ -46,6 +46,8 @@ export class ServerNode {
     readonly server: ServerRecord,
     readonly isActive: boolean,
     readonly conn: ConnState = { state: 'disconnected' },
+    /** Phase 8: current alerts of this server */
+    readonly alertCount = 0,
   ) {}
 
   toTreeItem(): vscode.TreeItem {
@@ -62,7 +64,7 @@ export class ServerNode {
             : s.status === 'verified'
               ? 'disconnected'
               : 'host key not verified';
-    item.description = `${s.username}@${s.host}${s.port !== 22 ? `:${s.port}` : ''} · ${connText}${this.isActive ? ' · active' : ''}`;
+    item.description = `${this.alertCount ? `⚠ ${this.alertCount} alert${this.alertCount === 1 ? '' : 's'} · ` : ''}${s.username}@${s.host}${s.port !== 22 ? `:${s.port}` : ''} · ${connText}${this.isActive ? ' · active' : ''}`;
     item.contextValue = `server.${s.status}.${s.environment}.${this.conn.state}`;
     const envColor = s.environment === 'production' ? 'charts.red' : s.environment === 'staging' ? 'charts.yellow' : 'charts.green';
     item.iconPath =
@@ -273,7 +275,13 @@ export class ProfileNode {
 /** Phase 4e: a Baron site. contextValue site.<state> (e.g. site.ready) drives the menus. */
 export class SiteNode {
   readonly type = 'site' as const;
-  constructor(readonly serverId: string, readonly s: SiteRecord, readonly tunnelPort?: number) {}
+  constructor(
+    readonly serverId: string,
+    readonly s: SiteRecord,
+    readonly tunnelPort?: number,
+    /** Phase 8: current alert messages of this site */
+    readonly alerts: string[] = [],
+  ) {}
 
   toTreeItem(): vscode.TreeItem {
     const item = new vscode.TreeItem(this.s.site, vscode.TreeItemCollapsibleState.Collapsed);
@@ -283,7 +291,13 @@ export class SiteNode {
     item.contextValue = `site.${this.s.state}${this.s.previous ? '.prev' : ''}`;
     const icon: string = ({ ready: 'globe', creating: 'loading~spin', failed: 'error', removed: 'circle-slash', updating: 'sync~spin', 'rolling-back': 'history', 'update-failed': 'error' } as Record<string, string>)[this.s.state] ?? 'globe';
     item.iconPath = new vscode.ThemeIcon(icon, /failed/.test(this.s.state) ? new vscode.ThemeColor('testing.iconFailed') : undefined);
-    item.tooltip = `${this.s.site}\n${this.s.image} · ${this.s.project}\n${this.s.message ?? ''}`.trim();
+    item.tooltip = `${this.s.site}\n${this.s.image} · ${this.s.project}\n${this.s.message ?? ''}${this.alerts.map((a) => `\n⚠ ${a}`).join('')}`.trim();
+    if (this.alerts.length) {
+      item.description = `⚠ ${item.description}`;
+      if (!/failed/.test(this.s.state)) {
+        item.iconPath = new vscode.ThemeIcon('warning', new vscode.ThemeColor('list.warningForeground'));
+      }
+    }
     return item;
   }
 }

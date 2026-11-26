@@ -14,7 +14,7 @@ import { ScriptedPrompter } from './scripted';
  * Change Size, Remove Unused Images.
  */
 const VM = process.env.BARON_VM_TESTS === '1';
-const EXT_ID = 'baron-systems.baron-frappe-manager';
+const EXT_ID = 'baron-systems.baron-server-manager';
 const REPO = path.resolve(__dirname, '../../..');
 const SCRIPT = path.join(REPO, 'test/vm/baron-vms.sh');
 const VMNAME = 'baron-test-build';

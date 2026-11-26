@@ -98,7 +98,7 @@ export function renderKnownHosts(pins: { serverId: string; type: string; publicK
   const lines = pins
     .filter((p) => isHostKeyType(p.type) && BASE64.test(p.publicKey))
     .map((p) => `${hostKeyAlias(p.serverId)} ${p.type} ${p.publicKey}`);
-  return `# Managed by Baron Frappe Manager. Do not edit; re-verify host keys from the extension instead.\n${lines.join('\n')}\n`;
+  return `# Managed by Baron Server Manager. Do not edit; re-verify host keys from the extension instead.\n${lines.join('\n')}\n`;
 }
 
 /**

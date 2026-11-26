@@ -4,3 +4,4 @@ out/
 .vscode-test/
 *.vsix
 __pycache__/
+test/vm/regression-*/

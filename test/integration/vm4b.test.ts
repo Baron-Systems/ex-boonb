@@ -14,7 +14,7 @@ import { ScriptedPrompter } from './scripted';
  * Out-of-band checks use the admin helper. Also checks Baron Systems' public repositories (Baron-Systems/erp, Baron-Systems/frappe); no external application repository.
  */
 const VM = process.env.BARON_VM_TESTS === '1';
-const EXT_ID = 'baron-systems.baron-frappe-manager';
+const EXT_ID = 'baron-systems.baron-server-manager';
 const SCRIPT = path.resolve(__dirname, '../../../test/vm/baron-vms.sh');
 const GIT_FIXTURE = path.resolve(__dirname, '../../../test/integration/fixtures/git-server.sh');
 type Vm = 'baron-test-docker' | 'baron-test-clean';

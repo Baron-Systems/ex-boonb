@@ -11,7 +11,7 @@ import { ScriptedPrompter } from './scripted';
  * Out-of-band checks go through the admin helper (test/vm/baron-vms.sh ssh), independent of Baron.
  */
 const VM = process.env.BARON_VM_TESTS === '1';
-const EXT_ID = 'baron-systems.baron-frappe-manager';
+const EXT_ID = 'baron-systems.baron-server-manager';
 const SCRIPT = path.resolve(__dirname, '../../../test/vm/baron-vms.sh');
 const VMNAME = 'baron-test-clean';
 

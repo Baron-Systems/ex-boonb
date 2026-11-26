@@ -15,7 +15,7 @@ import { ScriptedPrompter } from './scripted';
  * timer with retention, the timer after a reboot, and the version-label override.
  */
 const VM = process.env.BARON_VM_TESTS === '1';
-const EXT_ID = 'baron-systems.baron-frappe-manager';
+const EXT_ID = 'baron-systems.baron-server-manager';
 const REPO = path.resolve(__dirname, '../../..');
 const SCRIPT = path.join(REPO, 'test/vm/baron-vms.sh');
 const VMNAME = 'baron-test-build';

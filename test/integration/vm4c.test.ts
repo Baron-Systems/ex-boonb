@@ -13,7 +13,7 @@ import { Answer, ScriptedPrompter } from './scripted';
  * test repositories on the VM's git server — no external application repository is downloaded.
  */
 const VM = process.env.BARON_VM_TESTS === '1';
-const EXT_ID = 'baron-systems.baron-frappe-manager';
+const EXT_ID = 'baron-systems.baron-server-manager';
 const SCRIPT = path.resolve(__dirname, '../../../test/vm/baron-vms.sh');
 const GIT_FIXTURE = path.resolve(__dirname, '../../../test/integration/fixtures/git-server.sh');
 const VMNAME = 'baron-test-docker';

@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import {
   OP_H_BACKUP_DELETE,
   OP_H_BACKUP_LIST,
+  OP_H_SITE_APPLOGS,
   OP_H_BACKUP_NOW,
   OP_H_BACKUP_READ,
   OP_H_BACKUP_SCHEDULE,
@@ -395,6 +396,16 @@ export class SiteService {
 
   backupsCached(serverId: string, site: string): BackupList | undefined {
     return this.backupCache.get(`${serverId}:${site}`);
+  }
+
+  /** Phase 8: the Frappe log files of a site (bench logs + the site's own logs folder). */
+  async appLogFiles(serverId: string, site: string): Promise<Array<{ file: string; size: number; modified: string }>> {
+    const r = await this.connections.run(serverId, OP_H_SITE_APPLOGS, [site]);
+    const reply = helperReply(r.stdout) as { ok: boolean; message?: string; files?: Array<{ file: string; size: number; modified: string }> } | undefined;
+    if (!reply?.ok) {
+      throw new BaronError('Remote', `Frappe logs unavailable: ${reply?.message ?? `exit ${r.code}`}`);
+    }
+    return reply.files ?? [];
   }
 
   async backups(serverId: string, site: string): Promise<BackupList> {

@@ -70,3 +70,37 @@ export class ActiveServer implements vscode.Disposable {
     this.emitter.dispose();
   }
 }
+
+/** Phase 8: alert count in the status bar (hidden when there are none). Click: the alerts list. */
+export class AlertStatus implements vscode.Disposable {
+  private readonly item: vscode.StatusBarItem;
+
+  constructor(private readonly alerts: () => Array<{ level: 'error' | 'warning'; message: string }>) {
+    this.item = vscode.window.createStatusBarItem('baron.alerts', vscode.StatusBarAlignment.Left, 49);
+    this.item.name = 'Baron Alerts';
+    this.item.command = 'baron.monitor.alerts';
+    this.render();
+  }
+
+  get text(): string {
+    return this.item.text;
+  }
+
+  render(): void {
+    const a = this.alerts();
+    if (!a.length) {
+      this.item.hide();
+      this.item.text = '';
+      return;
+    }
+    const errors = a.filter((x) => x.level === 'error').length;
+    this.item.text = `${errors ? '$(error)' : '$(warning)'} Baron: ${a.length} alert${a.length === 1 ? '' : 's'}`;
+    this.item.tooltip = a.slice(0, 10).map((x) => `${x.level === 'error' ? '✖' : '⚠'} ${x.message}`).join('\n') + (a.length > 10 ? `\n… ${a.length - 10} more` : '');
+    this.item.backgroundColor = new vscode.ThemeColor(errors ? 'statusBarItem.errorBackground' : 'statusBarItem.warningBackground');
+    this.item.show();
+  }
+
+  dispose(): void {
+    this.item.dispose();
+  }
+}

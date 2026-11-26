@@ -76,3 +76,14 @@ td { word-break: break-word; }
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 0 24px; }
 .conn-connected { color: var(--vscode-testing-iconPassed); }
 .conn-error { color: var(--vscode-testing-iconFailed); }
+
+/* Monitoring (Phase 8) */
+.alerts { display: grid; gap: 6px; margin: 8px 0 12px; }
+.spark { display: block; margin-top: 4px; }
+.spark polyline { fill: none; stroke: var(--vscode-charts-blue); stroke-width: 1.5; }
+.bar { display: block; margin-top: 6px; border-radius: 3px; }
+.bar .track { fill: var(--vscode-widget-border, var(--vscode-panel-border)); }
+.bar.pass .fill { fill: var(--vscode-testing-iconPassed); }
+.bar.warn .fill { fill: var(--vscode-editorWarning-foreground); }
+.bar.fail .fill { fill: var(--vscode-testing-iconFailed); }
+table.sites td { white-space: nowrap; }

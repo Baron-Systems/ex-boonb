@@ -9,7 +9,7 @@ import { HELPER_PATH } from './protocol';
 /** Exact sudoers content. `$U` is the validated SSH user name (^[a-z_][a-z0-9_-]{0,31}$). */
 export function sudoersFor(user: string): string {
   return [
-    '# Managed by Baron Frappe Manager. Grants ONLY the root-owned helper, without password.',
+    '# Managed by Baron Server Manager. Grants ONLY the root-owned helper, without password.',
     `Defaults:${user} !requiretty`,
     `Defaults:${user} listpw=never`,
     `Defaults!${HELPER_PATH} env_reset, !setenv, secure_path="/usr/sbin:/usr/bin:/sbin:/bin"`,
@@ -73,13 +73,13 @@ chown root:root "$t"; chmod 0644 "$t"; mv -f "$t" /etc/logrotate.d/baron-helper
 # or site creation (that would cancel it half-way). Only Baron's own transient units are excluded.
 if [ -d /etc/needrestart/conf.d ] && [ ! -L /etc/needrestart/conf.d/baron.conf ]; then
   t="$(mktemp /etc/baron/.tmp.XXXXXX)"
-  printf '# Managed by Baron Frappe Manager: never restart Baron build / site-creation units.\n$nrconf{override_rc}{qr(^baron-(build|site)-)} = 0;\n' > "$t"
+  printf '# Managed by Baron Server Manager: never restart Baron build / site-creation units.\n$nrconf{override_rc}{qr(^baron-(build|site)-)} = 0;\n' > "$t"
   chown root:root "$t"; chmod 0644 "$t"; mv -f "$t" /etc/needrestart/conf.d/baron.conf
 fi
 echo "$M step 4/6 sudoers rule (validated with visudo)"
 t="$(mktemp /etc/sudoers.d/.baron-helper.XXXXXX)"
 cat > "$t" <<BARON_SUDOERS
-# Managed by Baron Frappe Manager. Grants ONLY the root-owned helper, without password.
+# Managed by Baron Server Manager. Grants ONLY the root-owned helper, without password.
 Defaults:$U !requiretty
 Defaults:$U listpw=never
 Defaults!${HELPER_PATH} env_reset, !setenv, secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
@@ -148,6 +148,7 @@ export const KNOWN_HELPER_RELEASES: Readonly<Record<string, string>> = Object.fr
   '1.5.0': '4800ab64eaf323558c16fa9c2441924f30f31c810418ca9d1bee473ea985bd75',
   '1.6.0': 'e66d1e440d0af707ebcf094be3798b4a15eeb57431c48b92dec3868acbfc8817',
   '1.7.0': '6308c03f87dc82958a19211f0f102af3214eb238f5075096ce54716f4d3d7845',
+  '1.7.1': 'b3cfcc60949d78f6ad41722fa4da099ff08676d2565f24db0ad73ecdcaa0b04b',
 });
 
 export interface HelperProbe {

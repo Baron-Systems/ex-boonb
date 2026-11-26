@@ -8,7 +8,7 @@ import type { BaronNode, ServerNode } from '../../src/ui/tree/nodes';
 import { ScriptedPrompter } from './scripted';
 import { TestSshd } from './sshd';
 
-const EXT_ID = 'baron-systems.baron-frappe-manager';
+const EXT_ID = 'baron-systems.baron-server-manager';
 
 /**
  * Phase 2 end-to-end against a disposable local sshd (127.0.0.1, random port, throwaway keys).

@@ -125,7 +125,7 @@ export function parsePrepareOutput(out: string): PrepareOutcome & { error?: stri
   return { changed, kept, error, done: /^@@BARON@@ prepared$/m.test(out) };
 }
 
-export const WRITER = 'baron-frappe-manager';
+export const WRITER = 'baron-server-manager';
 
 /**
  * Baron's server-side state: inspection (read-only), one-time preparation (sudo, approved) and compare-and-swap updates.

@@ -73,7 +73,10 @@ import { ConnectionManager, ConnState } from './transport/ConnectionManager';
 import { HostKeyService } from './transport/HostKeyService';
 import { runProcess } from './transport/ssh/process';
 import { Prompter, VsCodePrompter } from './ui/prompter';
-import { ActiveServer } from './ui/statusBar';
+import { ActiveServer, AlertStatus } from './ui/statusBar';
+import { MonitorService } from './monitor/MonitorService';
+import { MonitorPanel } from './ui/webview/MonitorPanel';
+import { frappeLogs, MonitorCommandDeps, openMonitor, showAlerts, siteLogs } from './commands/monitorCommands';
 import { BaronTreeProvider } from './ui/tree/BaronTreeProvider';
 import { DashboardPanel } from './ui/webview/DashboardPanel';
 import { PreflightPanels } from './ui/webview/PreflightPanels';
@@ -107,6 +110,9 @@ export interface BaronApi {
   build: BuildService;
   sites: SiteService;
   tunnels: TunnelManager;
+  monitor: MonitorService;
+  alertStatus: AlertStatus;
+  monitorPanel: (serverId: string) => MonitorPanel | undefined;
   commandIds: readonly string[];
   setPrompter(p: Prompter | undefined): void;
 }
@@ -114,6 +120,7 @@ export interface BaronApi {
 let connectionsRef: ConnectionManager | undefined;
 let dockerRef: DockerService | undefined;
 let tunnelsRef: TunnelManager | undefined;
+let monitorRef: MonitorService | undefined;
 
 function connLabel(s: ConnState): string {
   switch (s.state) {
@@ -134,14 +141,14 @@ function connLabel(s: ConnState): string {
  */
 export async function activate(context: vscode.ExtensionContext): Promise<BaronApi | { version: string }> {
   const redactor = new Redactor();
-  const output = vscode.window.createOutputChannel('Baron Frappe Manager');
+  const output = vscode.window.createOutputChannel('Baron Server Manager');
   const settings = () => readSettings((key) => vscode.workspace.getConfiguration('baron').get(key));
   const logger = new Logger(output, redactor, settings().logLevel);
   context.subscriptions.push(output);
 
   const version = String(context.extension.packageJSON.version ?? '0.0.0');
   const testMode = process.env.BARON_TEST_MODE === '1';
-  logger.info(`Baron Frappe Manager v${version} activating (Phase 3: Docker management — every change needs explicit approval)${testMode ? ' [TEST MODE: test targets only]' : ''}`);
+  logger.info(`Baron Server Manager v${version} activating (Phase 3: Docker management — every change needs explicit approval)${testMode ? ' [TEST MODE: test targets only]' : ''}`);
 
   const storageDir = context.globalStorageUri.fsPath;
   const store = new ServerStore(storageDir);
@@ -191,7 +198,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
   const preflight = new PreflightService(store, connections, logger, storageDir, () => settings().thresholds, (id) => helper.readVia(id));
   await preflight.loadCache();
   const profiles = new ProfileService(
-    store, appStore, access, connections, gate, logger, `baron-frappe-manager/${version}`,
+    store, appStore, access, connections, gate, logger, `baron-server-manager/${version}`,
     () => readSources((key) => vscode.workspace.getConfiguration('baron').get(key)),
     (id) => helper.readVia(id),
     (id, op, args) => connections.run(id, op, args),
@@ -208,6 +215,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
   const sites = new SiteService(store, connections, gate, helper, logger);
   const tunnels = new TunnelManager(connections, sshPath, logger);
   tunnelsRef = tunnels;
+  const openMonitorPanel = (serverId: string) => {
+    MonitorPanel.show(context.extensionUri, store, monitor, serverId, () => settings().dashboardSec);
+  };
+  const monitor = new MonitorService(store, connections, helper, logger, () => settings().alerts, (serverId, fresh) => {
+    const name = store.get(serverId)?.name ?? serverId;
+    const worst = fresh.some((a) => a.level === 'error');
+    const text = `Baron (${name}): ${fresh[0].message}${fresh.length > 1 ? ` (+${fresh.length - 1} more)` : ''}`;
+    void (worst ? vscode.window.showErrorMessage(text, 'Open Monitor') : vscode.window.showWarningMessage(text, 'Open Monitor')).then((b) => b && openMonitorPanel(serverId));
+  });
+  monitorRef = monitor;
+  const alertStatus = new AlertStatus(() => monitor.allAlerts());
+  context.subscriptions.push(alertStatus, { dispose: () => MonitorPanel.disposeAll() });
+  monitor.start();
   context.subscriptions.push(
     jobOutput,
     buildOutput,
@@ -232,6 +252,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     sites: (id) => sites.get(id),
     tunnelPort: (id, site) => tunnels.isOpen(id, site),
     backups: (id, site) => sites.backupsCached(id, site),
+    alerts: (id) => monitor.alerts(id),
   });
   const dashboard = new DashboardPanel(context.extensionUri, store, () => activeServer.id, version, () => {
     const conn: Record<string, string> = {};
@@ -294,13 +315,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
         helper.forget(id);
         docker.stopLive(id);
         logs.stopServer(id);
+        monitor.forget(id);
       }
     }),
     docker.onDidChange(refreshAll),
     baron.onDidChange(refreshAll),
     profiles.onDidChange(refreshAll),
     sites.onDidChange(refreshAll),
-    helper.onDidChange(refreshAll),
+    helper.onDidChange((id) => {
+      refreshAll();
+      // first check right after the helper is verified (then every minute)
+      if (helper.get(id)?.state === 'helper-verified' && !monitor.latest(id)) {
+        void monitor.available(id).then((ok) => (ok ? monitor.refresh(id) : undefined)).catch(() => undefined);
+      }
+    }),
+    monitor.onDidChange(() => {
+      tree.refresh();
+      alertStatus.render();
+    }),
     preflight.onDidChange((id) => {
       refreshAll();
       panels.render(id);
@@ -383,6 +415,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     prompter,
     syncKnownHosts: () => connections.syncKnownHosts(),
   };
+  const monitorDeps: MonitorCommandDeps = { servers: store, sites, monitor, logs, prompter, openPanel: openMonitorPanel };
   const siteDeps = {
     servers: store, profiles, build, sites, tunnels, docs, prompter, output: siteOutput,
     syncKnownHosts: () => connections.syncKnownHosts(),
@@ -466,6 +499,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     registry.add({ id: 'baron.backups.upload', handler: (arg) => uploadBackup(siteDeps, arg) }),
     registry.add({ id: 'baron.backups.restore', handler: (arg) => restoreBackup(siteDeps, arg) }),
     registry.add({ id: 'baron.backups.delete', handler: (arg) => deleteBackup(siteDeps, arg) }),
+    registry.add({ id: 'baron.monitor.open', handler: (arg) => openMonitor(monitorDeps, arg) }),
+    registry.add({ id: 'baron.monitor.alerts', handler: () => showAlerts(monitorDeps) }),
+    registry.add({ id: 'baron.sites.logs', handler: (arg) => siteLogs(monitorDeps, arg) }),
+    registry.add({ id: 'baron.sites.frappeLogs', handler: (arg) => frappeLogs(monitorDeps, arg) }),
     registry.add({ id: 'baron.sites.rollback', handler: (arg) => rollbackSite(siteDeps, arg) }),
     registry.add({ id: 'baron.sites.resize', handler: (arg) => resizeSite(siteDeps, arg) }),
     registry.add({ id: 'baron.images.removeUnused', handler: (arg) => removeUnusedImages(siteDeps, (arg as { server?: { id?: string } })?.server?.id ? { serverId: (arg as { server: { id: string } }).server.id } : arg) }),
@@ -630,6 +667,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     build,
     sites,
     tunnels,
+    monitor,
+    alertStatus,
+    monitorPanel: (id: string) => MonitorPanel.get(id),
     commandIds: registry.registeredIds,
     setPrompter: (p) => {
       prompterOverride = p;
@@ -641,5 +681,6 @@ export async function deactivate(): Promise<void> {
   // Stop live streams and close shared SSH master connections so nothing lingers after VS Code exits.
   dockerRef?.stopAll();
   tunnelsRef?.dispose();
+  monitorRef?.dispose();
   await connectionsRef?.disconnectAll();
 }

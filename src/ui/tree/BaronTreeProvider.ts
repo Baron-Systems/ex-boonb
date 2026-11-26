@@ -51,6 +51,8 @@ export interface TreeSources {
   sites?: (serverId: string) => SiteRecord[] | undefined;
   tunnelPort?: (serverId: string, site: string) => number | undefined;
   backups?: (serverId: string, site: string) => import('../../sites/model').BackupList | undefined;
+  /** Phase 8: current alerts per server */
+  alerts?: (serverId: string) => import('../../monitor/model').Alert[];
 }
 
 const GB = 1024 ** 3;
@@ -81,7 +83,7 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
       return this.src.store
         .list()
         .sort((a, b) => a.name.localeCompare(b.name))
-        .map((s) => new ServerNode(s, s.id === active, this.src.connState(s.id)));
+        .map((s) => new ServerNode(s, s.id === active, this.src.connState(s.id), this.src.alerts?.(s.id).length ?? 0));
     }
     switch (node.type) {
       case 'server': {
@@ -188,7 +190,7 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
           { title: 'Refresh Sites', command: 'baron.sites.refresh', arguments: [{ serverId: server.id }] }), ...benches];
       }
       return [
-        ...(list.length ? list.map((x) => new SiteNode(server.id, x, this.src.tunnelPort?.(server.id, x.site)))
+        ...(list.length ? list.map((x) => new SiteNode(server.id, x, this.src.tunnelPort?.(server.id, x.site), (this.src.alerts?.(server.id) ?? []).filter((a) => a.site === x.site).map((a) => a.message)))
           : [new PlaceholderNode(`ph:${server.id}:sites-empty`, 'No sites yet — New Site…', 'Create one from a built image.',
             { title: 'New Site', command: 'baron.sites.new', arguments: [{ serverId: server.id }] })]),
         ...benches,

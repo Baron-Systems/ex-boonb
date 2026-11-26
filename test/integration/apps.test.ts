@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import type { BaronApi } from '../../src/extension';
 import { ScriptedPrompter } from './scripted';
 
-const EXT_ID = 'baron-systems.baron-frappe-manager';
+const EXT_ID = 'baron-systems.baron-server-manager';
 
 /** Phase 4b local integration: the Applications view and registry commands (no server involved). */
 suite('Phase 4b: Applications registry (local)', () => {

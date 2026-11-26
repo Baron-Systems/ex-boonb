@@ -131,6 +131,9 @@ export const P = {
   auditN: { name: 'count', re: /^[1-9]\d{0,2}$|^1000$/ },
   execUser: { name: 'exec user', re: /^(frappe)?$/ },
   helperTail: { name: 'tail', re: /^([1-9]\d{0,4}|100000|all)$/ },
+  logLines: { name: 'lines', re: /^[1-9]\d{0,4}$/ },
+  siteServiceOrEmpty: { name: 'service', re: /^(|backend|websocket|worker|scheduler|frontend|redis-cache|redis-queue|db)$/ },
+  appLogFile: { name: 'log file', re: /^(bench|site)\/[a-z][a-z0-9_-]{0,60}\.log(\.[1-9])?$/ },
   helperSince: { name: 'since', re: /^$|^[1-9]\d{0,5}[smh]$|^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?Z?)?$/ },
 } as const;
 
@@ -653,6 +656,42 @@ export const OP_H_SITE_ROLLBACK = hop({
 });
 export const OP_H_SITE_RESIZE = hop({ id: 'helper.site-resize', title: 'Change site size', risk: 'change', params: [P.siteName, P.siteTier], timeoutMs: 900_000, display: hdisplay('site-resize'), helper: H('site-resize') });
 export const OP_H_IMAGES_UNUSED = hop({ id: 'helper.images-unused', title: 'Baron images and their use', risk: 'read', params: [], timeoutMs: 120_000, display: hdisplay('images-unused'), helper: H('images-unused') });
+/** Phase 8: one read-only snapshot (host /proc + statvfs, containers + docker stats, sites' Baron state). */
+export const OP_H_MONITOR = hop({
+  id: 'helper.monitor',
+  title: 'Monitoring snapshot',
+  risk: 'read',
+  params: [P.flag],
+  timeoutMs: 120_000,
+  display: (a) => `sudo -n ${HELPER_PATH} monitor${a[0] === '1' ? ' --certs' : ''}`,
+  helper: H('monitor', (a) => ({ pos: [], flags: a[0] === '1' ? { certs: true as const } : ({} as Record<string, string | true>) })),
+});
+/** All services of a site (docker compose logs), optionally one service, since, follow. */
+export const OP_H_SITE_LOGS = hop({
+  id: 'helper.site-logs',
+  title: 'Site logs',
+  risk: 'read',
+  params: [P.siteName, P.logLines, P.siteServiceOrEmpty, P.helperSince, P.flag],
+  timeoutMs: 0,
+  display: (a) => `sudo -n ${HELPER_PATH} site-logs ${a[0]} ${a[1]}${a[2] ? ` --service ${a[2]}` : ''}${a[3] ? ` --since ${a[3]}` : ''}${a[4] === '1' ? ' --follow' : ''}`,
+  helper: H(
+    'site-logs',
+    (a) => ({ pos: [a[0], a[1]], flags: { ...(a[2] ? { service: a[2] } : {}), ...(a[3] ? { since: a[3] } : {}), ...(a[4] === '1' ? { follow: true as const } : {}) } }),
+    true,
+  ),
+});
+/** The Frappe log files of a site (bench logs volume + sites/<site>/logs), listed as JSON. */
+export const OP_H_SITE_APPLOGS = hop({ id: 'helper.site-applogs', title: 'List Frappe log files', risk: 'read', params: [P.siteName], timeoutMs: 60_000, display: hdisplay('site-applog'), helper: H('site-applog') });
+/** The last lines of one Frappe log file (read without following links; at most the last 4 MiB). */
+export const OP_H_SITE_APPLOG = hop({
+  id: 'helper.site-applog',
+  title: 'Frappe log file',
+  risk: 'read',
+  params: [P.siteName, P.appLogFile, P.logLines],
+  timeoutMs: 120_000,
+  display: (a) => `sudo -n ${HELPER_PATH} site-applog ${a[0]} --file ${a[1]} --lines ${a[2]}`,
+  helper: H('site-applog', (a) => ({ pos: [a[0]], flags: { file: a[1], lines: a[2] } }), true),
+});
 export const OP_H_BACKUP_LIST = hop({ id: 'helper.backup-list', title: 'List backups', risk: 'read', params: [P.siteName], timeoutMs: 60_000, display: hdisplay('backup-list'), helper: H('backup-list') });
 export const OP_H_BACKUP_NOW = hop({ id: 'helper.backup-now', title: 'Back up site now', risk: 'change', params: [P.siteName], timeoutMs: 7_500_000, display: (a) => `sudo -n ${HELPER_PATH} backup-now ${a[0]}  (frappe backup --with-files → /var/lib/baron/backups/<site>/<time>-manual + manifest)`, helper: H('backup-now') });
 export const OP_H_BACKUP_SCHEDULE = hop({
@@ -755,6 +794,7 @@ export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
     OP_H_SITE_START, OP_H_SITE_STOP, OP_H_SITE_RESTART, OP_H_SITE_REMOVE, OP_H_PROXY_STATUS, OP_H_SITE_DOMAIN, OP_H_SITE_DOMAIN_REMOVE,
     OP_H_SITE_UPDATE, OP_H_SITE_ROLLBACK, OP_H_SITE_RESIZE, OP_H_IMAGES_UNUSED, OP_H_BACKUP_LIST, OP_H_BACKUP_NOW, OP_H_BACKUP_SCHEDULE,
     OP_H_BACKUP_VERIFY, OP_H_BACKUP_READ, OP_H_BACKUP_UPLOAD, OP_H_BACKUP_UPLOAD_FINISH, OP_H_SITE_RESTORE, OP_H_BACKUP_DELETE,
+    OP_H_MONITOR, OP_H_SITE_LOGS, OP_H_SITE_APPLOGS, OP_H_SITE_APPLOG,
     OP_HELPER_PROBE, OP_HELPER_INSTALL, OP_HELPER_REMOVE, OP_BUILDER_RESOLVE_H,
   ].map((o) => [o.id, o]),
 );

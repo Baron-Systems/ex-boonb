@@ -20,7 +20,7 @@ import { ScriptedPrompter } from './scripted';
  * fixtures and to check server state independently of Baron.
  */
 const VM = process.env.BARON_VM_TESTS === '1';
-const EXT_ID = 'baron-systems.baron-frappe-manager';
+const EXT_ID = 'baron-systems.baron-server-manager';
 const SCRIPT = path.resolve(__dirname, '../../../test/vm/baron-vms.sh');
 const env = (k: string) => {
   const v = process.env[k];

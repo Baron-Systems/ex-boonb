@@ -16,7 +16,7 @@ import { Answer, ScriptedPrompter } from './scripted';
  * (like curl --resolve) and the proxy's own root certificate is trusted for the requests.
  */
 const VM = process.env.BARON_VM_TESTS === '1';
-const EXT_ID = 'baron-systems.baron-frappe-manager';
+const EXT_ID = 'baron-systems.baron-server-manager';
 const REPO = path.resolve(__dirname, '../../..');
 const SCRIPT = path.join(REPO, 'test/vm/baron-vms.sh');
 const VMNAME = 'baron-test-build';

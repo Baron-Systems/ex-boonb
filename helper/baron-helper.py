@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -IS
-"""baron-helper — the ONLY way the Baron account reaches Docker (Baron Frappe Manager, Phase 4d.0, 0.5.2).
+"""baron-helper — the ONLY way the Baron account reaches Docker (Baron Server Manager, Phase 4d.0, 0.5.2).
 
 Runs as root through exactly one sudoers rule. It is NOT a general command executor:
   * a fixed verb table; every argument is validated against an allowlist grammar;
@@ -27,8 +27,8 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.7.1"
-POLICY_VERSION = 8
+VERSION = "1.8.0"
+POLICY_VERSION = 9
 
 # ---------------------------------------------------------------- paths / test root
 
@@ -2863,7 +2863,7 @@ def v_backup_run(cfg, uid, pos, opts, audit):
         log.close()
 
 
-BACKUP_SERVICE = '''# Managed by Baron Frappe Manager — scheduled backup of {site}. Do not edit.
+BACKUP_SERVICE = '''# Managed by Baron Server Manager — scheduled backup of {site}. Do not edit.
 [Unit]
 Description=Baron scheduled backup of {site}
 After=docker.service
@@ -2873,7 +2873,7 @@ Type=oneshot
 ExecStart={helper} backup-run {site} scheduled
 '''
 
-BACKUP_TIMER = '''# Managed by Baron Frappe Manager — scheduled backup of {site}. Do not edit.
+BACKUP_TIMER = '''# Managed by Baron Server Manager — scheduled backup of {site}. Do not edit.
 [Unit]
 Description=Baron scheduled backup of {site} (daily {hour}:00)
 
@@ -3184,6 +3184,260 @@ def _restore_run(site, doc, d, log):
 
 
 
+# ---------------------------------------------------------------- Phase 8: monitoring and logs (read-only)
+# One snapshot per call: host figures from /proc and statvfs, per-container state and `docker stats`, the sites' Baron
+# state. Nothing runs permanently on the server; alerts are evaluated by the extension while it is connected.
+PROC = ROOT + "/proc" if ROOT else "/proc"
+APPLOG_MAX = 4 * 1024 * 1024
+
+RE.update({
+    "lines": re.compile(r"[1-9][0-9]{0,4}"),
+    "service": re.compile(r"backend|websocket|worker|scheduler|frontend|redis-cache|redis-queue|db"),
+    "applog": re.compile(r"(bench|site)/[a-z][a-z0-9_-]{0,60}\.log(\.[1-9])?"),
+})
+
+VERBS.update({
+    "monitor": ("read", [], {"--certs": None}),
+    "site-logs": ("read", ["site", "lines"], {"--service": "service", "--since": "since", "--follow": None}),
+    "site-applog": ("read", ["site"], {"--file": "applog", "--lines": "lines"}),
+})
+
+
+def _cpu_sample():
+    with open(PROC + "/stat") as f:
+        lines = f.read().splitlines()
+    v = [int(x) for x in lines[0].split()[1:9]]
+    return sum(v), v[3] + v[4], sum(1 for l in lines if re.match(r"cpu\d+ ", l))
+
+
+def _meminfo():
+    m = {}
+    with open(PROC + "/meminfo") as f:
+        for line in f:
+            k, _, rest = line.partition(":")
+            try:
+                m[k] = int(rest.split()[0]) * 1024
+            except (IndexError, ValueError):
+                pass
+    return m
+
+
+def _disk(path):
+    try:
+        st = os.statvfs(path)
+    except OSError:
+        return None
+    total, free, avail = st.f_blocks * st.f_frsize, st.f_bfree * st.f_frsize, st.f_bavail * st.f_frsize
+    used = total - free
+    return {"path": path[len(ROOT):] or "/", "total": total, "used": used, "avail": avail,
+            "percent": round(100.0 * used / (used + avail), 1) if used + avail else 0.0}
+
+
+def _bytes(text):
+    m = re.fullmatch(r"\s*([0-9.]+)\s*([KMGTP]?i?B)?\s*", text or "")
+    if not m:
+        return 0
+    mult = {"B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12, "KIB": 1024, "MIB": 1024 ** 2, "GIB": 1024 ** 3, "TIB": 1024 ** 4}
+    return int(float(m.group(1)) * mult.get((m.group(2) or "B").upper(), 1))
+
+
+def _host():
+    t1, i1, ncpu = _cpu_sample()
+    time.sleep(0.5)
+    t2, i2, _ = _cpu_sample()
+    cpu = round(100.0 * (1 - (i2 - i1) / (t2 - t1)), 1) if t2 > t1 else 0.0
+    m = _meminfo()
+    with open(PROC + "/loadavg") as f:
+        load = [float(x) for x in f.read().split()[:3]]
+    with open(PROC + "/uptime") as f:
+        uptime = int(float(f.read().split()[0]))
+    rc, o, _ = docker(["info", "--format", "{{.DockerRootDir}}"], READ_TIMEOUT)
+    droot = o.decode().strip() if rc == 0 and o.decode().strip().startswith("/") else "/var/lib/docker"
+    disks = [_disk(ROOT + "/" if ROOT else "/")]
+    d2 = _disk(ROOT + droot) if os.path.isdir(ROOT + droot) else None
+    if d2 and os.stat(ROOT + droot).st_dev != os.stat(ROOT + "/").st_dev:
+        disks.append(d2)
+    return {"cpuPercent": max(0.0, cpu), "cpus": ncpu, "load": load, "uptime": uptime,
+            "memTotal": m.get("MemTotal", 0), "memAvailable": m.get("MemAvailable", 0),
+            "swapTotal": m.get("SwapTotal", 0), "swapFree": m.get("SwapFree", 0), "disks": [d for d in disks if d]}
+
+
+def _containers():
+    rc, raw, _ = docker(["ps", "-aq", "--no-trunc"], READ_TIMEOUT)
+    ids = [i for i in raw.decode().split() if RE["id"].fullmatch(i)]
+    if not ids:
+        return []
+    rc, o, _ = docker(["container", "inspect", "--"] + ids, READ_TIMEOUT)
+    try:
+        docs = json.loads(o.decode() or "[]")
+    except ValueError:
+        docs = []
+    rc, o, _ = docker(["stats", "--no-stream", "--no-trunc", "--format", "{{json .}}"], 60)
+    stats = {}
+    for line in o.decode("utf-8", "replace").splitlines():
+        try:
+            s = json.loads(line)
+        except ValueError:
+            continue
+        used, _, limit = (s.get("MemUsage") or "").partition("/")
+        stats[s.get("ID", "")] = {"cpuPercent": float((s.get("CPUPerc") or "0").rstrip("%") or 0), "mem": _bytes(used)}
+    result = []
+    for d in docs if isinstance(docs, list) else []:
+        st, cfg, hc = d.get("State") or {}, d.get("Config") or {}, d.get("HostConfig") or {}
+        labels = cfg.get("Labels") or {}
+        cid = d.get("Id", "")
+        s = stats.get(cid) or next((v for k, v in stats.items() if k and cid.startswith(k)), None)
+        result.append({
+            "id": cid[:12], "name": (d.get("Name") or "").lstrip("/"), "site": labels.get("com.baronsystems.site"),
+            "service": labels.get("com.docker.compose.service"), "role": labels.get("com.baronsystems.role"),
+            "state": st.get("Status") or ("running" if st.get("Running") else "exited"), "running": bool(st.get("Running")),
+            "restarting": bool(st.get("Restarting")), "oomKilled": bool(st.get("OOMKilled")), "exitCode": st.get("ExitCode"),
+            "health": (st.get("Health") or {}).get("Status"), "startedAt": st.get("StartedAt"), "finishedAt": st.get("FinishedAt"),
+            "restartCount": d.get("RestartCount", 0), "memLimit": hc.get("Memory") or 0,
+            "cpuPercent": s["cpuPercent"] if s else None, "mem": s["mem"] if s else None,
+        })
+    return result
+
+
+def _newest_backup(doc):
+    base = "%s/%s" % (SITE_BACKUPS, doc.get("slug") or _slug(doc["site"]))
+    try:
+        ids = sorted(b for b in os.listdir(base) if RE["backup"].fullmatch(b))
+    except OSError:
+        return None
+    if not ids:
+        return None
+    b = ids[-1]
+    return {"id": b, "at": "%s-%s-%sT%s:%s:%sZ" % (b[0:4], b[4:6], b[6:8], b[9:11], b[11:13], b[13:15])}
+
+
+def v_monitor(cfg, uid, pos, opts, audit):
+    sites = []
+    proxy_running = False
+    if opts.get("--certs") and _proxy_exists():
+        rc, o, _ = docker(["container", "inspect", "--format", "{{.State.Running}}", PROXY], READ_TIMEOUT)
+        proxy_running = o.decode().strip() == "true"
+    if os.path.isdir(SITES_ROOT):
+        for slug in sorted(os.listdir(SITES_ROOT)):
+            doc = _read_json("%s/%s/site.json" % (SITES_ROOT, slug))
+            if not isinstance(doc, dict) or doc.get("state") == "removed":
+                continue
+            s = {k: doc.get(k) for k in ("site", "state", "mode", "tier", "message", "lastBackup", "lastBackupError", "backupSchedule", "createdAt")}
+            s["domain"] = (doc.get("domain") or {}).get("name") if isinstance(doc.get("domain"), dict) else None
+            s["newestBackup"] = _newest_backup(doc)
+            if doc.get("tier") in TIERS and doc.get("mode") in ("economy", "isolated"):
+                s["estimate"] = _site_estimate(doc["mode"], doc["tier"])
+            if s["domain"] and proxy_running:
+                s["certificate"] = _certificate(doc["site"])
+            sites.append(s)
+    out({"ok": True, "at": _now_iso(), "host": _host(), "containers": _containers(), "sites": sites})
+
+
+def v_site_logs(cfg, uid, pos, opts, audit):
+    site, lines = pos
+    doc = _site(site)
+    if not doc or not os.path.exists(_site_dir(site) + "/compose.yaml"):
+        raise Refused("not-found", EX_POLICY, "no site " + site)
+    d = _site_dir(site)
+    args = ["compose", "-p", "baron-" + _slug(site), "-f", d + "/compose.yaml", "--project-directory", d, "logs", "--timestamps", "--no-color",
+            "--tail", lines]
+    if "--since" in opts:
+        args += ["--since", opts["--since"]]
+    follow = bool(opts.get("--follow"))
+    if follow:
+        args += ["--follow"]
+    if "--service" in opts:
+        args += [opts["--service"]]
+    return stream(args, max_seconds=STREAM_MAX_SECONDS if follow else CHANGE_TIMEOUT, watch_stdin=follow)
+
+
+def _volume_path(name):
+    rc, o, _ = docker(["volume", "inspect", "--format", "{{.Mountpoint}}", name], READ_TIMEOUT)
+    path = o.decode().strip()
+    if rc != 0 or not path.startswith("/"):
+        return None
+    return ROOT + path
+
+
+def _open_dir(base, parts):
+    """Walk base/parts without following symlinks: the files belong to the container user, so a link must never lead root
+    elsewhere."""
+    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for p in parts:
+            nfd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _applog_dirs(doc):
+    proj = doc.get("project") or "baron-" + _slug(doc["site"])
+    return {"bench": (_volume_path(proj + "_logs"), []), "site": (_volume_path(proj + "_sites"), [doc["site"], "logs"])}
+
+
+def v_site_applog(cfg, uid, pos, opts, audit):
+    doc = _site(pos[0])
+    if not doc or doc.get("state") == "removed":
+        raise Refused("not-found", EX_POLICY, "no site " + pos[0])
+    dirs = _applog_dirs(doc)
+    if "--file" not in opts:
+        files = []
+        for where, (base, parts) in dirs.items():
+            if not base:
+                continue
+            try:
+                fd = _open_dir(base, parts)
+            except OSError:
+                continue
+            try:
+                for e in os.scandir(fd):
+                    if e.is_file(follow_symlinks=False) and RE["applog"].fullmatch(where + "/" + e.name):
+                        st = e.stat(follow_symlinks=False)
+                        files.append({"file": where + "/" + e.name, "size": st.st_size,
+                                      "modified": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(st.st_mtime))})
+            finally:
+                os.close(fd)
+        out({"ok": True, "site": doc["site"], "files": sorted(files, key=lambda f: f["file"])})
+        return 0
+    where, name = opts["--file"].split("/", 1)
+    base, parts = dirs[where]
+    try:
+        fd = _open_dir(base, parts) if base else None
+        if fd is None:
+            raise OSError
+        try:
+            f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        raise Refused("not-found", EX_POLICY, "no log file " + opts["--file"])
+    try:
+        st = os.fstat(f)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused("policy", EX_POLICY, "not a regular file")
+        start = max(0, st.st_size - APPLOG_MAX)
+        os.lseek(f, start, os.SEEK_SET)
+        data = b""
+        while len(data) < APPLOG_MAX:
+            chunk = os.read(f, 1 << 20)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(f)
+    text = data.decode("utf-8", "replace").splitlines()
+    if start > 0 and text:
+        text = text[1:]  # first line is cut
+    n = int(opts.get("--lines", "500"))
+    sys.stdout.write("\n".join(text[-n:]) + ("\n" if text else ""))
+    sys.stdout.flush()
+    return 0
+
+
 HANDLERS = {
     "version": v_version,
     "docker-info": v_docker_info,
@@ -3232,6 +3486,9 @@ HANDLERS = {
     "backup-upload-finish": v_backup_upload_finish,
     "site-restore": v_site_restore,
     "backup-delete": v_backup_delete,
+    "monitor": v_monitor,
+    "site-logs": v_site_logs,
+    "site-applog": v_site_applog,
 }
 
 

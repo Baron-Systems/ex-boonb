@@ -1,4 +1,4 @@
-# baron-helper — reference (0.10.1-7, helper 1.7.1, policy 8)
+# baron-helper — reference (0.11.0-8, helper 1.8.0, policy 9)
 
 The **only** way the Baron SSH account reaches Docker on a managed server. Source: `helper/baron-helper.py` (Python ≥ 3.10,
 standard library only). The extension embeds the exact source and its sha256 (`src/helper/helperSource.generated.ts`).
@@ -42,7 +42,7 @@ The installation removes `/etc/baron/approval.json` left by 0.5.0/0.5.1.
 ## sudoers (exact)
 
 ```
-# Managed by Baron Frappe Manager. Grants ONLY the root-owned helper, without password.
+# Managed by Baron Server Manager. Grants ONLY the root-owned helper, without password.
 Defaults:baron !requiretty
 Defaults:baron listpw=never
 Defaults!/opt/baron/bin/baron-helper env_reset, !setenv, secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
@@ -75,7 +75,7 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 - **Limits.** Reads time out after 30 s, changes after 120 s, streams after 12 h at most. Output is capped at 16 MiB.
 - **Exit codes.** 0 ok · 64 invalid request · 65 policy refusal · 69 Docker unavailable · 70 internal/integrity · 75 busy.
 
-## Allowed operations (44 + 3 internal)
+## Allowed operations (47 + 3 internal)
 
 ### Read — 18
 
@@ -125,6 +125,9 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `backup-upload-finish` | change | `<site>` `<upload>` | staging verified against its manifest → `<UTC>-uploaded` | otherwise discarded |
 | `site-restore` | destructive | `<site>` `<backup>` `[--allow-version-label]` | job unit: pre-restore backup → stop → DB recreated (root, stdin) + dump imported as the site user → files (renamed to this site) → `migrate` → start → ping | backup intact; not from newer code (frappe-only override with the flag) |
 | `backup-delete` | destructive | `<site>` `<backup>` | backup folder removed | refused for the backup a Rollback needs, or one being restored |
+| `monitor` | read | `[--certs]` | `/proc` + `statvfs` on the host; `ps -aq`, `container inspect` (state, restarts, OOM, limits; environment dropped), `stats --no-stream`; site states; with `--certs` the served certificates (`openssl s_client`) | – |
+| `site-logs` | read | `<site>` `<lines 1–99999>` `[--service <svc>]` `[--since <t>]` `[--follow]` | `compose -p baron-<slug> logs --timestamps --no-color --tail <n> [--since] [--follow] [svc]` | services from a fixed list; follow ends when the client goes away |
+| `site-applog` | read | `<site>` `[--file bench/<x>.log\|site/<x>.log]` `[--lines <n>]` | none (files read from the volume mountpoints): list, or the last lines (≤ 4 MiB) | every path component opened with `O_NOFOLLOW`; regular files only |
 | `site-resize` | change | `<site>` `<tier>` | compose re-rendered with the new limits/workers, `up -d` (restored on failure) | memory check for the larger size |
 | `site-domain-remove` | change | `<site>` | site file removed, `caddy reload`, `network disconnect`, `host_name` cleared | the site has a domain |
 | `site-remove` | destructive | `<site>` `[--delete-data]` | backup (`frappe backup --with-files`, copied to `/var/lib/baron/backups/<slug>/<UTC time>`), `compose down [-v]`; with `--delete-data` also `DROP DATABASE`/`DROP USER` in the shared MariaDB | the backup must succeed or nothing is removed |
@@ -179,8 +182,8 @@ A shell is refused (exit 65, with the reason) in a container that:
 
 | Someone has | Result |
 |---|---|
-| SSH access to `baron` (a developer) | the 44 fixed operations, each confirmed in their extension; no root, no `docker run`, no privileged/host shells |
-| Shell as `baron` without the extension | the same 44 operations by calling the helper directly — nothing more (no confirmation dialog, but still audited on the server) |
+| SSH access to `baron` (a developer) | the 47 fixed operations, each confirmed in their extension; no root, no `docker run`, no privileged/host shells |
+| Shell as `baron` without the extension | the same 47 operations by calling the helper directly — nothing more (no confirmation dialog, but still audited on the server) |
 | Write access to a repository used in a profile | its code runs only inside BuildKit build containers, on the restricted build network (below) — never on the host |
 | Root on the server | out of scope |
 | Tampered helper / config / sudoers / group / docker-config | detected on connect (sha256, owners, modes, symlinks, `sudo -n -l`, groups, socket mode) → read-only, never auto-repaired; the helper itself refuses to run; "Install Baron Helper" (sudo password) rewrites Baron's files |

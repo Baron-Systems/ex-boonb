@@ -2,6 +2,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { LogLevel } from '../logger';
 import type { PreflightThresholds } from '../../preflight/types';
+import { AlertThresholds, DEFAULT_ALERTS } from '../../monitor/model';
 
 /** Typed view of the `baron.*` settings with validated defaults. Pure: takes a getter so it is testable. */
 export interface BaronSettings {
@@ -13,6 +14,9 @@ export interface BaronSettings {
   connectTimeoutSec: number;
   controlPersistSec: number;
   thresholds: PreflightThresholds;
+  /** Phase 8: refresh of an open monitoring panel (seconds). */
+  dashboardSec: number;
+  alerts: AlertThresholds;
 }
 
 export const DEFAULTS: BaronSettings = {
@@ -24,6 +28,8 @@ export const DEFAULTS: BaronSettings = {
   connectTimeoutSec: 10,
   controlPersistSec: 600,
   thresholds: { minRamGB: 4, recommendedRamGB: 8, minDiskGB: 20, recommendedDiskGB: 40, minCpuCores: 2 },
+  dashboardSec: 10,
+  alerts: DEFAULT_ALERTS,
 };
 
 function numIn(v: unknown, min: number, max: number, dflt: number): number {
@@ -55,6 +61,14 @@ export function readSettings(get: SettingGetter): BaronSettings {
       minDiskGB: numIn(get('preflight.minDiskGB'), 1, 100000, DEFAULTS.thresholds.minDiskGB),
       recommendedDiskGB: numIn(get('preflight.recommendedDiskGB'), 1, 100000, DEFAULTS.thresholds.recommendedDiskGB),
       minCpuCores: Math.round(numIn(get('preflight.minCpuCores'), 1, 1024, DEFAULTS.thresholds.minCpuCores)),
+    },
+    dashboardSec: Math.round(numIn(get('monitor.dashboardSec'), 5, 3600, DEFAULTS.dashboardSec)),
+    alerts: {
+      enabled: get<boolean>('alerts.enabled') !== false,
+      diskPercent: numIn(get('alerts.diskPercent'), 50, 99, DEFAULT_ALERTS.diskPercent),
+      memPercent: numIn(get('alerts.memPercent'), 50, 99, DEFAULT_ALERTS.memPercent),
+      certDays: Math.round(numIn(get('alerts.certDays'), 1, 60, DEFAULT_ALERTS.certDays)),
+      backupHours: Math.round(numIn(get('alerts.backupHours'), 25, 720, DEFAULT_ALERTS.backupHours)),
     },
   };
 }

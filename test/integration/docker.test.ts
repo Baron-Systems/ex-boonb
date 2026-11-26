@@ -9,7 +9,7 @@ import type { BaronNode } from '../../src/ui/tree/nodes';
 import { ScriptedPrompter } from './scripted';
 import { TestSshd } from './sshd';
 
-const EXT_ID = 'baron-systems.baron-frappe-manager';
+const EXT_ID = 'baron-systems.baron-server-manager';
 const H = (c: string) => c.repeat(64);
 const ID = { mariadb: H('a'), siteA: H('b'), siteB: H('c'), oldTool: H('d') };
 

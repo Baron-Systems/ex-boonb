@@ -7,7 +7,7 @@ import type { BaronApi } from '../../src/extension';
 import type { ServerNode } from '../../src/ui/tree/nodes';
 import { ScriptedPrompter } from './scripted';
 
-export const EXT_ID = 'baron-systems.baron-frappe-manager';
+export const EXT_ID = 'baron-systems.baron-server-manager';
 
 /** name, host, port, user, auth, key path, environment, [testTarget], tags */
 export const addScript = (name: string, env: 'production' | 'staging' | 'test' = 'production') => [

@@ -1,8 +1,8 @@
 {
-  "name": "baron-frappe-manager",
-  "displayName": "Baron Frappe Manager",
+  "name": "baron-server-manager",
+  "displayName": "Baron Server Manager",
   "description": "Private tool to manage Frappe sites on remote Docker VPS servers over SSH.",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "publisher": "baron-systems",
   "private": true,
   "license": "SEE LICENSE IN LICENSE.txt",
@@ -19,7 +19,7 @@
       "activitybar": [
         {
           "id": "baron",
-          "title": "Baron Frappe Manager",
+          "title": "Baron Server Manager",
           "icon": "media/baron.svg"
         }
       ]
@@ -537,6 +537,30 @@
         "title": "Delete Backup…",
         "category": "Baron",
         "icon": "$(trash)"
+      },
+      {
+        "command": "baron.monitor.open",
+        "title": "Open Monitor",
+        "category": "Baron",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "baron.monitor.alerts",
+        "title": "Show Alerts",
+        "category": "Baron",
+        "icon": "$(warning)"
+      },
+      {
+        "command": "baron.sites.logs",
+        "title": "Site Logs (all services)…",
+        "category": "Baron",
+        "icon": "$(output)"
+      },
+      {
+        "command": "baron.sites.frappeLogs",
+        "title": "Frappe Log Files…",
+        "category": "Baron",
+        "icon": "$(file-text)"
       }
     ],
     "menus": {
@@ -934,6 +958,16 @@
           "group": "1_site@3"
         },
         {
+          "command": "baron.sites.logs",
+          "when": "view == baron.servers && viewItem =~ /^site\\./",
+          "group": "1_site@4"
+        },
+        {
+          "command": "baron.sites.frappeLogs",
+          "when": "view == baron.servers && viewItem =~ /^site\\./",
+          "group": "1_site@5"
+        },
+        {
           "command": "baron.sites.start",
           "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
           "group": "2_lifecycle@1"
@@ -1037,6 +1071,16 @@
           "command": "baron.backups.delete",
           "when": "view == baron.servers && viewItem == backup",
           "group": "9_danger@2"
+        },
+        {
+          "command": "baron.monitor.open",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
+          "group": "inline@2"
+        },
+        {
+          "command": "baron.monitor.open",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
+          "group": "1_server@0"
         }
       ],
       "editor/title": [
@@ -1108,7 +1152,7 @@
       ]
     },
     "configuration": {
-      "title": "Baron Frappe Manager",
+      "title": "Baron Server Manager",
       "properties": {
         "baron.localBackupDir": {
           "type": "string",
@@ -1120,7 +1164,47 @@
           "default": 30,
           "minimum": 5,
           "maximum": 3600,
-          "description": "Monitoring refresh interval in seconds (used from Phase 8)."
+          "description": "Docker inventory refresh interval in seconds while connected (the Containers view)."
+        },
+        "baron.monitor.dashboardSec": {
+          "type": "number",
+          "default": 10,
+          "minimum": 5,
+          "maximum": 3600,
+          "description": "Refresh interval of an open monitoring panel, in seconds. Nothing is polled while the panel is hidden or closed."
+        },
+        "baron.alerts.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check every connected server once a minute and warn about problems (disk, memory, stopped services, certificates, backups). Runs inside VS Code only; nothing is installed on the server."
+        },
+        "baron.alerts.diskPercent": {
+          "type": "number",
+          "default": 85,
+          "minimum": 50,
+          "maximum": 99,
+          "description": "Alert when a disk is fuller than this percentage."
+        },
+        "baron.alerts.memPercent": {
+          "type": "number",
+          "default": 90,
+          "minimum": 50,
+          "maximum": 99,
+          "description": "Alert when server memory use is above this percentage."
+        },
+        "baron.alerts.certDays": {
+          "type": "number",
+          "default": 14,
+          "minimum": 1,
+          "maximum": 60,
+          "description": "Alert when an HTTPS certificate expires in fewer days than this."
+        },
+        "baron.alerts.backupHours": {
+          "type": "number",
+          "default": 48,
+          "minimum": 25,
+          "maximum": 720,
+          "description": "For sites with scheduled backups: alert when the newest backup is older than this many hours."
         },
         "baron.network.subnetPool": {
           "type": "string",
@@ -1248,7 +1332,7 @@
     "test:unit": "npm run compile-tests && mocha --ui tdd \"out/test/unit/**/*.test.js\"",
     "test:integration": "npm run build && npm run compile-tests && node out/test/integration/runTests.js",
     "test": "npm run test:unit && npm run test:integration",
-    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-frappe-manager-0.10.1-7.vsix",
+    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-server-manager-0.11.0-8.vsix",
     "test:vm": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm. node out/test/integration/runTests.js",
     "test:vm4a": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4a node out/test/integration/runTests.js",
     "test:vm4b": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4b node out/test/integration/runTests.js",
@@ -1259,7 +1343,8 @@
     "test:vm4e": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4e node out/test/integration/runTests.js",
     "test:vm5": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm5 node out/test/integration/runTests.js",
     "test:vm6": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm6 node out/test/integration/runTests.js",
-    "test:vm7": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm7 node out/test/integration/runTests.js"
+    "test:vm7": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm7 node out/test/integration/runTests.js",
+    "test:vm8": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm8 node out/test/integration/runTests.js"
   },
   "devDependencies": {
     "@eslint/js": "9.14.0",

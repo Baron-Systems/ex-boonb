@@ -35,6 +35,8 @@ if argv[:1] == ["version"]:
     done('{"Server":{"Version":"29.1.0"}}\n')
 if argv[:2] == ["compose", "version"]:
     done("5.0.0\n")
+if argv[:1] == ["info"] and "{{.DockerRootDir}}" in argv:
+    done("/var/lib/docker\n")
 if argv[:1] == ["info"]:
     done('{"ServerVersion":"29.1.0"}\n')
 if argv[:2] == ["ps", "-aq"]:
@@ -89,6 +91,9 @@ if argv[:1] == ["compose"]:
         state["sharedDb"] = True
     if proj == "baron-proxy" and rest[:2] == ["up", "-d"]:
         state["proxy"] = True
+    if rest[:1] == ["logs"]:
+        save()
+        done("backend-1  | 2026-11-26T10:00:00Z booted\n")
     if rest[:1] == ["up"]:
         p_state["up"] = sorted(set(p_state["up"] + (rest[2:] or ["*"])))
     if rest[:1] == ["run"] and "migrate" in rest:
@@ -264,7 +269,9 @@ if argv[:2] == ["volume", "inspect"]:
     done(json.dumps([{"Name": i}]), 0 if i in state.get("volumes", []) else 1)
 if argv[:1] in (["start"], ["stop"], ["restart"]) or argv[:2] in (["container", "rm"], ["image", "rm"], ["network", "rm"], ["volume", "rm"]):
     done(argv[-1] + "\n")
-if argv[:2] in (["image", "ls"], ["network", "ls"], ["volume", "ls"]) or argv[:1] == ["stats"]:
+if argv[:1] == ["stats"]:
+    done("".join(json.dumps(x) + "\n" for x in state.get("stats", [])))
+if argv[:2] in (["image", "ls"], ["network", "ls"], ["volume", "ls"]):
     done("")
 if argv[:1] == ["logs"] or argv[:1] == ["events"]:
     with open(LOG + ".pid", "w") as f:

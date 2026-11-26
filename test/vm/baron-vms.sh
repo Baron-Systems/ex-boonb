@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Disposable Ubuntu 24.04 test VMs for Baron Frappe Manager (KVM/libvirt, qemu:///system, default NAT network).
+# Disposable Ubuntu 24.04 test VMs for Baron Server Manager (KVM/libvirt, qemu:///system, default NAT network).
 #
 #   test/vm/baron-vms.sh create        download+verify the cloud image, create both VMs, wait for cloud-init, snapshot "clean"
 #   test/vm/baron-vms.sh create-2204   (Phase 4d.0) also create baron-test-2204 (Ubuntu 22.04 + Docker) with snapshot "clean"
