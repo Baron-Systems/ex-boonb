@@ -25,6 +25,7 @@ import {
   VolumeNode,
 } from './nodes';
 import { backupProblem, certificateLabel, SiteRecord } from '../../sites/model';
+import { bytes, offsiteProblem, OffsiteStatus, VaultStatus } from '../../backup/model';
 
 import { describeAccess, HelperStatus } from '../../helper/HelperService';
 
@@ -53,6 +54,9 @@ export interface TreeSources {
   backups?: (serverId: string, site: string) => import('../../sites/model').BackupList | undefined;
   /** Phase 8: current alerts per server */
   alerts?: (serverId: string) => import('../../monitor/model').Alert[];
+  /** Phase 9 */
+  vault?: (serverId: string) => import('../../backup/model').VaultStatus | undefined;
+  offsite?: (serverId: string) => import('../../backup/model').OffsiteStatus | undefined;
 }
 
 const GB = 1024 ** 3;
@@ -96,6 +100,13 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
             : r
               ? `preflight ${time(r.collectedAt)}`
               : undefined;
+        if (node.server.role === 'backup') {
+          const v = this.src.vault?.(node.server.id);
+          return [
+            new SectionNode(node.server.id, 'overview', 'Overview', 'info'),
+            new SectionNode(node.server.id, 'vault', 'Backup Storage', 'archive', v?.prepared ? `${bytes(v.free ?? 0)} free · ${(v.servers ?? []).filter((x) => x.authorized).length} server(s)` : undefined),
+          ];
+        }
         return [
           new SectionNode(node.server.id, 'overview', 'Overview', 'info'),
           new SectionNode(node.server.id, 'sites', 'Sites', 'globe'),
@@ -129,6 +140,7 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
           new InfoNode(`${sid}:net`, 'Network', `${x.subnet} · 127.0.0.1:${x.port} on the server`, 'plug'),
           new InfoNode(`${sid}:dom`, 'Domain', x.domain ? `https://${x.domain.name}${x.domain.www ? ' (+ www)' : ''} · ${certificateLabel(x.certificate)}` : 'none — Open Site uses the SSH tunnel', x.domain ? 'lock' : 'unlock'),
           ...(x.message ? [new InfoNode(`${sid}:msg`, 'Message', x.message, 'warning')] : []),
+          ...offsiteNode(sid, this.src.offsite?.(node.serverId), x.site),
           ...(x.state === 'removed' ? [] : [new BackupsNode(node.serverId, x.site, (() => {
             const v = this.src.backups?.(node.serverId, x.site);
             const problem = backupProblem(v);
@@ -143,7 +155,11 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
             { title: 'Refresh Backups', command: 'baron.backups.refresh', arguments: [{ serverId: node.serverId, site: node.site }] })];
         }
         return v.backups.length
-          ? v.backups.map((b) => new BackupNode(node.serverId, node.site, b))
+          ? v.backups.map((b) => {
+            const o = this.src.offsite?.(node.serverId);
+            const os = o?.configured ? o.sites.find((x) => x.site === node.site) : undefined;
+            return new BackupNode(node.serverId, node.site, b, os ? (os.sent.includes(b.id) ? 'sent' : os.pending.includes(b.id) ? 'pending' : undefined) : undefined);
+          })
           : [new PlaceholderNode(`ph:bk0:${node.serverId}:${node.site}`, 'No backups yet — Backup Now', 'Create one from the menu.',
             { title: 'Backup Now', command: 'baron.backups.now', arguments: [{ serverId: node.serverId, site: node.site }] })];
       }
@@ -176,6 +192,9 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
       return list.length
         ? list.map((p) => new ProfileNode(server.id, p))
         : [new PlaceholderNode(`ph:${server.id}:profiles-empty`, 'No profiles yet — New Framework Profile…', 'Create one from the section menu.', { title: 'New Framework Profile', command: 'baron.profiles.new', arguments: [{ serverId: server.id }] })];
+    }
+    if (node.kind === 'vault') {
+      return vaultNodes(server, this.src.vault?.(server.id), this.src.store.list());
     }
     if (node.kind === 'infrastructure') {
       return INFRA_SECTIONS.map((s) => new SectionNode(server.id, s.kind, s.label, s.icon));
@@ -372,4 +391,38 @@ function infraNodes(s: ServerRecord, kind: SectionKind, r: PreflightReport | und
     default:
       return [];
   }
+}
+
+/** Phase 9: offsite state of a site (only when the server sends backups to a backup server). */
+function offsiteNode(sid: string, o: OffsiteStatus | undefined, site: string): BaronNode[] {
+  if (!o?.configured) {
+    return [];
+  }
+  const st = o.sites.find((x) => x.site === site);
+  const problem = offsiteProblem(st);
+  const last = st?.lastSent ? `last copy ${new Date(st.lastSent.at).toLocaleString()}` : 'nothing sent yet';
+  return [new InfoNode(`${sid}:offsite`, 'Offsite', `${problem ? '⚠ ' + problem : last}${st?.pending.length ? ` · ${st.pending.length} pending` : ''} → ${o.vault ?? o.host}`,
+    problem ? 'warning' : 'cloud', undefined, undefined, problem ? 'list.warningForeground' : undefined)];
+}
+
+/** Phase 9: what a backup server holds. */
+function vaultNodes(s: ServerRecord, v: VaultStatus | undefined, all: ServerRecord[]): BaronNode[] {
+  const p = `vault:${s.id}`;
+  if (!v) {
+    return [new PlaceholderNode(`${p}:load`, 'Load backup storage', 'Read the backup server status.', { title: 'Refresh', command: 'baron.vault.refresh', arguments: [{ serverId: s.id }] })];
+  }
+  if (!v.prepared) {
+    return [new PlaceholderNode(`${p}:prep`, 'Not prepared — Prepare Backup Server…', 'Run Prepare Backup Server on this server.', { title: 'Prepare', command: 'baron.vault.prepare', arguments: [{ serverId: s.id }] })];
+  }
+  const used = (v.total ?? 0) - (v.free ?? 0);
+  const pct = v.total ? Math.round((100 * used) / v.total) : 0;
+  const names = new Map(all.map((x) => [x.id, x.name]));
+  return [
+    new InfoNode(`${p}:disk`, 'Disk', `${bytes(v.free ?? 0)} free of ${bytes(v.total ?? 0)} (${pct}% used)`, pct > 85 ? 'warning' : 'database', undefined, undefined, pct > 85 ? 'list.warningForeground' : undefined),
+    new InfoNode(`${p}:ret`, 'Retention', `newest of the last ${v.retention?.daily ?? 30} days + ${v.retention?.monthly ?? 12} months, per site`, 'history'),
+    ...(v.servers ?? []).map((x) => new InfoNode(`${p}:srv:${x.serverId}`, x.name ?? x.serverId.slice(0, 8),
+      `${x.authorized ? '' : 'revoked · '}${x.backups} backup(s) · ${bytes(x.bytes)} · ${x.sites.length} site(s)${x.newest ? ` · newest ${x.newest.slice(0, 8)}` : ''}`,
+      x.authorized ? 'vm' : 'circle-slash', `${[...names.values()].includes(x.name ?? '') ? '' : 'not in this extension · '}${x.sites.join(', ')}`)),
+    ...(!(v.servers ?? []).length ? [new PlaceholderNode(`${p}:none`, 'No server sends backups here yet', 'Use "Enable Offsite Backups…" on a server with sites.')] : []),
+  ];
 }

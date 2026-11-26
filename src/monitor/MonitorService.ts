@@ -3,9 +3,9 @@ import { Logger } from '../core/logger';
 import { ServerStore } from '../core/config/serverStore';
 import { HelperService } from '../helper/HelperService';
 import { helperReply } from '../helper/protocol';
-import { OP_H_MONITOR } from '../ops/catalog';
+import { OP_H_MONITOR, OP_H_VAULT_STATUS } from '../ops/catalog';
 import { ConnectionManager } from '../transport/ConnectionManager';
-import { Alert, AlertThresholds, evaluateAlerts, History, MonitorSnapshot, newAlerts } from './model';
+import { Alert, AlertThresholds, evaluateAlerts, History, MonitorSnapshot, newAlerts, vaultAlerts } from './model';
 
 interface ServerMonitor {
   snapshot?: MonitorSnapshot;
@@ -151,9 +151,40 @@ export class MonitorService {
     this.timer = setInterval(() => void this.checkAll(), this.checkMs);
   }
 
+  /** Phase 9: a backup server has no Docker — its check is the disk of the backup storage. */
+  async checkVault(serverId: string): Promise<Alert[]> {
+    const e = this.entry(serverId);
+    try {
+      const r = await this.connections.run(serverId, OP_H_VAULT_STATUS, []);
+      const reply = helperReply(r.stdout) as { ok?: boolean; free?: number; total?: number; message?: string } | undefined;
+      if (!reply?.ok) {
+        throw new BaronError('Remote', `Backup server status unavailable: ${reply?.message ?? `exit ${r.code}`}`);
+      }
+      const before = e.alerts;
+      e.alerts = vaultAlerts(reply, this.thresholds());
+      e.error = undefined;
+      const fresh = newAlerts(e.alerts, before);
+      if (fresh.length) {
+        this.notify(serverId, fresh);
+      }
+      return e.alerts;
+    } catch (err) {
+      e.error = err instanceof Error ? err.message : String(err);
+      throw err;
+    } finally {
+      this.emit(serverId);
+    }
+  }
+
   async checkAll(): Promise<void> {
     for (const s of this.store.list()) {
       try {
+        if (s.role === 'backup') {
+          if (await this.available(s.id)) {
+            await this.checkVault(s.id);
+          }
+          continue;
+        }
         if (await this.available(s.id)) {
           await this.refresh(s.id);
         }

@@ -1,0 +1,21 @@
+setup: image d3a436a38518 (frappe + erpnext); site off.example.com with frappe only (Economy, Small); ToDos 1
+
+1 backup server without Docker: helper 1.9.0 verified; account: baron-vault:x:999:988:Baron offsite backups (receive only):/var/lib/baron/vault-home:/bin/sh; *
+
+2 offsite: 20261126-194155-manual → 6 files on the vault (20261127_011153-off_example_com-database.sql.gz.gpg, 20261127_011153-off_example_com-files.tar.gpg, 20261127_011153-off_example_com-private-files.tar.gpg, 20261127_011153-off_example_com-site_config_backup.json.gpg, manifest.json.gpg, meta.json); key not on the vault; pending 0
+
+3 receive-only: shell → rc=64; delete request refused; no pty; re-send kept the stored copy
+
+4 vault blocked: backup 20261126-194231-manual OK locally; offsite error "upload of 20261126-194231-manual failed: ssh: connect to host 192.168.122.23 port 22: Connection refused"; alert "off.example.com: offsite upload FAILED — upload of 20261126-194231-manual failed: ssh: connect to host 192.168.122.23 port 22: Connection refused"
+
+4b Send Offsite Now: pending 0, error cleared, 20261126-194231-manual on the vault
+
+5 drill: create the temporary site ✔ 74s · copy the backup to it ✔ 0s · restore it ✔ 48s · check the restored site ✔ 4s · delete the temporary site ✔ 5s; 2 users, 276 DocTypes; nothing left
+
+6 restore from offsite 20261126-194155-manual: ToDos 2 → 1; backups now pre-restore, uploaded, manual, manual
+
+7 maintenance: page 503 while on, 200 after; scheduler off → check false, on → true; apps frappe
+
+8 migrate ✔; install erpnext ✔ (apps ["erpnext"]); remove ✔ (apps []); 3 pre-maint backups
+
+9 Backup Center rendered (2931 chars); vault VM-Build: 2 copies

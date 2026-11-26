@@ -8,6 +8,12 @@ import { promises as fs, createReadStream, createWriteStream } from 'node:fs';
 import * as path from 'node:path';
 import {
   OP_H_BACKUP_DELETE,
+  OP_H_BACKUP_IMPORT,
+  OP_H_SITE_APP_INSTALL,
+  OP_H_SITE_APP_UNINSTALL,
+  OP_H_SITE_CHECK,
+  OP_H_SITE_MAINT,
+  OP_H_SITE_MIGRATE,
   OP_H_BACKUP_LIST,
   OP_H_SITE_APPLOGS,
   OP_H_SITE_TUNNEL,
@@ -37,6 +43,7 @@ import {
   OP_H_SITE_STOP,
   OpSpec,
 } from '../ops/catalog';
+import type { Approval } from '../ops/approval';
 import { SafetyGate } from '../ops/safety';
 import { ConnectionManager } from '../transport/ConnectionManager';
 import { CancelToken } from '../transport/ssh/process';
@@ -623,5 +630,146 @@ export class SiteService {
       ...(allowVersionLabel ? ['VERSION-LABEL OVERRIDE: the backup reports a higher frappe version than the site runs; allowed only as a version-number correction of the same code.'] : []),
     ], true, s.site);
     return String(reply.state);
+  }
+
+  // ---------------------------------------------------------------- Phase 9: maintenance, applications, plans
+
+  /** Run a helper change with an approval minted elsewhere (a plan); throws with the helper's message on failure. */
+  async runApproved(serverId: string, op: OpSpec, args: string[], approval: Approval, secretStdin?: string): Promise<Record<string, unknown>> {
+    const r = await this.helper.runChange(serverId, op, args, approval, secretStdin ? { secretStdin } : {});
+    const reply = helperReply(r.stdout);
+    if (r.code !== 0 || !reply?.ok) {
+      throw new BaronError('Remote', `${op.title} failed: ${reply?.message ?? r.stdout.trim().split('\n').pop()}`);
+    }
+    this.emit(serverId);
+    return reply;
+  }
+
+  /** Poll the site until no job runs on it (creation, update, restore, maintenance). */
+  async waitIdle(serverId: string, site: string, timeoutMs = 3 * 3600_000, everyMs = 4000, onStep?: (step: string) => void): Promise<SiteRecord> {
+    const busy = new Set(['creating', 'updating', 'rolling-back', 'restoring', 'maintaining']);
+    const end = Date.now() + timeoutMs;
+    let last = '';
+    for (;;) {
+      const s = await this.status(serverId, site);
+      if (!s) {
+        throw new BaronError('NotFound', `Site ${site} no longer exists.`);
+      }
+      const step = `${s.state}${s.step ? ` · ${s.step}` : ''}`;
+      if (step !== last) {
+        onStep?.(step);
+        last = step;
+      }
+      if (!busy.has(s.state)) {
+        return s;
+      }
+      if (Date.now() > end) {
+        throw new BaronError('Remote', `${site} is still ${s.state} after ${Math.round(timeoutMs / 60000)} min.`);
+      }
+      await new Promise((r) => setTimeout(r, everyMs));
+    }
+  }
+
+  async check(serverId: string, site: string): Promise<{ ping: boolean; users: number; doctypes: number; tables: number; installedApps: string[]; maintenance: boolean; scheduler: boolean | null }> {
+    const r = await this.connections.run(serverId, OP_H_SITE_CHECK, [site]);
+    const reply = helperReply(r.stdout) as (Record<string, unknown> & { ok?: boolean; message?: string }) | undefined;
+    if (!reply?.ok) {
+      throw new BaronError('Remote', `Site check failed: ${reply?.message ?? `exit ${r.code}`}`);
+    }
+    return reply as never;
+  }
+
+  private static readonly MAINT_TEXT: Record<string, string[]> = {
+    'clear-cache': ['Clears the cache of the site (frappe clear-cache and clear-website-cache). Pages are slower for a moment while it refills.'],
+    'maintenance-on': ['Visitors see "under maintenance"; Administrator can still log in. Turn it off with Maintenance Mode Off.'],
+    'maintenance-off': ['The site is open to visitors again.'],
+    'scheduler-on': ['Scheduled jobs (e-mails, reports, auto-repeat, …) run again.'],
+    'scheduler-off': ['Scheduled jobs stop until you turn the scheduler on again. The site itself keeps working.'],
+  };
+
+  async maint(serverId: string, site: string, action: 'clear-cache' | 'maintenance-on' | 'maintenance-off' | 'scheduler-on' | 'scheduler-off'): Promise<string> {
+    const reply = await this.approved(serverId, OP_H_SITE_MAINT, [site, action], `${site}: ${action}`, SiteService.MAINT_TEXT[action]);
+    await this.list(serverId).catch(() => undefined);
+    return String(reply.output ?? '');
+  }
+
+  async migrate(serverId: string, site: string): Promise<string> {
+    const reply = await this.approved(serverId, OP_H_SITE_MIGRATE, [site], `migrate ${site}`, [
+      'A full backup is taken first ("pre-maint"); if it fails, nothing changes.',
+      'Background jobs stop while frappe migrate runs; the site stays reachable.',
+      'If migrate fails, the site is STOPPED with the error and the backup to restore is named.',
+    ]);
+    return String(reply.state);
+  }
+
+  async installApp(serverId: string, site: string, app: string): Promise<string> {
+    const reply = await this.approved(serverId, OP_H_SITE_APP_INSTALL, [site, app], `${app} on ${site}`, [
+      `Installs ${app} (already in the site's image) on ${site}: frappe install-app creates its tables and runs its setup.`,
+      'A full backup is taken first; if the installation fails, the site is stopped and the backup to restore is named.',
+    ]);
+    return String(reply.state);
+  }
+
+  async uninstallApp(serverId: string, site: string, app: string): Promise<string> {
+    const reply = await this.approved(serverId, OP_H_SITE_APP_UNINSTALL, [site, app], `${app} on ${site}`, [
+      `REMOVES ${app} from ${site}: frappe uninstall-app DELETES its DocTypes, tables and every record in them.`,
+      'A full backup is taken first ("pre-maint"). The application stays in the image (it can be installed again).',
+      'Note: that backup contains the application, so restoring it needs the application installed again first.',
+    ], true, app);
+    return String(reply.state);
+  }
+
+  /** Upload already-ENCRYPTED backup files (from the backup server) to the staging area; returns the upload id. */
+  async uploadFiles(serverId: string, site: string, srcDir: string, names: string[], progress?: (msg: string) => void): Promise<string> {
+    const id = randomBytes(8).toString('hex');
+    const CHUNK = 8 * 1024 * 1024;
+    for (const name of names) {
+      const fh = await fs.open(path.join(srcDir, name), 'r');
+      try {
+        const buf = Buffer.alloc(CHUNK);
+        for (let i = 0; ; i++) {
+          const { bytesRead } = await fh.read(buf, 0, CHUNK, null);
+          if (!bytesRead && i > 0) {
+            break;
+          }
+          progress?.(`${name} part ${i + 1}`);
+          const r = await this.connections.run(serverId, OP_H_BACKUP_UPLOAD, [site, id, name, String(i)], { stdinData: buf.subarray(0, bytesRead).toString('base64') });
+          if (r.code !== 0) {
+            throw new BaronError('Remote', `Upload of ${name} failed: ${helperReply(r.stdout)?.message ?? `exit ${r.code}`}`);
+          }
+          if (bytesRead < CHUNK) {
+            break;
+          }
+        }
+      } finally {
+        await fh.close();
+      }
+    }
+    return id;
+  }
+
+  /** Decrypt an uploaded offsite backup on the server (key on stdin) and keep it as an "uploaded" backup of the site. */
+  async importEncrypted(serverId: string, site: string, uploadId: string, key: string, approval?: Approval): Promise<string> {
+    if (approval) {
+      const reply = await this.runApproved(serverId, OP_H_BACKUP_IMPORT, [site, uploadId], approval, JSON.stringify({ passphrase: key }));
+      await this.backups(serverId, site).catch(() => undefined);
+      return String(reply.backup);
+    }
+    const server = this.store.require(serverId);
+    await this.helper.assertCanManage(serverId);
+    const req = {
+      server, op: OP_H_BACKUP_IMPORT, args: [site, uploadId], target: `offsite backup for ${site}`, confirmName: site,
+      impact: { level: 'isolated' as const, blockers: [], effects: [`Decrypts the uploaded files on ${server.name}, verifies them against their manifest and keeps them as a backup of ${site} ("uploaded"). Nothing is restored yet.`], affectedGroups: [], requireTypedConfirmation: false },
+    };
+    const a = await this.gate.request(req);
+    try {
+      const reply = await this.runApproved(serverId, OP_H_BACKUP_IMPORT, [site, uploadId], a, JSON.stringify({ passphrase: key }));
+      await this.gate.record(req, 'succeeded', String(reply.backup ?? ''));
+      await this.backups(serverId, site).catch(() => undefined);
+      return String(reply.backup);
+    } catch (e) {
+      await this.gate.record(req, 'failed', e instanceof Error ? e.message : String(e));
+      throw e;
+    }
   }
 }

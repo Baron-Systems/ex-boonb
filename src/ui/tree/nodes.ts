@@ -17,6 +17,7 @@ export type SectionKind =
   | 'sites'
   | 'infrastructure'
   | 'profiles'
+  | 'vault'
   | 'infra.containers'
   | 'infra.images'
   | 'infra.databases'
@@ -65,7 +66,8 @@ export class ServerNode {
               ? 'disconnected'
               : 'host key not verified';
     item.description = `${this.alertCount ? `⚠ ${this.alertCount} alert${this.alertCount === 1 ? '' : 's'} · ` : ''}${s.username}@${s.host}${s.port !== 22 ? `:${s.port}` : ''} · ${connText}${this.isActive ? ' · active' : ''}`;
-    item.contextValue = `server.${s.status}.${s.environment}.${this.conn.state}`;
+    // Phase 9: a backup server has its own menus (vault.…): no sites, Docker or profiles there
+    item.contextValue = `${s.role === 'backup' ? 'vault' : 'server'}.${s.status}.${s.environment}.${this.conn.state}`;
     const envColor = s.environment === 'production' ? 'charts.red' : s.environment === 'staging' ? 'charts.yellow' : 'charts.green';
     item.iconPath =
       this.conn.state === 'connected'
@@ -75,10 +77,10 @@ export class ServerNode {
           : this.conn.state === 'connecting'
             ? new vscode.ThemeIcon('loading~spin')
             : s.status === 'verified'
-              ? new vscode.ThemeIcon('server', new vscode.ThemeColor(envColor))
+              ? new vscode.ThemeIcon(s.role === 'backup' ? 'archive' : 'server', new vscode.ThemeColor(envColor))
               : new vscode.ThemeIcon('unverified', new vscode.ThemeColor('list.warningForeground'));
     const md = new vscode.MarkdownString(undefined, true);
-    md.appendMarkdown(`**${escapeMd(s.name)}** — ${s.environment}\n\n`);
+    md.appendMarkdown(`**${escapeMd(s.name)}** — ${s.environment}${s.role === 'backup' ? ' · backup server' : ''}\n\n`);
     md.appendMarkdown(`- Endpoint: \`${s.username}@${s.host}:${s.port}\`${s.sshConfigAlias ? ` (alias \`${s.sshConfigAlias}\`)` : ''}\n`);
     md.appendMarkdown(`- Host key: ${s.hostKey ? `\`${s.hostKey.sha256}\` (${s.hostKey.method})` : '**not verified**'}\n`);
     md.appendMarkdown(`- Connection: ${connText}${this.conn.state === 'error' ? ` — ${escapeMd(this.conn.message)}` : ''}\n`);
@@ -287,9 +289,9 @@ export class SiteNode {
     const item = new vscode.TreeItem(this.s.site, vscode.TreeItemCollapsibleState.Collapsed);
     item.id = `site:${this.serverId}:${this.s.site}`;
     const running = this.s.services?.filter((c) => c.State === 'running').length;
-    item.description = `${this.s.state}${this.s.state === 'creating' && this.s.step ? ` (${this.s.step})` : ''}${this.s.domain ? ` · https://${this.s.domain.name}${this.s.domain.via === 'tunnel' ? ' (Cloudflare Tunnel)' : ''}` : ''} · ${this.s.mode} · ${this.s.tier}${this.tunnelPort ? ` · open at 127.0.0.1:${this.tunnelPort}` : ''}${running !== undefined && this.s.services?.length ? ` · ${running}/${this.s.services.length} up` : ''}`;
+    item.description = `${this.s.state}${['creating', 'maintaining', 'restoring', 'updating'].includes(this.s.state) && this.s.step ? ` (${this.s.step})` : ''}${this.s.maintenanceMode ? ' · maintenance mode' : ''}${this.s.schedulerPaused ? ' · scheduler off' : ''}${this.s.domain ? ` · https://${this.s.domain.name}${this.s.domain.via === 'tunnel' ? ' (Cloudflare Tunnel)' : ''}` : ''} · ${this.s.mode} · ${this.s.tier}${this.tunnelPort ? ` · open at 127.0.0.1:${this.tunnelPort}` : ''}${running !== undefined && this.s.services?.length ? ` · ${running}/${this.s.services.length} up` : ''}`;
     item.contextValue = `site.${this.s.state}${this.s.previous ? '.prev' : ''}`;
-    const icon: string = ({ ready: 'globe', creating: 'loading~spin', failed: 'error', removed: 'circle-slash', updating: 'sync~spin', 'rolling-back': 'history', 'update-failed': 'error' } as Record<string, string>)[this.s.state] ?? 'globe';
+    const icon: string = ({ ready: 'globe', creating: 'loading~spin', failed: 'error', removed: 'circle-slash', updating: 'sync~spin', 'rolling-back': 'history', 'update-failed': 'error', restoring: 'history', maintaining: 'tools' } as Record<string, string>)[this.s.state] ?? 'globe';
     item.iconPath = new vscode.ThemeIcon(icon, /failed/.test(this.s.state) ? new vscode.ThemeColor('testing.iconFailed') : undefined);
     item.tooltip = `${this.s.site}\n${this.s.image} · ${this.s.project}\n${this.s.message ?? ''}${this.alerts.map((a) => `\n⚠ ${a}`).join('')}`.trim();
     if (this.alerts.length) {
@@ -322,13 +324,13 @@ const SIZE = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GiB
 /** One backup (contextValue backup). */
 export class BackupNode {
   readonly type = 'backup' as const;
-  constructor(readonly serverId: string, readonly site: string, readonly b: BackupInfo) {}
+  constructor(readonly serverId: string, readonly site: string, readonly b: BackupInfo, readonly offsite?: 'sent' | 'pending') {}
 
   toTreeItem(): vscode.TreeItem {
     const when = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(this.b.id);
     const item = new vscode.TreeItem(when ? `${when[1]}-${when[2]}-${when[3]} ${when[4]}:${when[5]} UTC` : this.b.id, vscode.TreeItemCollapsibleState.None);
     item.id = `backup:${this.serverId}:${this.site}:${this.b.id}`;
-    item.description = `${this.b.kind} · ${SIZE(this.b.size)}${this.b.manifest ? '' : ' · no manifest'}`;
+    item.description = `${this.b.kind} · ${SIZE(this.b.size)}${this.b.manifest ? '' : ' · no manifest'}${this.offsite === 'sent' ? ' · ☁ offsite' : this.offsite === 'pending' ? ' · not offsite yet' : ''}`;
     item.contextValue = 'backup';
     item.iconPath = new vscode.ThemeIcon(this.b.kind === 'scheduled' ? 'clock' : this.b.kind === 'uploaded' ? 'cloud-upload' : 'file-zip');
     item.tooltip = `${this.b.id}\n${this.b.files.join('\n')}${this.b.versions ? `\n${Object.entries(this.b.versions).map(([a, v]) => `${a} ${v}`).join(', ')}` : ''}`;

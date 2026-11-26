@@ -12,6 +12,7 @@ operations; confirmations happen in the extension. There are no per-computer key
 Standard library only; Python >= 3.10. Shebang flags are combined ("-IS"): Linux passes everything after the interpreter as ONE argument.
 """
 
+import calendar
 import fcntl
 import hashlib
 import ipaddress
@@ -20,15 +21,17 @@ import os
 import re
 import secrets
 import select
+import shutil
 import signal
 import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
-VERSION = "1.8.0"
-POLICY_VERSION = 9
+VERSION = "1.9.0"
+POLICY_VERSION = 10
 
 # ---------------------------------------------------------------- paths / test root
 
@@ -202,7 +205,7 @@ def self_check():
     if os.listdir(DOCKER_CONFIG):
         # an injected config.json could name credential helpers or proxies that Docker would run/use as root
         raise Refused("integrity", EX_INTERNAL, "unexpected content in " + DOCKER_CONFIG + " (must stay empty)")
-    if not ROOT:
+    if not ROOT and os.path.lexists(DOCKER):  # a backup server (Phase 9) needs no Docker; docker verbs then just fail
         _check_system_binary(DOCKER)
     _check_path(AUDIT_DIR, 0o700, must_exist=False)
 
@@ -224,10 +227,15 @@ def load_config():
     return cfg
 
 
-def caller_uid(cfg):
+def caller_uid(cfg, verb=None):
     if ROOT:
         return os.geteuid()
     sudo_uid = os.environ.get("SUDO_UID")
+    vault = _read_json(ROOT + "/etc/baron/vault.json") if verb == "vault-receive" else None
+    if verb == "vault-receive":  # Phase 9: ONLY the receive-only account of a prepared backup server, via its forced command
+        if not isinstance(vault, dict) or sudo_uid is None or not sudo_uid.isdigit() or int(sudo_uid) != vault.get("uid") or int(sudo_uid) == cfg["uid"]:
+            raise Refused("caller", EX_POLICY, "vault-receive is only for the offsite account of a backup server")
+        return int(sudo_uid)
     if sudo_uid is None:
         return 0  # direct root use (diagnostics)
     if not sudo_uid.isdigit() or int(sudo_uid) != cfg["uid"]:
@@ -1366,6 +1374,14 @@ def v_builder_prune(cfg, uid, pos, opts, audit):
 # caller chooses only validated values (name, image, mode, tier, apps); compose files are never accepted from anyone.
 SITES_ROOT = ROOT + "/var/lib/baron/sites"
 SITE_BACKUPS = ROOT + "/var/lib/baron/backups"
+# a transient unit works on the site in these states (update, rollback, restore, Phase 9 maintenance)
+JOB_STATES = ("updating", "rolling-back", "restoring", "maintaining")
+# Phase 9: temporary sites of a restore drill (created and removed by the extension in one plan)
+DRILL_RE = re.compile(r"drill-[a-z0-9]{1,20}\.baron-drill\.local")
+
+
+def _is_drill(site):
+    return bool(DRILL_RE.fullmatch(site or ""))
 MARIADB_DIR = ROOT + "/var/lib/baron/mariadb"
 STATE_PATH = ROOT + "/var/lib/baron/state.json"
 SITE_POOL = "10.210.0.0/16"  # /27 per site; 10.210.255.0/24 is the build network
@@ -1746,7 +1762,7 @@ def v_site_status(cfg, uid, pos, opts, audit):
     doc["unitActive"] = _unit_running(_site_unit(site))
     if doc.get("state") == "creating" and not doc["unitActive"] and not ROOT:
         doc["state"], doc["message"] = "failed", "the creation unit is no longer running (server restarted or the unit was killed)"
-    if doc.get("state") in ("updating", "rolling-back", "restoring") and not doc["unitActive"] and not ROOT:
+    if doc.get("state") in JOB_STATES and not doc["unitActive"] and not ROOT:
         doc["state"], doc["message"] = "update-failed", "the %s unit is no longer running (server restarted or the unit was killed)" % doc["state"]
     has_compose = os.path.exists(_site_dir(site) + "/compose.yaml")
     rc, o, _ = _compose(site, ["ps", "-a", "--format", "json"], READ_TIMEOUT) if doc.get("state") != "removed" and has_compose else (1, b"", b"")
@@ -1782,12 +1798,12 @@ def v_site_log(cfg, uid, pos, opts, audit):
             sys.stdout.write(chunk.decode("utf-8", "replace"))
             sys.stdout.flush()
             continue
-        if not opts.get("--follow") or (_site(site) or {}).get("state") not in ("creating", "updating", "rolling-back", "restoring") or time.monotonic() > deadline:
+        if not opts.get("--follow") or (_site(site) or {}).get("state") not in (("creating",) + JOB_STATES) or time.monotonic() > deadline:
             return 0
         checks += 1
         if checks % 5 == 0 and not _unit_running(_site_unit(site)):
             time.sleep(1)
-            if (_site(site) or {}).get("state") in ("creating", "updating", "rolling-back", "restoring") and not _unit_running(_site_unit(site)):
+            if (_site(site) or {}).get("state") in (("creating",) + JOB_STATES) and not _unit_running(_site_unit(site)):
                 sys.stdout.write("\n[baron] the site's job unit is no longer running\n")
                 return 0
         r, _, _ = select.select([0], [], [], 1.0)
@@ -1940,14 +1956,14 @@ def v_site_run(cfg, uid, pos, opts, audit):
     if os.environ.get("SUDO_UID") is not None or (not ROOT and not os.environ.get("INVOCATION_ID")):
         raise Refused("caller", EX_POLICY, "site-run is started by site-create only")
     doc = _site(site)
-    if doc and doc.get("state") in ("updating", "rolling-back", "restoring"):
+    if doc and doc.get("state") in JOB_STATES:
         d = _site_dir(site)
         audit.set(site=site, job=doc["state"])
         log = os.fdopen(os.open(d + "/update.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o640), "a", buffering=1,
                         encoding="utf-8", errors="replace")
         log.write("\n===== %s %s — %s\n" % (doc["state"], site, _now_iso()))
         try:
-            return {"updating": _update_run, "rolling-back": _rollback_run, "restoring": _restore_run}[doc["state"]](site, doc, d, log)
+            return {"updating": _update_run, "rolling-back": _rollback_run, "restoring": _restore_run, "maintaining": _maint_run}[doc["state"]](site, doc, d, log)
         finally:
             log.close()
     if not doc or doc.get("state") != "creating":
@@ -2045,7 +2061,7 @@ def _site_ready(site):
     doc = _site(site)
     if not doc:
         raise Refused("not-found", EX_POLICY, "no site " + site)
-    if doc.get("state") in ("creating", "updating", "rolling-back", "restoring") and _unit_running(_site_unit(site)):
+    if doc.get("state") in (("creating",) + JOB_STATES) and _unit_running(_site_unit(site)):
         raise Refused("busy", EX_BUSY, "the site is busy (%s)" % doc.get("state"))
     return doc
 
@@ -2097,13 +2113,15 @@ def v_site_remove(cfg, uid, pos, opts, audit):
             out({"ok": True, "site": site, "backup": None, "dataDeleted": True})
             return 0
         backup = None
-        if doc.get("state") == "ready":
+        drill = _is_drill(site)  # Phase 9: a restore-drill site is thrown away completely (no backup of it, never offsite)
+        if doc.get("state") == "ready" and not drill:
             os.makedirs("%s/%s" % (SITE_BACKUPS, doc["slug"]), mode=0o700, exist_ok=True)
             with open(_site_dir(site) + "/backup.log", "a") as blog:
                 try:
                     backup = _backup_site(doc, "pre-remove", blog)
                 except Refused as e:
                     raise Refused("backup", EX_INTERNAL, "the backup before removal failed; nothing was removed: " + e.message)
+                _offsite_after_backup(doc, os.path.basename(backup), blog)  # Phase 9: best effort, never blocks the removal
         _unschedule(doc)
         if doc.get("domain"):
             _drop_domain(doc)
@@ -2125,6 +2143,8 @@ def v_site_remove(cfg, uid, pos, opts, audit):
         _release(site)
         if delete:
             _rm(_site_dir(site))
+            if drill:
+                _rm("%s/%s" % (SITE_BACKUPS, doc["slug"]))
         else:
             _set_site(site, state="removed", step="removed", message="containers removed; data volumes kept", removedAt=_now_iso())
     out({"ok": True, "site": site, "backup": backup, "dataDeleted": delete})
@@ -2465,7 +2485,7 @@ def _start_job(site, state, step, **kw):
     p = subprocess.run(cmd, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, close_fds=True)
     if p.returncode != 0:
-        _set_site(site, state="ready" if state in ("updating", "restoring") else "update-failed", message="could not start the job unit")
+        _set_site(site, state="ready" if state in ("updating", "restoring", "maintaining") else "update-failed", message="could not start the job unit")
         raise Refused("start-failed", EX_INTERNAL, "could not start the job unit")
     return {"ok": True, "site": site, "state": state, "unit": _site_unit(site)}
 
@@ -2533,9 +2553,13 @@ def _render_for(doc, h, redis=None, mariadb=None):
 def _health(doc):
     for _ in range(60):
         rc, o, _ = _compose(doc["site"], ["exec", "-T", "backend", "python", "-c",
-                                          "import urllib.request as u; print(u.urlopen(u.Request('http://frontend:8080/api/method/ping', "
-                                          "headers={'Host': '%s'}), timeout=10).read().decode())" % doc["site"]], READ_TIMEOUT)
+                                          "import urllib.request as u, urllib.error as e\n"
+                                          "try: print(u.urlopen(u.Request('http://frontend:8080/api/method/ping', headers={'Host': '%s'}), timeout=10).read().decode())\n"
+                                          "except e.HTTPError as x: print('HTTP%%d' %% x.code)" % doc["site"]], READ_TIMEOUT)
         if rc == 0 and b"pong" in o:
+            return
+        # Phase 9: in maintenance mode Frappe answers every request with 503 — it is up (the mode is the user's choice)
+        if rc == 0 and b"HTTP503" in o and (_site(doc["site"]) or {}).get("maintenanceMode"):
             return
         time.sleep(3)
     raise Refused("health", EX_INTERNAL, "the site does not answer /api/method/ping")
@@ -2687,10 +2711,10 @@ def v_images_unused(cfg, uid, pos, opts, audit):
 # with the SITE's credentials → files → migrate with the site's current image → start. No root password in a container.
 UPLOADS = ROOT + "/var/lib/baron/uploads"
 UNIT_DIR = ROOT + "/etc/systemd/system"
-BACKUP_KINDS = ("manual", "scheduled", "pre-update", "pre-remove", "pre-restore", "uploaded")
+BACKUP_KINDS = ("manual", "scheduled", "pre-update", "pre-remove", "pre-restore", "uploaded", "pre-maint")
 
 RE.update({
-    "backup": re.compile(r"[0-9]{8}-[0-9]{6}-(manual|scheduled|pre-update|pre-remove|pre-restore|uploaded)"),
+    "backup": re.compile(r"[0-9]{8}-[0-9]{6}-(manual|scheduled|pre-update|pre-remove|pre-restore|uploaded|pre-maint)"),
     "bfile": re.compile(r"[0-9]{8}_[0-9]{6}-[a-z0-9_-]{1,80}-(database\.sql\.gz|files\.tar|private-files\.tar|site_config_backup\.json)|manifest\.json"),
     "upload": re.compile(r"[0-9a-f]{16}"),
     "chunk": re.compile(r"[0-9]{1,6}"),
@@ -2738,6 +2762,14 @@ def _write_manifest(dest, doc, kind, versions=None):
     man = {"schema": 1, "site": doc["site"], "kind": kind, "createdAt": _now_iso(), "image": doc["hash12"],
            "versions": {a: v for a, v in versions.items() if a in installed}, "installedApps": installed,
            "mode": doc["mode"], "helper": VERSION, "files": files}
+    # Phase 9: the profile revision the image was built from (repositories, branches, commits — no secrets), so the site
+    # can be rebuilt on a NEW server from an offsite backup alone
+    prof = (_read_json(_build_dir(doc["hash12"]) + "/manifest.json") or {}).get("profile") or {}
+    if RE["profile"].fullmatch(str(prof.get("id", ""))) and str(prof.get("revision", "")).isdigit():
+        man["profile"] = prof
+        rev = _read_json("%s/%s/rev-%s.json" % (PROFILES_DIR, prof["id"], prof["revision"]))
+        if isinstance(rev, dict) and rev.get("hash") == prof.get("hash"):
+            man["profileRevision"] = rev
     _write_json(dest + "/manifest.json", man, 0o600)
     return man
 
@@ -2873,6 +2905,7 @@ def v_backup_run(cfg, uid, pos, opts, audit):
                 s = doc.get("backupSchedule") or {}
                 _retention(doc, int(s.get("keepDaily", 7)), int(s.get("keepWeekly", 4)), log)
             _set_site(site, lastBackup={"id": os.path.basename(dest), "at": _now_iso(), "kind": kind})
+        _offsite_after_backup(_site(site), os.path.basename(dest), log)  # Phase 9: outside the lock; failures are recorded
         out({"ok": True, "site": site, "backup": os.path.basename(dest)})
         return 0
     except Refused as e:
@@ -3333,6 +3366,7 @@ def _newest_backup(doc):
 
 def v_monitor(cfg, uid, pos, opts, audit):
     sites = []
+    offsite_on = os.path.isfile(ROOT + "/var/lib/baron/offsite/config.json")
     proxy_running = False
     if opts.get("--certs") and _proxy_exists():
         rc, o, _ = docker(["container", "inspect", "--format", "{{.State.Running}}", PROXY], READ_TIMEOUT)
@@ -3350,8 +3384,12 @@ def v_monitor(cfg, uid, pos, opts, audit):
                 s["estimate"] = _site_estimate(doc["mode"], doc["tier"])
             if s["domain"] and proxy_running and s["domainVia"] != "tunnel":
                 s["certificate"] = _certificate(doc["site"])
+            if offsite_on and not _is_drill(doc.get("site")):  # Phase 9
+                st = doc.get("offsite") or {}
+                s["offsite"] = {"lastSent": st.get("lastSent"), "lastError": st.get("lastError"),
+                                "pending": len([b for b in _list_backups(doc) if b["id"] not in set(st.get("sent") or [])])}
             sites.append(s)
-    out({"ok": True, "at": _now_iso(), "host": _host(), "containers": _containers(), "sites": sites})
+    out({"ok": True, "at": _now_iso(), "host": _host(), "containers": _containers(), "sites": sites, "offsite": bool(offsite_on)})
 
 
 def v_site_logs(cfg, uid, pos, opts, audit):
@@ -3608,6 +3646,967 @@ def v_tunnel_down(cfg, uid, pos, opts, audit):
     out({"ok": True, "tunnel": "removed"})
 
 
+
+# ---------------------------------------------------------------- Phase 9: offsite backups, maintenance, applications
+# Backup server ("vault") = a server with this same helper (Docker not needed). Site servers push ENCRYPTED backups over
+# SSH with their own key; on the vault that key may ONLY run `sudo baron-helper vault-receive <its server id>`, which only
+# ever ADDS a new backup: no read, no delete, no overwrite, no shell. The encryption key (one per vault) never reaches the
+# vault: it lives on the site servers (root-only file) and in the extension (SecretStorage).
+VAULT_CFG = ROOT + "/etc/baron/vault.json"
+VAULT_DATA = ROOT + "/var/lib/baron/vault"
+VAULT_HOME = ROOT + "/var/lib/baron/vault-home"
+VAULT_USER = "baron-vault"
+VAULT_SUDOERS = ROOT + "/etc/sudoers.d/baron-vault"
+VAULT_HELPER = "/opt/baron/bin/baron-helper"  # the path sshd runs (also in test mode: the fake ssh maps it)
+OFFSITE_DIR = ROOT + "/var/lib/baron/offsite"
+SSH = (os.environ.get("BARON_HELPER_TEST_SSH", "") if ROOT else "") or "/usr/bin/ssh"
+SSH_KEYGEN = "/usr/bin/ssh-keygen"
+GPG = "/usr/bin/gpg"
+VAULT_MAX = 200 * 1024 ** 3
+BFILE_RE = RE["bfile"].pattern
+
+RE.update({
+    "hex64": re.compile(r"[0-9a-f]{64}"),
+    "edpub": re.compile(r"AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}"),
+    "label": re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"),
+    "vfile": re.compile(r"(?:%s)\.gpg|meta\.json" % BFILE_RE),
+    "ufile": re.compile(r"(?:%s)(?:\.gpg)?" % BFILE_RE),
+    "vhost": re.compile(r"(?!-)[A-Za-z0-9.-]{1,253}"),
+    "vport": re.compile(r"[1-9][0-9]{0,4}"),
+    "vkeep": re.compile(r"[1-9][0-9]{0,2}"),
+    "scope": re.compile(r"all|" + RE["site"].pattern),
+    "maint": re.compile(r"clear-cache|maintenance-on|maintenance-off|scheduler-on|scheduler-off"),
+    "app": APP_NAME,
+})
+KNOWN_HOSTS_LINE = re.compile(r"(\[[A-Za-z0-9.-]{1,253}\]:[0-9]{1,5}|[A-Za-z0-9.-]{1,253}) "
+                              r"(ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|rsa-sha2-256|rsa-sha2-512|ssh-rsa) "
+                              r"[A-Za-z0-9+/]{20,1200}={0,3}")
+
+VERBS.update({
+    # backup server
+    "vault-init": ("change", [], {}),
+    "vault-status": ("read", [], {}),
+    "vault-authorize": ("change", ["uuid", "label", "edpub"], {}),
+    "vault-revoke": ("change", ["uuid"], {}),
+    "vault-list": ("read", ["uuid"], {}),
+    "vault-verify": ("read", ["uuid", "site", "backup"], {}),
+    "vault-read": ("read", ["uuid", "site", "backup", "vfile"], {}),
+    "vault-delete": ("destructive", ["uuid", "site", "backup"], {}),
+    "vault-retention": ("change", ["vkeep", "vkeep"], {}),
+    "vault-receive": ("internal", ["uuid"], {}),  # only the baron-vault account, only through its forced command
+    # site server
+    "offsite-key": ("change", [], {}),
+    "offsite-config": ("change", ["vhost", "vport", "label"], {}),  # stdin: {"knownHosts", "passphrase"}
+    "offsite-status": ("read", [], {}),
+    "offsite-test": ("read", [], {}),
+    "offsite-push": ("change", ["scope"], {"--backup": "backup"}),
+    "offsite-run": ("internal", ["scope"], {"--backup": "backup"}),
+    "offsite-disable": ("change", [], {}),
+    "backup-import": ("change", ["site", "upload"], {}),  # stdin: {"passphrase"} — an uploaded ENCRYPTED backup
+    "backup-copy": ("change", ["site", "backup", "site"], {}),
+    # maintenance and applications
+    "site-check": ("read", ["site"], {}),
+    "site-maint": ("change", ["site", "maint"], {}),
+    "site-migrate": ("change", ["site"], {}),
+    "site-app-install": ("change", ["site", "app"], {}),
+    "site-app-uninstall": ("destructive", ["site", "app"], {}),
+})
+VERBS["backup-upload"] = ("change", ["site", "upload", "ufile", "chunk"], {})
+
+
+def _atomic_text(path, text, mode):
+    tmp = path + ".tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode), "w") as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    os.rename(tmp, path)
+
+
+def _read_stdin_json(limit=65536, wait=10.0):
+    data = b""
+    while len(data) < limit:
+        r, _, _ = select.select([0], [], [], wait)
+        if not r:
+            break
+        chunk = os.read(0, 8192)
+        if not chunk:
+            break
+        data += chunk
+    try:
+        doc = json.loads(data.decode())
+    except (ValueError, UnicodeDecodeError):
+        doc = None
+    if not isinstance(doc, dict):
+        raise Refused("bad-argument", EX_USAGE, "expected a JSON document on stdin")
+    return doc
+
+
+def _passphrase(doc):
+    pw = doc.get("passphrase")
+    if not isinstance(pw, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", pw):
+        raise Refused("bad-argument", EX_USAGE, "the backup encryption key (sent on stdin) is missing or malformed")
+    return pw
+
+
+def _free(path):
+    try:
+        st = os.statvfs(path)
+        return st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize
+    except OSError:
+        return 0, 0
+
+
+# ---- backup server
+
+def _vault_cfg(required=True):
+    c = _read_json(VAULT_CFG)
+    if not isinstance(c, dict) or c.get("schema") != 1 or not isinstance(c.get("servers"), dict):
+        if required:
+            raise Refused("not-ready", EX_POLICY, "this server is not prepared as a backup server (Prepare Backup Server)")
+        return None
+    return c
+
+
+def _vault_keys(c):
+    """authorized_keys of the baron-vault account (root-owned, the account cannot change it)."""
+    lines = ["# Managed by Baron Server Manager. Each key may ONLY hand over new backups of its own server. Do not edit."]
+    for sid in sorted(c["servers"]):
+        lines.append('restrict,command="sudo -n %s vault-receive %s" ssh-ed25519 %s baron-offsite:%s' % (VAULT_HELPER, sid, c["servers"][sid]["pub"], sid))
+    _atomic_text(VAULT_HOME + "/.ssh/authorized_keys", "\n".join(lines) + "\n", 0o644)
+
+
+def v_vault_init(cfg, uid, pos, opts, audit):
+    c = _vault_cfg(False) or {"schema": 1, "retention": {"daily": 30, "monthly": 12}, "servers": {}, "createdAt": _now_iso()}
+    warnings = []
+    if ROOT:
+        vuid = os.geteuid()
+    else:
+        import pwd
+        try:
+            vuid = pwd.getpwnam(VAULT_USER).pw_uid
+        except KeyError:
+            p = subprocess.run(["/usr/sbin/useradd", "--system", "--user-group", "--home-dir", VAULT_HOME, "--no-create-home", "--shell", "/bin/sh",
+                                "--comment", "Baron offsite backups (receive only)", VAULT_USER], capture_output=True, timeout=60, close_fds=True)
+            if p.returncode != 0:
+                raise Refused("vault", EX_INTERNAL, "could not create the %s account: %s" % (VAULT_USER, p.stderr.decode("utf-8", "replace").strip()[-200:]))
+            vuid = pwd.getpwnam(VAULT_USER).pw_uid
+        # "*" = no password but NOT locked: key login works with or without PAM; a password can never be used
+        subprocess.run(["/usr/sbin/usermod", "-p", "*", VAULT_USER], capture_output=True, timeout=60, close_fds=True)
+    for d, mode in ((os.path.dirname(VAULT_HOME), 0o755), (VAULT_HOME, 0o755), (VAULT_HOME + "/.ssh", 0o755), (VAULT_DATA, 0o700)):
+        os.makedirs(d, mode=mode, exist_ok=True)
+        os.chmod(d, mode)
+        if not ROOT:
+            os.chown(d, 0, 0)
+    sudoers = ("# Managed by Baron Server Manager. The offsite account may only hand over new backups.\n"
+               "Defaults:%s !requiretty\nDefaults:%s listpw=never\n%s ALL=(root) NOPASSWD: %s vault-receive *\n" % (VAULT_USER, VAULT_USER, VAULT_USER, VAULT_HELPER))
+    if not ROOT:
+        tmp = VAULT_SUDOERS + ".tmp"  # names with a dot are ignored by sudo until validated and renamed
+        _atomic_text(tmp, sudoers, 0o440)
+        if subprocess.run(["/usr/sbin/visudo", "-cf", tmp], capture_output=True, timeout=60, close_fds=True).returncode != 0:
+            os.unlink(tmp)
+            raise Refused("vault", EX_INTERNAL, "the sudoers rule for %s did not validate" % VAULT_USER)
+        os.rename(tmp, VAULT_SUDOERS)
+        p = subprocess.run(["/usr/sbin/sshd", "-T"], capture_output=True, timeout=60, close_fds=True)
+        conf = p.stdout.decode("utf-8", "replace").lower().splitlines()
+        for line in conf:
+            k, _, v = line.partition(" ")
+            if k in ("allowusers", "allowgroups") and VAULT_USER not in v.split():
+                warnings.append("sshd_config %s does not include %s: offsite uploads will be refused until it does" % (k, VAULT_USER))
+            if k == "pubkeyauthentication" and v.strip() == "no":
+                warnings.append("sshd_config disables public-key login: offsite uploads cannot work")
+    else:
+        os.makedirs(os.path.dirname(VAULT_SUDOERS), exist_ok=True)
+        _atomic_text(VAULT_SUDOERS, sudoers, 0o440)
+    c["user"], c["uid"] = VAULT_USER, vuid
+    _write_json(VAULT_CFG, c, 0o600)
+    _vault_keys(c)
+    free, total = _free(VAULT_DATA)
+    out({"ok": True, "prepared": True, "user": VAULT_USER, "data": VAULT_DATA, "free": free, "total": total, "warnings": warnings})
+
+
+def _vault_entries(sid, site):
+    base = "%s/%s/%s" % (VAULT_DATA, sid, site)
+    if not os.path.isdir(base):
+        return []
+    return sorted((b for b in os.listdir(base) if RE["backup"].fullmatch(b) and os.path.isfile("%s/%s/meta.json" % (base, b))), reverse=True)
+
+
+def _bid_time(bid):
+    try:
+        return calendar.timegm(time.strptime(bid[:15], "%Y%m%d-%H%M%S"))
+    except ValueError:
+        return 0
+
+
+def _vault_prune(c, sid, site, now=None):
+    """Keep the newest backup of each of the last <daily> days and <monthly> months that have backups, the newest backup,
+    and everything younger than a day. Returns the deleted ids."""
+    r = c.get("retention") or {}
+    daily, monthly = int(r.get("daily", 30)), int(r.get("monthly", 12))
+    now = now or time.time()
+    entries = _vault_entries(sid, site)
+    keep, days, months = set(entries[:1]), [], []
+    for bid in entries:  # newest first
+        if bid[:8] not in days and len(days) < daily:
+            days.append(bid[:8])
+            keep.add(bid)
+        if bid[:6] not in months and len(months) < monthly:
+            months.append(bid[:6])
+            keep.add(bid)
+        if now - _bid_time(bid) < 86400:
+            keep.add(bid)
+    gone = [b for b in entries if b not in keep]
+    for b in gone:
+        _rm("%s/%s/%s/%s" % (VAULT_DATA, sid, site, b))
+    return gone
+
+
+def v_vault_receive(cfg, uid, pos, opts, audit):
+    sid = pos[0]
+    c = _vault_cfg()
+    if sid not in c["servers"]:
+        raise Refused("policy", EX_POLICY, "this server is not authorized on the backup server")
+    audit.set(server=sid)
+    inp = sys.stdin.buffer
+    try:
+        h = json.loads(inp.readline(4 << 20).decode())
+    except (ValueError, UnicodeDecodeError):
+        h = None
+    if not isinstance(h, dict) or h.get("op") not in ("ping", "put"):
+        raise Refused("bad-argument", EX_USAGE, "bad request")
+    free, total = _free(VAULT_DATA)
+    if h["op"] == "ping":
+        out({"ok": True, "vault": VERSION, "name": c["servers"][sid].get("name"), "free": free, "total": total})
+        return 0
+    site, bid, files, meta = h.get("site"), h.get("backup"), h.get("files"), h.get("meta")
+    if not (isinstance(site, str) and RE["site"].fullmatch(site) and isinstance(bid, str) and RE["backup"].fullmatch(bid)):
+        raise Refused("bad-argument", EX_USAGE, "bad site or backup name")
+    if not isinstance(files, list) or not 1 <= len(files) <= 12 or not isinstance(meta, dict) or len(json.dumps(meta)) > 2 << 20:
+        raise Refused("bad-argument", EX_USAGE, "bad file list")
+    names = []
+    for f in files:
+        if not (isinstance(f, dict) and isinstance(f.get("name"), str) and RE["vfile"].fullmatch(f["name"]) and f["name"] != "meta.json"
+                and isinstance(f.get("size"), int) and 0 <= f["size"] <= VAULT_MAX and isinstance(f.get("sha256"), str) and RE["hex64"].fullmatch(f["sha256"])):
+            raise Refused("bad-argument", EX_USAGE, "bad file entry")
+        names.append(f["name"])
+    size = sum(f["size"] for f in files)
+    if len(set(names)) != len(names) or "manifest.json.gpg" not in names or not any(n.endswith("-database.sql.gz.gpg") for n in names) or size > VAULT_MAX:
+        raise Refused("bad-argument", EX_USAGE, "incomplete backup")
+    audit.set(site=site, backup=bid, bytes=size)
+    base = "%s/%s/%s" % (VAULT_DATA, sid, site)
+    dest = base + "/" + bid
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    with _Lock("%s/%s/.lock" % (VAULT_DATA, sid)):
+        if os.path.isdir(dest):
+            out({"ok": True, "exists": True})  # never overwritten
+            return 0
+        if free < size + 1024 ** 3:
+            raise Refused("resources", EX_POLICY, "the backup server has %.1f GiB free; %.1f GiB needed" % (free / 1024 ** 3, (size + 1024 ** 3) / 1024 ** 3))
+        part = dest + ".partial"
+        _rm(part)
+        os.makedirs(part, mode=0o700)
+        try:
+            out({"ok": True, "send": True})
+            for f in files:
+                left, hs = f["size"], hashlib.sha256()
+                with os.fdopen(os.open(part + "/" + f["name"], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as w:
+                    while left:
+                        chunk = inp.read(min(left, 1 << 20))
+                        if not chunk:
+                            raise Refused("transfer", EX_INTERNAL, "the connection closed during " + f["name"])
+                        w.write(chunk)
+                        hs.update(chunk)
+                        left -= len(chunk)
+                if hs.hexdigest() != f["sha256"]:
+                    raise Refused("transfer", EX_INTERNAL, "checksum mismatch for " + f["name"])
+            _write_json(part + "/meta.json", {"schema": 1, "server": sid, "site": site, "backup": bid, "receivedAt": _now_iso(), "files": files, "meta": meta}, 0o600)
+            os.rename(part, dest)
+        except BaseException:
+            _rm(part)
+            raise
+        gone = _vault_prune(c, sid, site)
+    out({"ok": True, "stored": True, "pruned": gone})
+    return 0
+
+
+def _vault_meta(sid, site, bid):
+    path = "%s/%s/%s/%s/meta.json" % (VAULT_DATA, sid, site, bid)
+    m = _read_json(path)
+    if not isinstance(m, dict):
+        raise Refused("not-found", EX_POLICY, "no offsite backup %s of %s" % (bid, site))
+    return m
+
+
+def v_vault_status(cfg, uid, pos, opts, audit):
+    c = _vault_cfg(False)
+    if not c:
+        out({"ok": True, "prepared": False})
+        return 0
+    free, total = _free(VAULT_DATA)
+    rows = []
+    sids = set(c["servers"]) | {d for d in (os.listdir(VAULT_DATA) if os.path.isdir(VAULT_DATA) else []) if RE["uuid"].fullmatch(d)}
+    for sid in sorted(sids):
+        s = c["servers"].get(sid) or {}
+        sites, count, size, newest = [], 0, 0, None
+        base = "%s/%s" % (VAULT_DATA, sid)
+        for site in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+            if not RE["site"].fullmatch(site):
+                continue
+            e = _vault_entries(sid, site)
+            if not e:
+                continue
+            sites.append(site)
+            count += len(e)
+            for b in e:
+                size += sum(f.get("size", 0) for f in (_read_json("%s/%s/%s/meta.json" % (base, site, b)) or {}).get("files", []))
+            newest = max(newest or e[0], e[0])
+        rows.append({"serverId": sid, "name": s.get("name"), "authorized": sid in c["servers"], "authorizedAt": s.get("authorizedAt"),
+                     "sites": sites, "backups": count, "bytes": size, "newest": newest})
+    out({"ok": True, "prepared": True, "version": VERSION, "free": free, "total": total, "retention": c.get("retention"), "servers": rows})
+    return 0
+
+
+def v_vault_authorize(cfg, uid, pos, opts, audit):
+    sid, label, pub = pos
+    audit.set(server=sid, name=label)
+    c = _vault_cfg()
+    c["servers"][sid] = {"name": label, "pub": pub, "authorizedAt": _now_iso()}
+    _write_json(VAULT_CFG, c, 0o600)
+    _vault_keys(c)
+    out({"ok": True, "serverId": sid, "name": label, "authorized": True})
+
+
+def v_vault_revoke(cfg, uid, pos, opts, audit):
+    sid = pos[0]
+    audit.set(server=sid)
+    c = _vault_cfg()
+    gone = c["servers"].pop(sid, None)
+    _write_json(VAULT_CFG, c, 0o600)
+    _vault_keys(c)
+    out({"ok": True, "serverId": sid, "revoked": gone is not None, "dataKept": True})
+
+
+def v_vault_list(cfg, uid, pos, opts, audit):
+    sid = pos[0]
+    _vault_cfg()
+    rows = []
+    base = "%s/%s" % (VAULT_DATA, sid)
+    for site in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        if not RE["site"].fullmatch(site):
+            continue
+        for bid in _vault_entries(sid, site):
+            m = _read_json("%s/%s/%s/meta.json" % (base, site, bid)) or {}
+            mm = m.get("meta") or {}
+            rows.append({"site": site, "backup": bid, "kind": bid.split("-", 2)[2], "createdAt": mm.get("createdAt"), "receivedAt": m.get("receivedAt"),
+                         "size": sum(f.get("size", 0) for f in m.get("files", [])), "files": [f.get("name") for f in m.get("files", [])],
+                         "versions": mm.get("versions"), "installedApps": mm.get("installedApps"), "mode": mm.get("mode"),
+                         "image": mm.get("image"), "profile": mm.get("profile"), "hasProfile": isinstance(mm.get("profileRevision"), dict)})
+    out({"ok": True, "serverId": sid, "backups": rows})
+
+
+def v_vault_verify(cfg, uid, pos, opts, audit):
+    sid, site, bid = pos
+    _vault_cfg()
+    m = _vault_meta(sid, site, bid)
+    d = "%s/%s/%s/%s" % (VAULT_DATA, sid, site, bid)
+    problems = []
+    for f in m.get("files", []):
+        p = d + "/" + str(f.get("name"))
+        if not RE["vfile"].fullmatch(str(f.get("name"))) or not os.path.isfile(p):
+            problems.append("%s: missing" % f.get("name"))
+        elif os.path.getsize(p) != f.get("size") or _sha256(p) != f.get("sha256"):
+            problems.append("%s: checksum mismatch" % f.get("name"))
+    out({"ok": True, "site": site, "backup": bid, "intact": not problems, "problems": problems})
+
+
+def v_vault_read(cfg, uid, pos, opts, audit):
+    sid, site, bid, name = pos
+    _vault_cfg()
+    _vault_meta(sid, site, bid)
+    path = "%s/%s/%s/%s/%s" % (VAULT_DATA, sid, site, bid, name)
+    if not os.path.isfile(path) or os.path.islink(path):
+        raise Refused("not-found", EX_POLICY, "no file %s in %s" % (name, bid))
+    import base64
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(3 * 65536), b""):
+            sys.stdout.write(base64.b64encode(chunk).decode() + "\n")
+    sys.stdout.flush()
+    return 0
+
+
+def v_vault_delete(cfg, uid, pos, opts, audit):
+    sid, site, bid = pos
+    audit.set(server=sid, site=site, backup=bid)
+    _vault_cfg()
+    _vault_meta(sid, site, bid)
+    with _Lock("%s/%s/.lock" % (VAULT_DATA, sid)):
+        _rm("%s/%s/%s/%s" % (VAULT_DATA, sid, site, bid))
+    out({"ok": True, "site": site, "deleted": bid})
+
+
+def v_vault_retention(cfg, uid, pos, opts, audit):
+    daily, monthly = int(pos[0]), int(pos[1])
+    audit.set(daily=daily, monthly=monthly)
+    c = _vault_cfg()
+    c["retention"] = {"daily": daily, "monthly": monthly}
+    _write_json(VAULT_CFG, c, 0o600)
+    gone = 0
+    for sid in sorted(os.listdir(VAULT_DATA)) if os.path.isdir(VAULT_DATA) else []:
+        if RE["uuid"].fullmatch(sid):
+            with _Lock("%s/%s/.lock" % (VAULT_DATA, sid)):
+                for site in sorted(os.listdir(VAULT_DATA + "/" + sid)):
+                    if RE["site"].fullmatch(site):
+                        gone += len(_vault_prune(c, sid, site))
+    out({"ok": True, "retention": c["retention"], "deleted": gone})
+
+
+# ---- site server: sending
+
+def _offsite_cfg(required=True):
+    o = _read_json(OFFSITE_DIR + "/config.json")
+    ok = isinstance(o, dict) and all(os.path.isfile(OFFSITE_DIR + "/" + f) for f in ("id_ed25519", "known_hosts", "passphrase"))
+    if not ok:
+        if required:
+            raise Refused("not-ready", EX_POLICY, "offsite backups are not set up on this server (Enable Offsite Backups)")
+        return None
+    return o
+
+
+def _ssh_vault(o):
+    return [SSH, "-F", "/dev/null", "-i", OFFSITE_DIR + "/id_ed25519", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + OFFSITE_DIR + "/known_hosts", "-o", "GlobalKnownHostsFile=/dev/null",
+            "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4", "-o", "LogLevel=ERROR",
+            "-p", str(o["port"]), "%s@%s" % (VAULT_USER, o["host"]), "vault-receive"]
+
+
+def _vault_reply(text, stderr=b""):
+    for line in reversed(text.decode("utf-8", "replace").strip().splitlines()):
+        try:
+            r = json.loads(line)
+            if isinstance(r, dict):
+                return r
+        except ValueError:
+            continue
+    err = stderr.decode("utf-8", "replace").strip()
+    if "Permission denied" in err:
+        err = "the backup server refused this server's key (authorize it again from the extension)"
+    elif "Host key verification failed" in err or "REMOTE HOST IDENTIFICATION HAS CHANGED" in err:
+        err = "the backup server's host key does not match the pinned key"
+    return {"ok": False, "message": err[-300:] or "no answer from the backup server"}
+
+
+def _offsite_ping(o):
+    try:
+        p = subprocess.run(_ssh_vault(o), input=b'{"op":"ping"}\n', capture_output=True, timeout=90, close_fds=True)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "message": "the backup server did not answer in 90 s"}
+    return _vault_reply(p.stdout, p.stderr)
+
+
+def v_offsite_key(cfg, uid, pos, opts, audit):
+    os.makedirs(OFFSITE_DIR, mode=0o700, exist_ok=True)
+    os.chmod(OFFSITE_DIR, 0o700)
+    key = OFFSITE_DIR + "/id_ed25519"
+    if not os.path.isfile(key):
+        p = subprocess.run([SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", "baron-offsite:" + cfg["serverId"], "-f", key],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=60, close_fds=True)
+        if p.returncode != 0:
+            raise Refused("offsite", EX_INTERNAL, "could not create the offsite key")
+    parts = open(key + ".pub").read().split()
+    if len(parts) < 2 or parts[0] != "ssh-ed25519" or not RE["edpub"].fullmatch(parts[1]):
+        raise Refused("integrity", EX_INTERNAL, "unexpected offsite public key")
+    out({"ok": True, "serverId": cfg["serverId"], "pub": parts[1]})
+
+
+def v_offsite_config(cfg, uid, pos, opts, audit):
+    host, port, label = pos
+    audit.set(host=host, port=int(port), vault=label)
+    doc = _read_stdin_json()
+    pw = _passphrase(doc)
+    kh = [l.strip() for l in str(doc.get("knownHosts") or "").splitlines() if l.strip()]
+    if not 1 <= len(kh) <= 8 or not all(KNOWN_HOSTS_LINE.fullmatch(l) for l in kh):
+        raise Refused("bad-argument", EX_USAGE, "the pinned host key of the backup server is missing or malformed")
+    if not ROOT:
+        for b, pkg in ((SSH, "openssh-client"), (GPG, "gnupg")):
+            if not os.access(b, os.X_OK):
+                raise Refused("missing", EX_POLICY, "%s is not installed on this server (sudo apt install %s)" % (b, pkg))
+    if not os.path.isfile(OFFSITE_DIR + "/id_ed25519"):
+        raise Refused("not-ready", EX_POLICY, "create the offsite key first")
+    _atomic_text(OFFSITE_DIR + "/known_hosts", "\n".join(kh) + "\n", 0o600)
+    _atomic_text(OFFSITE_DIR + "/passphrase", pw, 0o600)
+    o = {"schema": 1, "host": host, "port": int(port), "vault": label, "configuredAt": _now_iso()}
+    _write_json(OFFSITE_DIR + "/config.json", o, 0o600)
+    out({"ok": True, "configured": True, "ping": _offsite_ping(o)})
+
+
+def v_offsite_test(cfg, uid, pos, opts, audit):
+    out({"ok": True, "ping": _offsite_ping(_offsite_cfg())})
+
+
+def v_offsite_disable(cfg, uid, pos, opts, audit):
+    if _unit_running("baron-offsite"):
+        raise Refused("busy", EX_BUSY, "an offsite upload is running")
+    _rm(OFFSITE_DIR)
+    out({"ok": True, "disabled": True})
+
+
+def _gpg(args, timeout=7200):
+    home = run_dir("gpg") + "/" + secrets.token_hex(8)
+    os.mkdir(home, 0o700)
+    try:
+        return subprocess.run([GPG, "--batch", "--yes", "--no-tty", "--quiet", "--homedir", home, "--pinentry-mode", "loopback"] + args,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, close_fds=True)
+    finally:
+        _rm(home)
+
+
+def _offsite_send(doc, bid, o, log):
+    """Encrypt one backup into a staging directory, then hand it to the vault. Returns 'stored' or 'exists'."""
+    src = _backup_dir(doc, bid)
+    if not os.path.isfile(src + "/manifest.json"):
+        return "skipped"  # made before Baron 0.10: no manifest to verify against
+    problems = _verify(src)
+    if problems:
+        raise Refused("backup", EX_POLICY, "backup %s is not intact: %s" % (bid, "; ".join(problems)))
+    man = _read_json(src + "/manifest.json") or {}
+    stage = "%s/staging/%s-%s" % (OFFSITE_DIR, doc["slug"], bid)
+    _rm(stage)
+    os.makedirs(stage, mode=0o700)
+    try:
+        need = sum(os.path.getsize(src + "/" + f) for f in os.listdir(src) if not f.startswith("."))
+        if _free(OFFSITE_DIR)[0] < need + 1024 ** 3:
+            raise Refused("resources", EX_POLICY, "not enough free disk to encrypt %s (%.1f GiB needed)" % (bid, need / 1024 ** 3))
+        files = []
+        for name in sorted(f for f in os.listdir(src) if not f.startswith(".")):
+            if not (RE["bfile"].fullmatch(name)):
+                continue
+            enc = "%s/%s.gpg" % (stage, name)
+            p = _gpg(["--passphrase-file", OFFSITE_DIR + "/passphrase", "--symmetric", "--cipher-algo", "AES256", "--compress-algo", "none",
+                      "--s2k-digest-algo", "SHA512", "-o", enc, src + "/" + name])
+            if p.returncode != 0 or not os.path.isfile(enc):
+                raise Refused("encrypt", EX_INTERNAL, "encryption of %s failed: %s" % (name, p.stderr.decode("utf-8", "replace").strip()[-200:]))
+            files.append({"name": name + ".gpg", "size": os.path.getsize(enc), "sha256": _sha256(enc)})
+        meta = {k: man.get(k) for k in ("site", "kind", "createdAt", "image", "versions", "installedApps", "mode", "helper", "profile", "profileRevision")}
+        meta["plainBytes"] = need
+        header = json.dumps({"op": "put", "site": doc["site"], "backup": bid, "files": files, "meta": meta}, separators=(",", ":")).encode() + b"\n"
+        with tempfile.TemporaryFile() as err:
+            p = subprocess.Popen(_ssh_vault(o), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, close_fds=True)
+            try:
+                p.stdin.write(header)
+                p.stdin.flush()
+                first = _vault_reply(p.stdout.readline())
+                if first.get("ok") and first.get("send"):
+                    for f in files:
+                        with open(stage + "/" + f["name"], "rb") as r:
+                            for chunk in iter(lambda: r.read(1 << 20), b""):
+                                p.stdin.write(chunk)
+                    p.stdin.flush()
+                p.stdin.close()
+                rest = p.stdout.read()
+                p.wait(timeout=600)
+            except (BrokenPipeError, subprocess.TimeoutExpired):
+                p.kill()
+                p.wait()
+                rest = b""
+            err.seek(0)
+            stderr = err.read()
+        if first.get("ok") and first.get("exists"):
+            log.write("offsite: %s already on the backup server\n" % bid)
+            return "exists"
+        if first.get("ok"):
+            last = _vault_reply(rest, stderr)
+        else:  # refused by the vault (its JSON answer), or ssh itself failed (the reason is on stderr)
+            last = first if first.get("message") != "no answer from the backup server" else _vault_reply(b"", stderr)
+        if not (first.get("ok") and last.get("ok") and last.get("stored")):
+            raise Refused("offsite", EX_INTERNAL, "upload of %s failed: %s" % (bid, last.get("message") or "unexpected answer"))
+        log.write("offsite: %s stored (%d MiB encrypted)\n" % (bid, sum(f["size"] for f in files) // 1024 ** 2))
+        return "stored"
+    finally:
+        _rm(stage)
+
+
+def _offsite_push_site(doc, log, only=None):
+    """Send every backup of the site that is not on the vault yet (oldest first), or only one. Recorded in site.json."""
+    o = _offsite_cfg()
+    site = doc["site"]
+    if _is_drill(site):
+        return []
+    st = dict(doc.get("offsite") or {})
+    sent = set(st.get("sent") or [])
+    local = [b["id"] for b in _list_backups(doc)]
+    todo = [only] if only else [b for b in reversed(local) if b not in sent]
+    done = []
+    for bid in todo:
+        try:
+            r = _offsite_send(doc, bid, o, log)
+        except Refused as e:
+            st["lastError"] = {"at": _now_iso(), "backup": bid, "message": e.message}
+            st["sent"] = [b for b in local if b in sent]
+            _set_site(site, offsite=st)
+            raise
+        sent.add(bid)
+        done.append(bid)
+        if r != "skipped":
+            st["lastSent"] = {"id": bid, "at": _now_iso()}
+        st["lastError"] = None
+        st["sent"] = [b for b in local if b in sent]
+        _set_site(site, offsite=st)
+    return done
+
+
+def _offsite_after_backup(doc, bid, log):
+    """After a backup: send it offsite when configured. Never fails the backup (the error is recorded and alerted)."""
+    if not doc or not _offsite_cfg(False):
+        return
+    try:
+        _offsite_push_site(doc, log)
+    except Refused as e:
+        log.write("OFFSITE FAILED: %s\n" % e.message)
+    except Exception as e:  # noqa: BLE001 — the local backup is safe; report and move on
+        log.write("OFFSITE FAILED: %s\n" % type(e).__name__)
+        _set_site(doc["site"], offsite=dict((_site(doc["site"]) or {}).get("offsite") or {}, lastError={"at": _now_iso(), "backup": bid, "message": type(e).__name__}))
+
+
+def _all_sites():
+    names = sorted(os.listdir(SITES_ROOT)) if os.path.isdir(SITES_ROOT) else []
+    return [d for d in ((_read_json("%s/%s/site.json" % (SITES_ROOT, n)) or {}) for n in names) if d.get("site")]
+
+
+def v_offsite_push(cfg, uid, pos, opts, audit):
+    scope, only = pos[0], opts.get("--backup")
+    audit.set(scope=scope, backup=only)
+    _offsite_cfg()
+    if scope == "all" and only:
+        raise Refused("bad-argument", EX_USAGE, "--backup needs one site")
+    if scope != "all":
+        doc = _site(scope)
+        if not doc:
+            raise Refused("not-found", EX_POLICY, "no site " + scope)
+        if only:
+            _backup_ready(scope, only)
+    if _unit_running("baron-offsite"):
+        raise Refused("busy", EX_BUSY, "an offsite upload is already running")
+    argv = [HELPER_PATH, "offsite-run", scope] + (["--backup", only] if only else [])
+    if ROOT:
+        p = subprocess.run(argv, env=dict(os.environ), stdin=subprocess.DEVNULL, capture_output=True, close_fds=True)
+        sys.stdout.write(p.stdout.decode())
+        return p.returncode
+    p = subprocess.run([SYSTEMD_RUN, "--unit=baron-offsite", "--description=Baron offsite upload (%s)" % scope, "--collect", "--quiet",
+                        "--property=RuntimeMaxSec=43200", "--setenv=LC_ALL=C", "--"] + argv,
+                       env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, close_fds=True)
+    if p.returncode != 0:
+        raise Refused("start-failed", EX_INTERNAL, "could not start the offsite upload unit")
+    out({"ok": True, "started": True, "unit": "baron-offsite", "scope": scope})
+
+
+def v_offsite_run(cfg, uid, pos, opts, audit):
+    if os.environ.get("SUDO_UID") is not None or (not ROOT and not os.environ.get("INVOCATION_ID")):
+        raise Refused("caller", EX_POLICY, "offsite-run is started by offsite-push only")
+    scope, only = pos[0], opts.get("--backup")
+    o = _offsite_cfg()
+    log = os.fdopen(os.open(OFFSITE_DIR + "/offsite.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600), "a", buffering=1,
+                    encoding="utf-8", errors="replace")
+    sent, errors = [], []
+    try:
+        log.write("\n===== offsite upload (%s) to %s — %s\n" % (scope, o["host"], _now_iso()))
+        for doc in (_all_sites() if scope == "all" else [_site(scope) or {}]):
+            if not doc.get("site") or doc.get("state") == "removed" and not _list_backups(doc):
+                continue
+            try:
+                sent += ["%s/%s" % (doc["site"], b) for b in _offsite_push_site(doc, log, only)]
+            except Refused as e:
+                errors.append({"site": doc["site"], "message": e.message})
+                log.write("FAILED %s: %s\n" % (doc["site"], e.message))
+        _write_json(OFFSITE_DIR + "/status.json", {"lastRun": {"at": _now_iso(), "scope": scope, "sent": sent, "errors": errors}}, 0o600)
+        out({"ok": not errors, "sent": sent, "errors": errors})
+        return 0 if not errors else EX_INTERNAL
+    finally:
+        log.close()
+
+
+def v_offsite_status(cfg, uid, pos, opts, audit):
+    o = _offsite_cfg(False)
+    pub = None
+    try:
+        parts = open(OFFSITE_DIR + "/id_ed25519.pub").read().split()
+        pub = parts[1] if len(parts) > 1 and RE["edpub"].fullmatch(parts[1]) else None
+    except OSError:
+        pass
+    sites = []
+    for doc in _all_sites():
+        st = doc.get("offsite") or {}
+        local = [b["id"] for b in _list_backups(doc)]
+        sites.append({"site": doc["site"], "lastSent": st.get("lastSent"), "lastError": st.get("lastError"),
+                      "pending": [b for b in local if b not in set(st.get("sent") or [])], "sent": [b for b in local if b in set(st.get("sent") or [])]})
+    out({"ok": True, "serverId": cfg["serverId"], "configured": bool(o), "host": (o or {}).get("host"), "port": (o or {}).get("port"),
+         "vault": (o or {}).get("vault"), "configuredAt": (o or {}).get("configuredAt"), "pub": pub, "running": _unit_running("baron-offsite"),
+         "lastRun": (_read_json(OFFSITE_DIR + "/status.json") or {}).get("lastRun"), "sites": sites})
+
+
+# ---- restoring an offsite backup: upload the ENCRYPTED files, then decrypt here
+
+def v_backup_import(cfg, uid, pos, opts, audit):
+    site, up = pos
+    audit.set(site=site, upload=up)
+    pw = _passphrase(_read_stdin_json())
+    doc = _site(site)
+    if not doc:
+        raise Refused("not-found", EX_POLICY, "no site " + site)
+    d = "%s/%s/%s" % (UPLOADS, doc["slug"], up)
+    if not os.path.isdir(d):
+        raise Refused("not-found", EX_POLICY, "no upload " + up)
+    if not ROOT and not os.access(GPG, os.X_OK):
+        _rm(d)
+        raise Refused("missing", EX_POLICY, "gpg is not installed on this server (sudo apt install gnupg)")
+    pf = run_dir("gpg") + "/" + secrets.token_hex(8) + ".key"
+    _atomic_text(pf, pw, 0o600)
+    try:
+        encrypted = sorted(f for f in os.listdir(d) if f.endswith(".gpg"))
+        if "manifest.json.gpg" not in encrypted:
+            raise Refused("upload", EX_POLICY, "the upload is not an encrypted Baron backup (manifest.json.gpg missing)")
+        for f in encrypted:
+            plain = d + "/" + f[: -len(".gpg")]
+            p = _gpg(["--passphrase-file", pf, "--decrypt", "-o", plain, d + "/" + f])
+            if p.returncode != 0:
+                raise Refused("decrypt", EX_POLICY, "could not decrypt %s: wrong encryption key or a damaged file" % f)
+            os.unlink(d + "/" + f)
+            os.chmod(plain, 0o600)
+    except Refused:
+        _rm(d)
+        raise
+    finally:
+        try:
+            os.unlink(pf)
+        except OSError:
+            pass
+    return v_backup_upload_finish(cfg, uid, pos, opts, audit)
+
+
+def v_backup_copy(cfg, uid, pos, opts, audit):
+    """Copy a backup of one site into the backups of another site on this server (restore drill, staging copies)."""
+    site, bid, dst = pos
+    audit.set(site=site, backup=bid, to=dst)
+    if site == dst:
+        raise Refused("bad-argument", EX_USAGE, "source and target are the same site")
+    _, src = _backup_ready(site, bid)
+    tdoc = _site(dst)
+    if not tdoc:
+        raise Refused("not-found", EX_POLICY, "no site " + dst)
+    problems = _verify(src)
+    if problems:
+        raise Refused("policy", EX_POLICY, "the backup is not intact: " + "; ".join(problems))
+    base = "%s/%s" % (SITE_BACKUPS, tdoc["slug"])
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    dest = "%s/%s-uploaded" % (base, time.strftime("%Y%m%d-%H%M%S", time.gmtime()))
+    if os.path.exists(dest):
+        raise Refused("busy", EX_BUSY, "try again in a second")
+    tmp = dest + ".partial"
+    os.makedirs(tmp, mode=0o700)
+    try:
+        for f in os.listdir(src):
+            if f.startswith("."):
+                continue
+            try:
+                os.link(src + "/" + f, tmp + "/" + f)
+            except OSError:
+                shutil.copyfile(src + "/" + f, tmp + "/" + f)
+                os.chmod(tmp + "/" + f, 0o600)
+        man = _read_json(tmp + "/manifest.json")
+        if isinstance(man, dict):
+            man["copiedFrom"] = {"site": site, "backup": bid, "at": _now_iso()}
+            os.unlink(tmp + "/manifest.json")  # it may be a hard link to the source's manifest
+            _write_json(tmp + "/manifest.json", man, 0o600)
+        os.rename(tmp, dest)
+    except BaseException:
+        _rm(tmp)
+        raise
+    out({"ok": True, "site": dst, "backup": os.path.basename(dest), "from": {"site": site, "backup": bid}})
+
+
+# ---- maintenance and applications
+
+CHECK_SCRIPT = r'''
+import json, os, sys
+os.chdir("/home/frappe/frappe-bench/sites")
+import frappe
+frappe.init(site=sys.argv[1], sites_path=".")
+frappe.connect()
+r = {"users": frappe.db.count("User"), "doctypes": frappe.db.count("DocType"), "tables": len(frappe.db.get_tables()),
+     "installedApps": frappe.get_installed_apps(), "maintenance": bool(frappe.local.conf.get("maintenance_mode"))}
+try:
+    from frappe.utils.scheduler import is_scheduler_disabled
+    r["scheduler"] = not is_scheduler_disabled(verbose=False)
+except Exception:
+    r["scheduler"] = None
+print(json.dumps(r))
+'''
+
+MAINT_CMDS = {
+    "clear-cache": [["clear-cache"], ["clear-website-cache"]],
+    "maintenance-on": [["set-maintenance-mode", "on"]],
+    "maintenance-off": [["set-maintenance-mode", "off"]],
+    "scheduler-on": [["enable-scheduler"]],
+    "scheduler-off": [["disable-scheduler"]],
+}
+
+
+def _running_backend(site):
+    rc, o, _ = _compose(site, ["ps", "-q", "--status", "running", "backend"], READ_TIMEOUT)
+    if rc != 0 or not o.strip():
+        raise Refused("policy", EX_POLICY, "the site is not running (start it first)")
+
+
+def _frappe(site, args, timeout=600):
+    return _compose(site, ["exec", "-T", "backend", "python", "-m", "frappe.utils.bench_helper", "frappe", "--site", site] + args, timeout)
+
+
+def v_site_check(cfg, uid, pos, opts, audit):
+    site = pos[0]
+    doc = _site_ready(site)
+    if doc.get("state") != "ready":
+        raise Refused("policy", EX_POLICY, "the site is %s" % doc.get("state"))
+    _running_backend(site)
+    rc, o, e = _compose(site, ["exec", "-T", "backend", "python", "-c", CHECK_SCRIPT, site], 300)
+    try:
+        r = json.loads(o.decode().strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise Refused("check", EX_INTERNAL, "the site check failed: " + (o + e).decode("utf-8", "replace").strip()[-200:])
+    _health(doc)
+    out(dict({k: r.get(k) for k in ("users", "doctypes", "tables", "installedApps", "maintenance", "scheduler")}, ok=True, site=site, ping=True))
+
+
+def v_site_maint(cfg, uid, pos, opts, audit):
+    site, action = pos
+    audit.set(site=site, action=action)
+    doc = _site_ready(site)
+    if doc.get("state") != "ready":
+        raise Refused("policy", EX_POLICY, "the site is %s" % doc.get("state"))
+    _running_backend(site)
+    text = ""
+    for args in MAINT_CMDS[action]:
+        rc, o, e = _frappe(site, args)
+        text += (o + e).decode("utf-8", "replace")
+        if rc != 0:
+            raise Refused("maint", EX_INTERNAL, "%s failed: %s" % (" ".join(args), text.strip()[-300:]))
+    if action.startswith("maintenance-"):
+        _set_site(site, maintenanceMode=action == "maintenance-on")
+        # running workers keep the site configuration they read: restart the web backend so the mode applies now
+        rc, o, e = _compose(site, ["restart", "backend", "websocket"], 300)
+        if rc != 0:
+            raise Refused("maint", EX_INTERNAL, "maintenance mode was set but the backend did not restart: " + (o + e).decode("utf-8", "replace").strip()[-200:])
+        _health(_site(site))
+    if action.startswith("scheduler-"):
+        _set_site(site, schedulerPaused=action == "scheduler-off")
+    out({"ok": True, "site": site, "action": action, "output": text.strip()[-1000:]})
+
+
+def _maint_start(site, maint, audit):
+    audit.set(site=site, **maint)
+    with _Lock(SITES_ROOT + "/.lock"):
+        doc = _site_ready(site)
+        if doc.get("state") != "ready":
+            raise Refused("policy", EX_POLICY, "the site is %s; %s needs a ready site" % (doc.get("state"), maint["action"]))
+        app = maint.get("app")
+        if app:
+            image_apps = _image_apps(doc["hash12"])
+            installed = list(doc.get("apps") or [])
+            if app == "frappe":
+                raise Refused("policy", EX_POLICY, "frappe itself cannot be installed or removed")
+            if maint["action"] == "install-app" and app not in image_apps:
+                raise Refused("policy", EX_POLICY, "%s is not in the site's image (add it to the profile, build, then Update Site)" % app)
+            if maint["action"] == "install-app" and app in installed:
+                raise Refused("policy", EX_POLICY, "%s is already installed on %s" % (app, site))
+            if maint["action"] == "uninstall-app" and app not in installed:
+                raise Refused("policy", EX_POLICY, "%s is not installed on %s" % (app, site))
+        res = _start_job(site, "maintaining", "queued", maint=maint)
+    out(res)
+
+
+def v_site_migrate(cfg, uid, pos, opts, audit):
+    _maint_start(pos[0], {"action": "migrate"}, audit)
+
+
+def v_site_app_install(cfg, uid, pos, opts, audit):
+    _maint_start(pos[0], {"action": "install-app", "app": pos[1]}, audit)
+
+
+def v_site_app_uninstall(cfg, uid, pos, opts, audit):
+    _maint_start(pos[0], {"action": "uninstall-app", "app": pos[1]}, audit)
+
+
+def _maint_run(site, doc, d, log):
+    m = doc.get("maint") or {}
+    action, app = m.get("action"), m.get("app")
+    label = action + (" " + app if app else "")
+    cmd = {"migrate": ["migrate"], "install-app": ["install-app", str(app)], "uninstall-app": ["uninstall-app", str(app), "--yes", "--no-backup"]}.get(action)
+    compose = [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d]
+    if not cmd:
+        _set_site(site, state="ready", step="done", message="unknown maintenance job", maint=None)
+        raise Refused("internal", EX_INTERNAL, "unknown maintenance job")
+    try:
+        _set_site(site, step="backup before " + label)
+        if doc["mode"] == "economy":
+            docker(["start", SHARED_DB], CHANGE_TIMEOUT)
+        _run_logged(log, compose + ["up", "-d"], DOCKER_ENV, 600)
+        pre = os.path.basename(_backup_site(doc, "pre-maint", log))
+    except Refused as e:  # nothing changed yet
+        _set_site(site, state="ready", step="done", message="%s not started: %s" % (label, e.message), maint=None)
+        log.write("%s NOT STARTED: %s\n" % (label.upper(), e.message))
+        raise
+    try:
+        _set_site(site, step="stop background jobs")
+        _run_logged(log, compose + ["stop", "worker", "scheduler"], DOCKER_ENV, 600)
+        _set_site(site, step=label)
+        if _run_logged(log, compose + ["exec", "-T", "backend", "python", "-m", "frappe.utils.bench_helper", "frappe", "--site", site] + cmd, DOCKER_ENV, 7200) != 0:
+            raise Refused(action, EX_INTERNAL, "%s failed (see the log)" % label)
+        apps = list(doc.get("apps") or [])
+        if action == "install-app":
+            _set_site(site, apps=apps + [app])
+        elif action == "uninstall-app":
+            _set_site(site, apps=[a for a in apps if a != app])
+        _set_site(site, step="start")
+        if _run_logged(log, compose + ["up", "-d", "--remove-orphans"], DOCKER_ENV, 600) != 0:
+            raise Refused("compose", EX_INTERNAL, "could not start the site")
+        _health(doc)
+        _set_site(site, state="ready", step="done", message="%s done (backup before it: %s)" % (label, pre), maint=None, finishedAt=_now_iso())
+        log.write("%s DONE (backup %s)\n" % (label.upper(), pre))
+        return 0
+    except Refused as e:
+        _run_logged(log, compose + ["stop"] + APP_SERVICES, DOCKER_ENV, 600)
+        _set_site(site, state="update-failed", maint=None, finishedAt=_now_iso(),
+                  message="%s failed: %s — the site is stopped; restore %s to go back" % (label, e.message, pre))
+        log.write("%s FAILED: %s\n" % (label.upper(), e.message))
+        raise
+
+
+HANDLERS_PHASE9 = {
+    "vault-init": v_vault_init,
+    "vault-status": v_vault_status,
+    "vault-authorize": v_vault_authorize,
+    "vault-revoke": v_vault_revoke,
+    "vault-list": v_vault_list,
+    "vault-verify": v_vault_verify,
+    "vault-read": v_vault_read,
+    "vault-delete": v_vault_delete,
+    "vault-retention": v_vault_retention,
+    "vault-receive": v_vault_receive,
+    "offsite-key": v_offsite_key,
+    "offsite-config": v_offsite_config,
+    "offsite-status": v_offsite_status,
+    "offsite-test": v_offsite_test,
+    "offsite-push": v_offsite_push,
+    "offsite-run": v_offsite_run,
+    "offsite-disable": v_offsite_disable,
+    "backup-import": v_backup_import,
+    "backup-copy": v_backup_copy,
+    "site-check": v_site_check,
+    "site-maint": v_site_maint,
+    "site-migrate": v_site_migrate,
+    "site-app-install": v_site_app_install,
+    "site-app-uninstall": v_site_app_uninstall,
+}
+
+
 HANDLERS = {
     "version": v_version,
     "docker-info": v_docker_info,
@@ -3663,6 +4662,7 @@ HANDLERS = {
     "tunnel-down": v_tunnel_down,
     "site-tunnel": v_site_tunnel,
 }
+HANDLERS.update(HANDLERS_PHASE9)
 
 
 def main(argv):
@@ -3679,7 +4679,7 @@ def main(argv):
         audit.set(args=pos, flags=dict(opts))
         self_check()
         cfg = load_config()
-        uid = caller_uid(cfg)
+        uid = caller_uid(cfg, verb)
         audit.set(uid=uid)
         rc = HANDLERS[verb](cfg, uid, pos, opts, audit) or 0
         audit.write("ok" if rc == 0 else "failed", rc)

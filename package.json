@@ -2,7 +2,7 @@
   "name": "baron-server-manager",
   "displayName": "Baron Server Manager",
   "description": "Private tool to manage Frappe sites on remote Docker VPS servers over SSH.",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "publisher": "baron-systems",
   "private": true,
   "license": "SEE LICENSE IN LICENSE.txt",
@@ -572,6 +572,153 @@
         "command": "baron.cloudflare.disconnect",
         "title": "Disconnect Cloudflare…",
         "category": "Baron"
+      },
+      {
+        "command": "baron.backupCenter.open",
+        "title": "Open Backup Center",
+        "category": "Baron",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "baron.backupCenter.refresh",
+        "title": "Refresh Backup Center",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.vault.prepare",
+        "title": "Prepare Backup Server…",
+        "category": "Baron",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "baron.vault.showKey",
+        "title": "Show Backup Key…",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.vault.enterKey",
+        "title": "Enter Backup Key…",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.vault.refresh",
+        "title": "Refresh Backup Storage",
+        "category": "Baron",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "baron.vault.retention",
+        "title": "Offsite Retention…",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.offsite.enable",
+        "title": "Enable Offsite Backups…",
+        "category": "Baron",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "baron.offsite.test",
+        "title": "Test Offsite Connection",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.offsite.push",
+        "title": "Send Backups Offsite Now",
+        "category": "Baron",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "baron.offsite.disable",
+        "title": "Disable Offsite Backups…",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.offsite.status",
+        "title": "Show Offsite Status",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.offsite.restore",
+        "title": "Restore from Offsite Backup…",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.offsite.verify",
+        "title": "Verify Offsite Backup…",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.offsite.delete",
+        "title": "Delete Offsite Backup…",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.offsite.download",
+        "title": "Download Offsite Backup…",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.offsite.recreateProfile",
+        "title": "Recreate Profile from Offsite Backup…",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.backups.drill",
+        "title": "Restore Drill…",
+        "category": "Baron",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "baron.sites.clearCache",
+        "title": "Clear Cache",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.sites.maintenanceOn",
+        "title": "Maintenance Mode On",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.sites.maintenanceOff",
+        "title": "Maintenance Mode Off",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.sites.schedulerOn",
+        "title": "Scheduler On",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.sites.schedulerOff",
+        "title": "Scheduler Off",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.sites.migrate",
+        "title": "Migrate…",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.sites.installApp",
+        "title": "Install App…",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.sites.uninstallApp",
+        "title": "Remove App…",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.sites.check",
+        "title": "Check Site",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.sites.bulkUpdate",
+        "title": "Update Sites in Bulk…",
+        "category": "Baron",
+        "icon": "$(sync)"
       }
     ],
     "menus": {
@@ -615,6 +762,11 @@
           "command": "baron.apps.export",
           "when": "view == baron.apps",
           "group": "navigation@3"
+        },
+        {
+          "command": "baron.backupCenter.open",
+          "when": "view == baron.servers",
+          "group": "navigation@5"
         }
       ],
       "view/item/context": [
@@ -1092,6 +1244,221 @@
           "command": "baron.monitor.open",
           "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
           "group": "1_server@0"
+        },
+        {
+          "command": "baron.sites.clearCache",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "6_maint@1"
+        },
+        {
+          "command": "baron.sites.maintenanceOn",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "6_maint@2"
+        },
+        {
+          "command": "baron.sites.maintenanceOff",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "6_maint@3"
+        },
+        {
+          "command": "baron.sites.schedulerOn",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "6_maint@4"
+        },
+        {
+          "command": "baron.sites.schedulerOff",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "6_maint@5"
+        },
+        {
+          "command": "baron.sites.migrate",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "6_maint@6"
+        },
+        {
+          "command": "baron.sites.check",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "6_maint@7"
+        },
+        {
+          "command": "baron.sites.installApp",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "7_apps@1"
+        },
+        {
+          "command": "baron.sites.uninstallApp",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "7_apps@2"
+        },
+        {
+          "command": "baron.backups.drill",
+          "when": "view == baron.servers && viewItem == backups",
+          "group": "1_backup@5"
+        },
+        {
+          "command": "baron.backups.drill",
+          "when": "view == baron.servers && viewItem == backup",
+          "group": "2_restore@5"
+        },
+        {
+          "command": "baron.offsite.push",
+          "when": "view == baron.servers && viewItem == backups",
+          "group": "1_backup@6"
+        },
+        {
+          "command": "baron.offsite.push",
+          "when": "view == baron.servers && viewItem == backup",
+          "group": "1_backup@6"
+        },
+        {
+          "command": "baron.backupCenter.open",
+          "when": "view == baron.servers && viewItem == backups",
+          "group": "1_backup@7"
+        },
+        {
+          "command": "baron.offsite.enable",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
+          "group": "7_backup@1"
+        },
+        {
+          "command": "baron.offsite.status",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
+          "group": "7_backup@2"
+        },
+        {
+          "command": "baron.offsite.test",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
+          "group": "7_backup@3"
+        },
+        {
+          "command": "baron.offsite.push",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
+          "group": "7_backup@4"
+        },
+        {
+          "command": "baron.offsite.disable",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
+          "group": "7_backup@5"
+        },
+        {
+          "command": "baron.sites.bulkUpdate",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
+          "group": "7_backup@6"
+        },
+        {
+          "command": "baron.vault.prepare",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
+          "group": "7_backup@9"
+        },
+        {
+          "command": "baron.backupCenter.open",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
+          "group": "7_backup@0"
+        },
+        {
+          "command": "baron.connect",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\.[a-z]+\\.(disconnected|error)$/",
+          "group": "1_conn@1"
+        },
+        {
+          "command": "baron.disconnect",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\.[a-z]+\\.connected$/",
+          "group": "1_conn@2"
+        },
+        {
+          "command": "baron.testConnection",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\./",
+          "group": "1_conn@3"
+        },
+        {
+          "command": "baron.helper.install",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\.[a-z]+\\.connected$/",
+          "group": "2_helper@1"
+        },
+        {
+          "command": "baron.helper.check",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\.[a-z]+\\.connected$/",
+          "group": "2_helper@2"
+        },
+        {
+          "command": "baron.helper.showAudit",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\.[a-z]+\\.connected$/",
+          "group": "2_helper@3"
+        },
+        {
+          "command": "baron.vault.prepare",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\.[a-z]+\\.connected$/",
+          "group": "3_vault@1"
+        },
+        {
+          "command": "baron.vault.refresh",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\.[a-z]+\\.connected$/",
+          "group": "3_vault@2"
+        },
+        {
+          "command": "baron.vault.retention",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\.[a-z]+\\.connected$/",
+          "group": "3_vault@3"
+        },
+        {
+          "command": "baron.vault.showKey",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\./",
+          "group": "3_vault@4"
+        },
+        {
+          "command": "baron.vault.enterKey",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\./",
+          "group": "3_vault@5"
+        },
+        {
+          "command": "baron.backupCenter.open",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\./",
+          "group": "3_vault@0"
+        },
+        {
+          "command": "baron.offsite.restore",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\.[a-z]+\\.connected$/",
+          "group": "4_offsite@1"
+        },
+        {
+          "command": "baron.offsite.verify",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\.[a-z]+\\.connected$/",
+          "group": "4_offsite@2"
+        },
+        {
+          "command": "baron.offsite.download",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\.[a-z]+\\.connected$/",
+          "group": "4_offsite@3"
+        },
+        {
+          "command": "baron.offsite.recreateProfile",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\.[a-z]+\\.connected$/",
+          "group": "4_offsite@4"
+        },
+        {
+          "command": "baron.offsite.delete",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.verified\\.[a-z]+\\.connected$/",
+          "group": "4_offsite@9"
+        },
+        {
+          "command": "baron.editServer",
+          "when": "view == baron.servers && viewItem =~ /^vault\\./",
+          "group": "9_edit@1"
+        },
+        {
+          "command": "baron.removeServer",
+          "when": "view == baron.servers && viewItem =~ /^vault\\./",
+          "group": "9_edit@2"
+        },
+        {
+          "command": "baron.verifyHostKey",
+          "when": "view == baron.servers && viewItem =~ /^vault\\.unverified\\./",
+          "group": "1_conn@0"
+        },
+        {
+          "command": "baron.vault.refresh",
+          "when": "view == baron.servers && viewItem == section.vault",
+          "group": "inline@1"
         }
       ],
       "editor/title": [
@@ -1159,6 +1526,10 @@
         {
           "command": "baron.logs.save",
           "when": "resourceScheme == baron-log"
+        },
+        {
+          "command": "baron.backupCenter.refresh",
+          "when": "false"
         }
       ]
     },
@@ -1343,7 +1714,7 @@
     "test:unit": "npm run compile-tests && mocha --ui tdd \"out/test/unit/**/*.test.js\"",
     "test:integration": "npm run build && npm run compile-tests && node out/test/integration/runTests.js",
     "test": "npm run test:unit && npm run test:integration",
-    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-server-manager-0.11.0-8.vsix",
+    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-server-manager-0.12.0-9.vsix",
     "test:vm": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm. node out/test/integration/runTests.js",
     "test:vm4a": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4a node out/test/integration/runTests.js",
     "test:vm4b": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4b node out/test/integration/runTests.js",
@@ -1356,6 +1727,7 @@
     "test:vm6": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm6 node out/test/integration/runTests.js",
     "test:vm7": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm7 node out/test/integration/runTests.js",
     "test:vm8": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm8 node out/test/integration/runTests.js",
+    "test:vm9": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm9 node out/test/integration/runTests.js",
     "test:real": "npm run build && npm run compile-tests && env $(grep -v '^#' ~/.local/share/baron-test-vms/real.env | xargs) BARON_REAL=1 BARON_VM_TESTS=1 BARON_TEST_ONLY=real node out/test/integration/runTests.js"
   },
   "devDependencies": {

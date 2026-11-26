@@ -87,3 +87,23 @@ td { word-break: break-word; }
 .bar.warn .fill { fill: var(--vscode-editorWarning-foreground); }
 .bar.fail .fill { fill: var(--vscode-testing-iconFailed); }
 table.sites td { white-space: nowrap; }
+
+/* Phase 9: Backup Center */
+button.act {
+  font: inherit;
+  font-size: 0.9em;
+  color: var(--vscode-button-secondaryForeground);
+  background: var(--vscode-button-secondaryBackground);
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: 3px;
+  padding: 1px 8px;
+  margin: 0 4px 2px 0;
+  cursor: pointer;
+}
+button.act:hover { background: var(--vscode-button-secondaryHoverBackground); }
+button.act.primary { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+button.act.primary:hover { background: var(--vscode-button-hoverBackground); }
+.st-ok { color: var(--vscode-testing-iconPassed); }
+.st-warn { color: var(--vscode-editorWarning-foreground); }
+.st-fail { color: var(--vscode-testing-iconFailed); }
+.toolbar { margin: 0 0 12px; }

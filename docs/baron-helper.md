@@ -1,4 +1,4 @@
-# baron-helper — reference (0.11.0-8, helper 1.8.0, policy 9)
+# baron-helper — reference (0.12.0-9, helper 1.9.0, policy 10)
 
 The **only** way the Baron SSH account reaches Docker on a managed server. Source: `helper/baron-helper.py` (Python ≥ 3.10,
 standard library only). The extension embeds the exact source and its sha256 (`src/helper/helperSource.generated.ts`).
@@ -75,7 +75,7 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 - **Limits.** Reads time out after 30 s, changes after 120 s, streams after 12 h at most. Output is capped at 16 MiB.
 - **Exit codes.** 0 ok · 64 invalid request · 65 policy refusal · 69 Docker unavailable · 70 internal/integrity · 75 busy.
 
-## Allowed operations (50 + 3 internal)
+## Allowed operations (72 + 5 internal)
 
 ### Read — 18
 
@@ -135,9 +135,42 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `site-domain-remove` | change | `<site>` | site file removed, `caddy reload`, `network disconnect`, `host_name` cleared | the site has a domain |
 | `site-remove` | destructive | `<site>` `[--delete-data]` | backup (`frappe backup --with-files`, copied to `/var/lib/baron/backups/<slug>/<UTC time>`), `compose down [-v]`; with `--delete-data` also `DROP DATABASE`/`DROP USER` in the shared MariaDB | the backup must succeed or nothing is removed |
 
+### Phase 9 — backup server, offsite backups, maintenance, applications (22)
+
+| Verb | Risk | Arguments | What it does | Checks |
+|---|---|---|---|---|
+| `vault-init` | change | – | system account `baron-vault` (key login only, password `*`), `/var/lib/baron/vault-home/.ssh/authorized_keys` (root 0644), `/etc/sudoers.d/baron-vault` (`vault-receive *` only, validated with `visudo`), `/var/lib/baron/vault` (root 0700), `/etc/baron/vault.json` | warns when `sshd -T` shows AllowUsers/AllowGroups without the account or no public-key login |
+| `vault-status` | read | – | free/total space, retention, every server (authorized or revoked) with sites, copies, bytes, newest | – |
+| `vault-authorize` | change | `<server id>` `<name>` `<ed25519 public key>` | adds the key with `restrict,command="sudo -n …/baron-helper vault-receive <server id>"` | key grammar `AAAAC3NzaC1lZDI1NTE5AAAAI…` only |
+| `vault-revoke` | change | `<server id>` | removes the key; the copies stay | – |
+| `vault-list` | read | `<server id>` | the copies of one server (plain metadata) | – |
+| `vault-verify` | read | `<server id>` `<site>` `<backup>` | sha256 + size of every stored file | – |
+| `vault-read` | read | `<server id>` `<site>` `<backup>` `<file.gpg\|meta.json>` | one stored file as base64 lines (stream) | names from the backup grammar + `.gpg` |
+| `vault-delete` | destructive | `<server id>` `<site>` `<backup>` | removes one copy | typed confirmation in the extension |
+| `vault-retention` | change | `<days 1–999>` `<months 1–999>` | sets the retention and applies it now | newest copy and anything < 24 h always kept |
+| `offsite-key` | change | – | creates `/var/lib/baron/offsite/id_ed25519` once (`ssh-keygen -t ed25519`); returns the public key and this server's id | – |
+| `offsite-config` | change | `<host>` `<port>` `<vault name>`; **stdin** `{"knownHosts","passphrase"}` | writes the pinned host key, the backup key (0600) and `config.json`; test connection | `known_hosts` line grammar; key `[A-Za-z0-9_-]{43}`; `gpg` and `ssh` present |
+| `offsite-status` | read | – | configuration, public key, last run, per site: last copy, last error, pending / sent backups | – |
+| `offsite-test` | read | – | `ping` through the forced command | – |
+| `offsite-push` | change | `<site\|all>` `[--backup <id>]` | starts the unit `baron-offsite` running `offsite-run` | one push at a time |
+| `offsite-disable` | change | – | removes `/var/lib/baron/offsite` | refused while a push runs |
+| `backup-import` | change | `<site>` `<upload>`; **stdin** `{"passphrase"}` | decrypts an uploaded offsite copy (`*.gpg`) with gpg (key in a root-only file under `/run`, deleted after), then exactly `backup-upload-finish` | wrong key / damaged file → refused, upload discarded |
+| `backup-copy` | change | `<site>` `<backup>` `<other site>` | verified copy (hard links when possible) into the other site's backups as `<UTC>-uploaded`, `copiedFrom` in its manifest | source intact; sites differ |
+| `site-check` | read | `<site>` | ping + users, DocTypes, tables, installed apps, maintenance mode, scheduler (a fixed Python snippet in the backend) | site ready and running |
+| `site-maint` | change | `<site>` `<clear-cache\|maintenance-on\|maintenance-off\|scheduler-on\|scheduler-off>` | the matching fixed `frappe` commands in the backend | site ready and running |
+| `site-migrate` | change | `<site>` | job unit (`maintaining`): `pre-maint` backup → stop worker + scheduler → `frappe migrate` → `up -d` → ping | failure → site stopped, `update-failed`, the backup to restore named |
+| `site-app-install` | change | `<site>` `<app>` | job unit: backup → `frappe install-app <app>` → apps recorded | app in the image, not installed, not frappe |
+| `site-app-uninstall` | destructive | `<site>` `<app>` | job unit: backup → `frappe uninstall-app <app> --yes --no-backup` | app installed, not frappe |
+
+Sites named `drill-<id>.baron-drill.local` (restore drill) are removed without a pre-remove backup, their own backups are
+deleted with them, and they are never sent offsite.
+
 **Internal:** `build-run <hash12>`, `site-run <site>` and `backup-run <site> <manual|scheduled>` run only inside the units
 started by `build-start` / `site-create` / `backup-now` or the backup timer
 (refused when called through sudo, i.e. with `SUDO_UID`, or outside systemd). See "Image builds" and "Sites" below.
+`offsite-run <site|all>` likewise runs only inside the `baron-offsite` unit. `vault-receive <server id>` runs only for
+the `baron-vault` account of a prepared backup server (its `SUDO_UID` must be that account's uid, never the Baron account's),
+through the forced command of a site server's key; it accepts `ping` and `put` (a new backup) and nothing else.
 
 **Not available in any form:** `run`, `create`, `cp`, `commit`, `export`, `import`, `load`, `save`, `push`, `pull`,
 `tag`, `build` with a caller-supplied Dockerfile/context/flag, `compose`, `plugin`, `swarm`, `service`, `secret`, `context`,

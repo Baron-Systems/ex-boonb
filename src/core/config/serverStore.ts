@@ -162,6 +162,7 @@ export class ServerStore {
       ...valid,
       // A pinned host key belongs to a specific endpoint; changing the endpoint invalidates it.
       ...(current.hostKey && !connectionChanged ? { hostKey: current.hostKey } : {}),
+      ...(current.role ? { role: current.role } : {}),
       status: connectionChanged ? 'unverified' : current.status,
       createdAt: current.createdAt,
       updatedAt: this.now().toISOString(),
@@ -180,6 +181,16 @@ export class ServerStore {
       throw new BaronError('HostKey', 'Refusing to pin an invalid host key (fingerprint does not match the key).');
     }
     this.servers[idx] = { ...this.servers[idx], hostKey: pinned, status: 'verified', updatedAt: this.now().toISOString() };
+    await this.commit();
+    return clone(this.servers[idx]);
+  }
+
+  /** Phase 9: mark a server as a backup server (or back to a server for sites). */
+  async setRole(id: string, role: 'backup' | undefined): Promise<ServerRecord> {
+    this.assertLoaded();
+    const idx = this.indexOf(id);
+    const { role: _old, ...rest } = this.servers[idx];
+    this.servers[idx] = { ...rest, ...(role ? { role } : {}), updatedAt: this.now().toISOString() };
     await this.commit();
     return clone(this.servers[idx]);
   }
@@ -298,6 +309,7 @@ export function sanitizeRecord(entry: unknown): ServerRecord | undefined {
       id: e.id,
       ...valid,
       ...(hostKey ? { hostKey } : {}),
+      ...(e.role === 'backup' ? { role: 'backup' as const } : {}),
       status: hostKey && e.status === 'verified' ? 'verified' : 'unverified',
       createdAt: typeof e.createdAt === 'string' ? e.createdAt : new Date(0).toISOString(),
       updatedAt: typeof e.updatedAt === 'string' ? e.updatedAt : new Date(0).toISOString(),

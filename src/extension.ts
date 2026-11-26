@@ -61,6 +61,14 @@ import { readSources } from './core/config/sources';
 import { describeAccess, HelperService } from './helper/HelperService';
 import { BuildService } from './build/BuildService';
 import { SiteService } from './sites/SiteService';
+import { VaultService } from './backup/VaultService';
+import { collectCenter } from './backup/center';
+import { BackupCenterPanel } from './ui/webview/BackupCenterPanel';
+import {
+  deleteOffsite, disableOffsite, downloadOffsite, enableOffsite, enterVaultKey, prepareVault, pushOffsite, recreateProfile, refreshVault, restoreDrill,
+  restoreFromOffsite, showOffsite, showVaultKey, testOffsite, vaultRetention, verifyOffsite,
+} from './commands/backupCommands';
+import { bulkUpdate, checkSite, installApp, migrateSite, quickAction, uninstallApp } from './commands/maintCommands';
 import { TunnelManager } from './sites/TunnelManager';
 import { connectCloudflare, backupNow, deleteBackup, downloadBackup, newSite, openSite, refreshBackups, refreshSites, removeDomain, removeSite, removeUnusedImages, resizeSite, restoreBackup, rollbackSite, scheduleBackups, setDomain, showBackups, showSiteLog, showSiteStatus, siteAction, updateSite, uploadBackup, verifyBackup } from './commands/siteCommands';
 import { ACME_EMAIL_RE } from './sites/model';
@@ -114,6 +122,8 @@ export interface BaronApi {
   monitor: MonitorService;
   alertStatus: AlertStatus;
   monitorPanel: (serverId: string) => MonitorPanel | undefined;
+  vault: VaultService;
+  backupCenter: () => BackupCenterPanel | undefined;
   commandErrors: () => readonly string[];
   commandIds: readonly string[];
   setPrompter(p: Prompter | undefined): void;
@@ -215,6 +225,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
   const buildOutput = vscode.window.createOutputChannel('Baron Build');
   const siteOutput = vscode.window.createOutputChannel('Baron Sites');
   const sites = new SiteService(store, connections, gate, helper, logger);
+  const vault = new VaultService(store, connections, gate, helper, secrets, logger);
   const tunnels = new TunnelManager(connections, sshPath, logger);
   tunnelsRef = tunnels;
   const openMonitorPanel = (serverId: string) => {
@@ -255,6 +266,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     tunnelPort: (id, site) => tunnels.isOpen(id, site),
     backups: (id, site) => sites.backupsCached(id, site),
     alerts: (id) => monitor.alerts(id),
+    vault: (id) => vault.vaultCached(id),
+    offsite: (id) => vault.offsiteCached(id),
   });
   const dashboard = new DashboardPanel(context.extensionUri, store, () => activeServer.id, version, () => {
     const conn: Record<string, string> = {};
@@ -295,6 +308,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     connections.onDidChangeState((id) => {
       refreshAll();
       const st = connections.state(id).state;
+      if (store.get(id)?.role === 'backup') {
+        // Phase 9: a backup server has no sites, Docker or profiles — only its storage
+        if (st === 'connected') {
+          void helper.probe(id).then(() => vault.vaultStatus(id)).catch((e) => logger.debug(`backup server status unavailable: ${String(e)}`));
+        } else if (st === 'disconnected' || st === 'error') {
+          helper.forget(id);
+          vault.forget(id);
+          monitor.forget(id);
+        }
+        return;
+      }
+      if (st === 'connected' && helper.get(id)?.state === 'helper-verified') {
+        void vault.offsiteStatus(id).catch(() => undefined);
+      }
       if (st === 'connected' && !access.statusOf(id)) {
         void access.refresh(id).catch((e) => logger.debug(`git key status unavailable: ${String(e)}`));
       }
@@ -324,11 +351,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     baron.onDidChange(refreshAll),
     profiles.onDidChange(refreshAll),
     sites.onDidChange(refreshAll),
+    vault.onDidChange(refreshAll),
     helper.onDidChange((id) => {
       refreshAll();
       // first check right after the helper is verified (then every minute)
-      if (helper.get(id)?.state === 'helper-verified' && !monitor.latest(id)) {
+      if (helper.get(id)?.state === 'helper-verified' && store.get(id)?.role === 'backup') {
+        void monitor.checkVault(id).catch(() => undefined);
+      } else if (helper.get(id)?.state === 'helper-verified' && !monitor.latest(id)) {
         void monitor.available(id).then((ok) => (ok ? monitor.refresh(id) : undefined)).catch(() => undefined);
+        void vault.offsiteStatus(id).catch(() => undefined);
       }
     }),
     monitor.onDidChange(() => {
@@ -374,6 +405,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
         profiles.forget(id);
         tunnels.closeServer(id);
         sites.forget(id);
+        vault.forget(id);
+        await secrets.delete(id, 'vaultKey');
         access.forgetServer(id);
         baron.forget(id);
         docker.forget(id);
@@ -440,6 +473,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     },
   };
   const buildDeps = { servers: store, profiles, build, docs, prompter, output: buildOutput, syncKnownHosts: () => connections.syncKnownHosts() };
+  const backupDeps = {
+    servers: store, vault, sites, profiles, gate, docs, prompter, output: siteOutput,
+    registry: () => build.effectiveSources().imageRegistry,
+    localBackupDir: () => settings().localBackupDir,
+    ...(testMode && process.env.BARON_TEST_POLL_MS ? { pollMs: Number(process.env.BARON_TEST_POLL_MS) } : {}),
+  };
+  const maintDeps = {
+    servers: store, sites, profiles, build, gate, docs, prompter, output: siteOutput,
+    buildImage: (serverId: string, profileId: string) => buildImage(buildDeps, { serverId, profileId }),
+    ...(testMode && process.env.BARON_TEST_POLL_MS ? { pollMs: Number(process.env.BARON_TEST_POLL_MS) } : {}),
+  };
+  const openBackupCenter = () =>
+    BackupCenterPanel.show(context.extensionUri, () => collectCenter({ servers: store, sites, vault, connected: (id) => connections.state(id).state === 'connected' }));
+  context.subscriptions.push({ dispose: () => BackupCenterPanel.get()?.dispose() });
   const sidArg = (arg: unknown) => {
     const a = arg as { serverId?: string; p?: { id?: string } } | undefined;
     return a?.p?.id ? { serverId: a.serverId, profileId: a.p.id } : arg;
@@ -524,6 +571,34 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
         return true;
       },
     }),
+    registry.add({ id: 'baron.vault.prepare', handler: (arg) => prepareVault(backupDeps, arg) }),
+    registry.add({ id: 'baron.vault.showKey', handler: (arg) => showVaultKey(backupDeps, arg) }),
+    registry.add({ id: 'baron.vault.enterKey', handler: (arg) => enterVaultKey(backupDeps, arg) }),
+    registry.add({ id: 'baron.vault.refresh', handler: (arg) => refreshVault(backupDeps, arg) }),
+    registry.add({ id: 'baron.vault.retention', handler: (arg) => vaultRetention(backupDeps, arg) }),
+    registry.add({ id: 'baron.offsite.enable', handler: (arg) => enableOffsite(backupDeps, arg) }),
+    registry.add({ id: 'baron.offsite.test', handler: (arg) => testOffsite(backupDeps, arg) }),
+    registry.add({ id: 'baron.offsite.push', handler: (arg) => pushOffsite(backupDeps, arg) }),
+    registry.add({ id: 'baron.offsite.disable', handler: (arg) => disableOffsite(backupDeps, arg) }),
+    registry.add({ id: 'baron.offsite.status', handler: (arg) => showOffsite(backupDeps, arg) }),
+    registry.add({ id: 'baron.offsite.restore', handler: (arg) => restoreFromOffsite(backupDeps, arg) }),
+    registry.add({ id: 'baron.offsite.verify', handler: (arg) => verifyOffsite(backupDeps, arg) }),
+    registry.add({ id: 'baron.offsite.delete', handler: (arg) => deleteOffsite(backupDeps, arg) }),
+    registry.add({ id: 'baron.offsite.download', handler: (arg) => downloadOffsite(backupDeps, arg) }),
+    registry.add({ id: 'baron.offsite.recreateProfile', handler: (arg) => recreateProfile(backupDeps, arg) }),
+    registry.add({ id: 'baron.backups.drill', handler: (arg) => restoreDrill(backupDeps, arg) }),
+    registry.add({ id: 'baron.backupCenter.open', handler: () => void openBackupCenter() }),
+    registry.add({ id: 'baron.backupCenter.refresh', handler: () => BackupCenterPanel.get()?.refresh() }),
+    registry.add({ id: 'baron.sites.clearCache', handler: (arg) => quickAction(maintDeps, arg, 'clear-cache') }),
+    registry.add({ id: 'baron.sites.maintenanceOn', handler: (arg) => quickAction(maintDeps, arg, 'maintenance-on') }),
+    registry.add({ id: 'baron.sites.maintenanceOff', handler: (arg) => quickAction(maintDeps, arg, 'maintenance-off') }),
+    registry.add({ id: 'baron.sites.schedulerOn', handler: (arg) => quickAction(maintDeps, arg, 'scheduler-on') }),
+    registry.add({ id: 'baron.sites.schedulerOff', handler: (arg) => quickAction(maintDeps, arg, 'scheduler-off') }),
+    registry.add({ id: 'baron.sites.migrate', handler: (arg) => migrateSite(maintDeps, arg) }),
+    registry.add({ id: 'baron.sites.installApp', handler: (arg) => installApp(maintDeps, arg) }),
+    registry.add({ id: 'baron.sites.uninstallApp', handler: (arg) => uninstallApp(maintDeps, arg) }),
+    registry.add({ id: 'baron.sites.check', handler: (arg) => checkSite(maintDeps, arg) }),
+    registry.add({ id: 'baron.sites.bulkUpdate', handler: (arg) => bulkUpdate(maintDeps, arg) }),
     registry.add({ id: 'baron.monitor.open', handler: (arg) => openMonitor(monitorDeps, arg) }),
     registry.add({ id: 'baron.monitor.alerts', handler: () => showAlerts(monitorDeps) }),
     registry.add({ id: 'baron.sites.logs', handler: (arg) => siteLogs(monitorDeps, arg) }),
@@ -695,6 +770,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     monitor,
     alertStatus,
     monitorPanel: (id: string) => MonitorPanel.get(id),
+    vault,
+    backupCenter: () => BackupCenterPanel.get(),
     commandErrors: () => registry.recentErrors,
     commandIds: registry.registeredIds,
     setPrompter: (p) => {

@@ -41,6 +41,8 @@ export interface ServerRecord {
   testTarget: boolean;
   tags: string[];
   hostKey?: PinnedHostKey;
+  /** Phase 9: 'backup' = a backup server (offsite backups of the site servers); absent = a server for sites. */
+  role?: 'backup';
   status: ServerStatus;
   createdAt: string;
   updatedAt: string;
@@ -76,6 +78,7 @@ export const SERVER_RECORD_KEYS: readonly (keyof ServerRecord)[] = [
   'testTarget',
   'tags',
   'hostKey',
+  'role',
   'status',
   'createdAt',
   'updatedAt',

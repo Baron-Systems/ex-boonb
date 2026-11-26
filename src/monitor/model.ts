@@ -60,6 +60,8 @@ export interface SiteMonitor {
   newestBackup: { id: string; at: string } | null;
   createdAt?: string | null;
   estimate?: number;
+  /** Phase 9: present when the server sends offsite backups */
+  offsite?: { lastSent: { id: string; at: string } | null; lastError: { at: string; message: string; backup?: string } | null; pending: number };
 }
 
 export interface MonitorSnapshot {
@@ -190,6 +192,15 @@ export function evaluateAlerts(s: MonitorSnapshot, t: AlertThresholds, now = Dat
     if (err && (!site.lastBackup || Date.parse(err.at) > Date.parse(site.lastBackup.at))) {
       out.push({ key: `backup-failed:${site.site}:${err.at}`, level: 'warning', site: site.site, message: `${site.site}: last ${err.kind} backup FAILED — ${err.message}` });
     }
+    const off = site.offsite;
+    if (off?.lastError && (!off.lastSent || Date.parse(off.lastError.at) > Date.parse(off.lastSent.at))) {
+      out.push({ key: `offsite-failed:${site.site}:${off.lastError.at}`, level: 'warning', site: site.site, message: `${site.site}: offsite upload FAILED — ${off.lastError.message}` });
+    } else if (off && off.pending > 0 && site.state === 'ready') {
+      const age = ageHours(off.lastSent?.at ?? site.createdAt, now);
+      if (age !== undefined && age > t.backupHours) {
+        out.push({ key: `offsite-old:${site.site}`, level: 'warning', site: site.site, message: off.lastSent ? `${site.site}: newest offsite copy is ${Math.floor(age)} h old (${off.pending} not sent)` : `${site.site}: no offsite copy yet (${off.pending} not sent)` });
+      }
+    }
     if (site.backupSchedule && site.state === 'ready') {
       const age = ageHours(site.newestBackup?.at ?? site.createdAt, now);
       if (age !== undefined && age > t.backupHours) {
@@ -262,4 +273,15 @@ export class History {
   get size(): number {
     return this.points.length;
   }
+}
+
+/** Phase 9: alerts of a backup server (no Docker there: from vault-status). */
+export function vaultAlerts(v: { free?: number; total?: number } | undefined, t: AlertThresholds): Alert[] {
+  if (!t.enabled || !v?.total) {
+    return [];
+  }
+  const pct = Math.round((1000 * (v.total - (v.free ?? 0))) / v.total) / 10;
+  return pct > t.diskPercent
+    ? [{ key: 'vault-disk', level: pct >= 95 ? 'error' : 'warning', message: `Backup server disk ${pct}% full (${gib(v.free ?? 0)} free) — new offsite copies will be refused when it is full` }]
+    : [];
 }

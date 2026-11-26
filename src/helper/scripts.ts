@@ -37,7 +37,8 @@ UID_N="$(id -u "$U")"; GID_N="$(id -g "$U")"
 command -v visudo >/dev/null 2>&1 || fail "visudo-missing"
 [ -d /etc/sudoers.d ] || fail "no-sudoers-d"
 grep -Eq '^[@#]includedir[[:space:]]+/etc/sudoers.d' /etc/sudoers || fail "sudoers-d-not-included"
-[ -x /usr/bin/docker ] || fail "docker-missing"
+# Docker is optional since 1.9.0: a backup server (Phase 9) runs the helper without it; Docker verbs then just fail
+[ -x /usr/bin/docker ] || echo "$M notice no-docker"
 command -v gzip >/dev/null 2>&1 || fail "gzip-missing"
 for p in /opt/baron /opt/baron/bin /opt/baron/bin/baron-helper /etc/baron /etc/baron/helper.json /etc/baron/approval.json \
          /etc/baron/docker-config /var/log/baron /etc/sudoers.d/baron-helper /etc/logrotate.d/baron-helper /etc/needrestart/conf.d/baron.conf; do
@@ -149,6 +150,7 @@ export const KNOWN_HELPER_RELEASES: Readonly<Record<string, string>> = Object.fr
   '1.6.0': 'e66d1e440d0af707ebcf094be3798b4a15eeb57431c48b92dec3868acbfc8817',
   '1.7.0': '6308c03f87dc82958a19211f0f102af3214eb238f5075096ce54716f4d3d7845',
   '1.7.1': 'b3cfcc60949d78f6ad41722fa4da099ff08676d2565f24db0ad73ecdcaa0b04b',
+  '1.8.0': '23ae5f8351e94c416a0ea583ec3508c13c06cc5b6d89e8b24e7b7fa8ce0033f4',
 });
 
 export interface HelperProbe {

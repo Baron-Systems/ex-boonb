@@ -3,7 +3,7 @@
 إضافة VS Code خاصة لإدارة سيرفرات VPS تعمل بـ Docker ونشر مواقع Frappe عليها عبر SSH.
 لا تعتمد على أي خدمة خارجية أو SaaS أو rtCamp، وليست منشورة على Marketplace.
 
-> **الحالة الحالية: Phase 8 (المراقبة والتنبيهات والسجلات)، المرحلة الأخيرة.** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
+> **الحالة الحالية: Phase 9 (النسخ الخارجية، ومركز النسخ، والصيانة، والتحديث الجماعي).** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
 > وتدير الحاويات والموارد. **كل عملية تغيّر السيرفر** تعرض الأمر والهدف ودرجة الخطورة والأثر، ولا تُنفَّذ إلا بموافقتك الصريحة.
 
 ## ما يعمل الآن
@@ -182,9 +182,24 @@
   - **Frappe Log Files:** ملفات سجل Frappe، بلا اتباع أي رابط داخل الـ volume.
 - التفاصيل في الملف `docs/monitoring.md` في المستودع.
 
+### Phase 9: النسخ الخارجية، ومركز النسخ، والصيانة
+
+- **سيرفر النسخ:** Prepare Backup Server… على سيرفر Ubuntu في مكان آخر، ولا يحتاج Docker.
+  - **مفتاح النسخ:** يُنشأ مرة واحدة ويُعرض عليك لتحفظه. لا يصل أبدًا إلى سيرفر النسخ.
+- **Enable Offsite Backups…:** بعد كل نسخة تُشفَّر الملفات (gpg، AES-256) وتُرسل.
+  - مفتاح سيرفر المواقع **يستطيع الإضافة فقط**: لا قراءة، ولا حذف، ولا كتابة فوق نسخة، ولا shell.
+  - الفشل لا يُفشل النسخة المحلية، ويُرسل لاحقًا مع تنبيه.
+  - الاحتفاظ: 30 يومًا و12 شهرًا.
+- **Open Backup Center:** كل المواقع على كل السيرفرات، المحلية والخارجية، مع الأزرار.
+- **Restore from Offsite Backup…:** إلى نفس الموقع أو سيرفر جديد (مع Recreate Profile from Offsite Backup…).
+- **Restore Drill…:** موقع مؤقت تُستعاد فيه النسخة ويُفحص ثم يُحذف كليًا.
+- **الصيانة:** Clear Cache، و Maintenance Mode، و Scheduler، و Check Site، و Migrate، و Install / Remove App، كلها بنسخة قبلها.
+- **Update Sites in Bulk…:** موقعًا بعد موقع، وأول فشل يوقف الباقي.
+- التفاصيل في الملف `docs/offsite-backups.md` في المستودع.
+
 ### الأوامر (`Ctrl+Shift+P` ← `Baron:`)
 
-`Connect Cloudflare…` · `Disconnect Cloudflare…` · `Open Monitor` · `Show Alerts` · `Site Logs (all services)…` · `Frappe Log Files…` · `New Site…` · `Open Site` · `Set Domain (HTTPS)…` · `Remove Domain…` · `Update Site…` · `Rollback Update…` · `Change Size…` · `Remove Unused Images…` · `Backup Now` · `Schedule Backups…` · `Verify / Download / Upload / Restore Backup` · `Show Site Status` · `Show Site Creation Log` · `Start / Stop / Restart Site` · `Remove Site…` · `Build Image…` · `Show Image / Build Status` · `Show Build Log` · `Cancel Image Build…` · `Clear Build Cache…` · `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
+`Open Backup Center` · `Prepare Backup Server…` · `Show / Enter Backup Key…` · `Offsite Retention…` · `Enable / Disable Offsite Backups…` · `Test Offsite Connection` · `Send Backups Offsite Now` · `Show Offsite Status` · `Restore / Verify / Download / Delete Offsite Backup…` · `Recreate Profile from Offsite Backup…` · `Restore Drill…` · `Clear Cache` · `Maintenance Mode On / Off` · `Scheduler On / Off` · `Check Site` · `Migrate…` · `Install App…` · `Remove App…` · `Update Sites in Bulk…` · `Connect Cloudflare…` · `Disconnect Cloudflare…` · `Open Monitor` · `Show Alerts` · `Site Logs (all services)…` · `Frappe Log Files…` · `New Site…` · `Open Site` · `Set Domain (HTTPS)…` · `Remove Domain…` · `Update Site…` · `Rollback Update…` · `Change Size…` · `Remove Unused Images…` · `Backup Now` · `Schedule Backups…` · `Verify / Download / Upload / Restore Backup` · `Show Site Status` · `Show Site Creation Log` · `Start / Stop / Restart Site` · `Remove Site…` · `Build Image…` · `Show Image / Build Status` · `Show Build Log` · `Cancel Image Build…` · `Clear Build Cache…` · `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
 
 أوامر الحاويات والموارد (Start، Stop، Restart، Logs، Shell، Remove) تظهر في القائمة اليمنى لكل عنصر في الشجرة حسب حالته. أوامر الـ Log (Filter، Stop، Save) تظهر في شريط عنوان مستند الـ Log.
 
@@ -302,6 +317,7 @@ npm run test:vm5                # الدومين و HTTPS: على آلة الب�
 npm run test:vm6                # التحديثات: ثلاث صور، تحديث، فشل، Rollback، الحجم، الصور
 npm run test:vm7                # النسخ الاحتياطي: يدوي، مجدول، تنزيل/رفع، تحقق، استعادة
 npm run test:vm8                # المراقبة: اللقطة، التنبيهات (خدمة متوقفة، إعادة تشغيل، قرص ممتلئ)، السجلات
+npm run test:vm9                # النسخ الخارجية (سيرفر نسخ بلا Docker)، تجربة الاستعادة، الاستعادة من الخارج، الصيانة، التطبيقات
 test/vm/baron-vms.sh destroy    # حذف الآلتين (يطلب تأكيدًا)
 ```
 

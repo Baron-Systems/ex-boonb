@@ -120,12 +120,22 @@ if argv[:1] == ["compose"]:
         if state.get("createMode") == "fail":
             done("frappe.exceptions.ValidationError: boom\n", 1)
         done("@@SITE@@ created\n")
+    if rest[:1] == ["exec"] and "get_installed_apps" in " ".join(rest):  # Phase 9 site-check
+        save()
+        done(json.dumps({"users": 3, "doctypes": 900, "tables": 950, "installedApps": state.get("installedApps", ["frappe", "erpnext"]),
+                         "maintenance": False, "scheduler": True}) + "\n")
+    if rest[:1] == ["exec"] and "--site" in rest and any(a in rest for a in ("install-app", "uninstall-app", "migrate", "clear-cache", "clear-website-cache",
+                                                                              "set-maintenance-mode", "enable-scheduler", "disable-scheduler")):
+        p_state.setdefault("frappe", []).append(rest[rest.index("--site") + 2:])
+        save()
+        failing = state.get("maintFail") in rest
+        done("boom: patch failed\n" if failing else "ok\n", 1 if failing else 0)
     if rest[:1] == ["exec"] and "frappe.app" not in rest and "backup" in rest:
         save()
         done("Backup Summary\n", 1 if state.get("backupMode") == "fail" else 0)
     if rest[:1] == ["exec"]:
         save()
-        done('{"message":"pong"}\n')
+        done("HTTP503\n" if state.get("ping503") else '{"message":"pong"}\n')
     if rest[:2] == ["ps", "-q"]:
         save()
         done("c" * 64 + "\n")

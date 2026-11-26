@@ -154,4 +154,83 @@ export class SafetyGate {
       ...(detail ? { detail: detail.slice(0, 2000) } : {}),
     });
   }
+
+  /**
+   * Phase 9: ONE confirmation for a multi-step job (restore drill, restore from the backup server, bulk update). The plan
+   * lists every step; the returned PlanApproval can mint an approval only for a declared step (operation + server, and the
+   * exact arguments when they are known up front), each step once. Typed confirmation when any step is destructive, on a
+   * production server, or when `typed` is set.
+   */
+  async requestPlan(plan: { title: string; summary: string[]; steps: PlanStep[]; confirmName: string; typed?: boolean; ttlMs?: number }): Promise<PlanApproval> {
+    const readStep = plan.steps.find((x) => x.op.risk === 'read');
+    if (readStep || !plan.steps.length) {
+      throw new BaronError('Internal', readStep ? `${readStep.op.id} is read-only and needs no approval` : 'empty plan');
+    }
+    const typed = !!plan.typed || plan.steps.some((x) => x.op.risk === 'destructive' || x.server.environment === 'production');
+    const lines = [
+      ...plan.summary,
+      '',
+      'Steps:',
+      ...plan.steps.map((x, i) => `${i + 1}. [${x.server.name}${x.server.environment === 'production' ? ', PRODUCTION' : ''}] ${x.op.title} — ${x.target}${x.op.risk === 'destructive' ? '  (DESTRUCTIVE)' : ''}`),
+    ];
+    const audit = (x: PlanStep, outcome: AuditEntry['outcome'], detail?: string) =>
+      this.audit.append({
+        ts: new Date().toISOString(), serverId: x.server.id, server: x.server.name, environment: x.server.environment, op: x.op.id, risk: x.op.risk,
+        command: x.args ? x.op.display(x.args) : `${x.op.title} (arguments decided during the plan)`, target: x.target, outcome, detail: `plan "${plan.title}"${detail ? `: ${detail}` : ''}`,
+      });
+    const ok = await this.prompter().confirm(`${plan.title}?`, lines.join('\n'), typed && plan.steps.some((x) => x.op.risk === 'destructive') ? 'Delete' : 'Proceed');
+    if (!ok) {
+      await audit(plan.steps[0], 'declined');
+      throw new BaronError('Cancelled', 'Declined.');
+    }
+    if (typed) {
+      const v = await this.prompter().input({
+        title: `Confirm: ${plan.title}`,
+        prompt: `Type "${plan.confirmName}" to confirm.`,
+        validate: (x) => (x === plan.confirmName ? undefined : 'Does not match.'),
+      });
+      if (v !== plan.confirmName) {
+        await audit(plan.steps[0], 'declined', 'typed confirmation not given');
+        throw new BaronError('Cancelled', 'Declined.');
+      }
+    }
+    for (const x of plan.steps) {
+      await audit(x, 'approved');
+    }
+    this.logger.info(`approved plan "${plan.title}" (${plan.steps.length} steps)`);
+    return new PlanApproval(plan.title, plan.steps, Date.now() + (plan.ttlMs ?? 12 * 3600_000));
+  }
+}
+
+export interface PlanStep {
+  server: ServerRecord;
+  op: OpSpec;
+  /** exact arguments when known before the plan starts; otherwise the step accepts the arguments the plan decides */
+  args?: readonly string[];
+  target: string;
+}
+
+/** The approval of one plan: mints single-use approvals for its declared steps only, until it expires. */
+export class PlanApproval {
+  private readonly used = new Set<number>();
+
+  constructor(
+    readonly title: string,
+    private readonly steps: readonly PlanStep[],
+    private readonly expires: number,
+  ) {}
+
+  approve(op: OpSpec, serverId: string, args: readonly string[]): Approval {
+    if (Date.now() > this.expires) {
+      throw new BaronError('Validation', `The approval of "${this.title}" expired. Please start it again.`);
+    }
+    const i = this.steps.findIndex(
+      (x, n) => !this.used.has(n) && x.op.id === op.id && x.server.id === serverId && (!x.args || (x.args.length === args.length && x.args.every((v, k) => v === args[k]))),
+    );
+    if (i < 0) {
+      throw new BaronError('Validation', `"${op.title}" on this server is not a step of the approved plan "${this.title}".`);
+    }
+    this.used.add(i);
+    return Approval.mint(op, serverId, args);
+  }
 }

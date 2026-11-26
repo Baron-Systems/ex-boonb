@@ -9,7 +9,7 @@ export const ACME_EMAIL_RE = /^$|^(?=.{3,254}$)[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9
 
 export type SiteMode = 'economy' | 'isolated';
 export type SiteTier = 'small' | 'medium' | 'large';
-export type SiteState = 'creating' | 'ready' | 'failed' | 'removed' | 'updating' | 'rolling-back' | 'update-failed';
+export type SiteState = 'creating' | 'ready' | 'failed' | 'removed' | 'updating' | 'rolling-back' | 'update-failed' | 'restoring' | 'maintaining';
 
 export interface SiteService {
   Service: string;
@@ -49,6 +49,11 @@ export interface SiteRecord {
   updatedIn?: number;
   /** The certificate the proxy actually serves for the domain (filled from proxy-status). */
   certificate?: { issuer: string | null; notAfter: string | null };
+  /** Phase 9: set by the maintenance buttons */
+  maintenanceMode?: boolean;
+  schedulerPaused?: boolean;
+  /** Phase 9: the running maintenance job */
+  maint?: { action: string; app?: string } | null;
 }
 
 export interface ProxyStatus {

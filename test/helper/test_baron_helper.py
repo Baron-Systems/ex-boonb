@@ -1450,3 +1450,326 @@ class TestPullFailureLeavesNothing(Base):
         rc, out, _ = self.h.run("tunnel-up", "docker.io/library", stdin=tok)
         self.assertEqual(rc, 0, out)
         self.assertRegex(open(compose).read(), r"cloudflared@sha256:")
+
+
+VAULT_HOSTKEY = "AAAAC3NzaC1lZDI1NTE5AAAAIFakeVaultHostKeyForTestsOnly0123456789abcd"
+PASSPHRASE = "k" * 20 + "Q_-" + "7" * 20
+
+
+class TestOffsite(TestBackups):
+    """Phase 9: offsite backups. The site server (self.h) pushes ENCRYPTED backups to a backup server (self.v, the same
+    helper) through fake_ssh.py, which enforces the backup server's authorized_keys forced command like sshd."""
+
+    def setUp(self):
+        super().setUp()
+        self.v = HelperEnv()
+        self.ssh = os.path.join(self.h.root, "usr/bin/fake-ssh")
+        shutil.copyfile(os.path.join(HERE, "fake_ssh.py"), self.ssh)
+        os.chmod(self.ssh, 0o755)
+        self.ssh_env = {"BARON_HELPER_TEST_SSH": self.ssh, "FAKE_SSH_HOSTKEY": VAULT_HOSTKEY,
+                        "FAKE_SSH_VAULT": json.dumps({"root": self.v.root, "helper": self.v.helper, "env": self.v.env()})}
+
+    def tearDown(self):
+        self.v.close()
+        super().tearDown()
+
+    def srun(self, *args, **kw):
+        kw["extra_env"] = dict(self.ssh_env, **(kw.get("extra_env") or {}))
+        return self.h.run(*args, **kw)
+
+    def setup_offsite(self, authorize=True):
+        rc, out, _ = self.v.run("vault-init")
+        self.assertEqual(rc, 0, out)
+        rc, out, _ = self.srun("offsite-key")
+        self.assertEqual(rc, 0, out)
+        k = json.loads(out)
+        self.assertEqual(k["serverId"], SERVER_ID)
+        if authorize:
+            self.assertEqual(self.v.run("vault-authorize", SERVER_ID, "erp-server", k["pub"])[0], 0)
+        doc = {"knownHosts": "[backup.example.net]:22 ssh-ed25519 " + VAULT_HOSTKEY, "passphrase": PASSPHRASE}
+        rc, out, _ = self.srun("offsite-config", "backup.example.net", "22", "home-vault", stdin=json.dumps(doc).encode())
+        self.assertEqual(rc, 0, out)
+        return json.loads(out)
+
+    def vault_dir(self, site="erp.example.com"):
+        return os.path.join(self.v.root, "var/lib/baron/vault", SERVER_ID, site)
+
+    def decrypt(self, path):
+        home = tempfile.mkdtemp()
+        try:
+            pf = os.path.join(home, "k")
+            open(pf, "w").write(PASSPHRASE)
+            p = subprocess.run(["gpg", "--batch", "--quiet", "--homedir", home, "--pinentry-mode", "loopback", "--passphrase-file", pf, "--decrypt", path],
+                               capture_output=True)
+            return p.returncode, p.stdout
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+
+    def test_backup_is_sent_encrypted_after_every_backup_and_the_vault_never_has_the_key(self):
+        self.ready_site(files=True)
+        cfg = self.setup_offsite()
+        self.assertTrue(cfg["ping"]["ok"], cfg)
+        self.assertEqual(cfg["ping"]["name"], "erp-server")
+        keys = open(os.path.join(self.v.root, "var/lib/baron/vault-home/.ssh/authorized_keys")).read()
+        self.assertIn('restrict,command="sudo -n /opt/baron/bin/baron-helper vault-receive %s" ssh-ed25519 ' % SERVER_ID, keys)
+        rc, out, err = self.srun("backup-now", "erp.example.com", timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        bid = self.backups()[0]["id"]
+        stored = os.listdir(os.path.join(self.vault_dir(), bid))
+        self.assertIn("manifest.json.gpg", stored)
+        self.assertIn("meta.json", stored)
+        self.assertTrue(all(f.endswith(".gpg") or f == "meta.json" for f in stored), stored)
+        for f in stored:
+            if f.endswith(".gpg"):
+                plain = open(os.path.join(self.bdir(bid), f[:-4]), "rb").read()
+                enc = open(os.path.join(self.vault_dir(), bid, f), "rb").read()
+                self.assertNotEqual(plain[:64], enc[:64])
+                self.assertEqual(self.decrypt(os.path.join(self.vault_dir(), bid, f)), (0, plain), f)
+        meta = json.load(open(os.path.join(self.vault_dir(), bid, "meta.json")))
+        self.assertEqual(meta["meta"]["site"], "erp.example.com")
+        self.assertIsInstance(meta["meta"].get("profileRevision"), dict, "the profile travels with the backup (restore on a new server)")
+        vault_text = ""
+        for dp, _, fs in os.walk(self.v.root):
+            for f in fs:
+                try:
+                    vault_text += open(os.path.join(dp, f), "rb").read().decode("latin-1")
+                except OSError:
+                    pass
+        self.assertNotIn(PASSPHRASE, vault_text, "the backup server never sees the encryption key")
+        self.assertNotIn(PASSPHRASE, self.h.audit_raw())
+        st = json.loads(self.srun("offsite-status")[1])
+        self.assertTrue(st["configured"])
+        self.assertEqual(st["sites"][0]["pending"], [])
+        self.assertEqual(st["sites"][0]["lastSent"]["id"], bid)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.h.root, "var/lib/baron/offsite/passphrase")).st_mode), 0o600)
+        lst = json.loads(self.v.run("vault-list", SERVER_ID)[1])["backups"]
+        self.assertEqual([(x["site"], x["backup"], x["hasProfile"]) for x in lst], [("erp.example.com", bid, True)])
+        self.assertTrue(json.loads(self.v.run("vault-verify", SERVER_ID, "erp.example.com", bid)[1])["intact"])
+        vs = json.loads(self.v.run("vault-status")[1])
+        self.assertEqual((vs["servers"][0]["name"], vs["servers"][0]["backups"]), ("erp-server", 1))
+
+    def test_failure_never_fails_the_backup_and_the_next_run_sends_everything_pending(self):
+        self.ready_site(files=True)
+        self.setup_offsite(authorize=False)
+        rc, out, err = self.srun("backup-now", "erp.example.com", timeout=120)
+        self.assertEqual(rc, 0, "the local backup succeeds even when the backup server refuses: " + out + err)
+        st = json.loads(self.srun("offsite-status")[1])["sites"][0]
+        self.assertIn("refused this server's key", st["lastError"]["message"])
+        self.assertEqual(len(st["pending"]), 1)
+        self.assertEqual(self.srun("backup-now", "erp.example.com", extra_env={"FAKE_SSH_DOWN": "1"}, timeout=120)[0], 0)
+        st = json.loads(self.srun("offsite-status")[1])["sites"][0]
+        self.assertIn("Connection refused", st["lastError"]["message"])
+        self.assertEqual(len(st["pending"]), 2)
+        pub = json.loads(self.srun("offsite-key")[1])["pub"]
+        self.assertEqual(self.v.run("vault-authorize", SERVER_ID, "erp-server", pub)[0], 0)
+        rc, out, err = self.srun("offsite-push", "all", timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(json.loads(out.strip().splitlines()[-1])["sent"]), 2)
+        st = json.loads(self.srun("offsite-status")[1])["sites"][0]
+        self.assertEqual((st["pending"], st["lastError"]), ([], None))
+        self.assertEqual(len(os.listdir(self.vault_dir())), 2 + 0 * len(st["sent"]))
+
+    def test_receive_only_never_overwrites_and_a_corrupted_transfer_leaves_nothing(self):
+        self.ready_site(files=True)
+        self.setup_offsite()
+        self.assertEqual(self.srun("backup-now", "erp.example.com", extra_env={"FAKE_SSH_CORRUPT": "1"}, timeout=120)[0], 0)
+        bid = self.backups()[0]["id"]
+        st = json.loads(self.srun("offsite-status")[1])["sites"][0]
+        self.assertIn("checksum mismatch", st["lastError"]["message"])
+        self.assertFalse(os.path.isdir(self.vault_dir()) and os.listdir(self.vault_dir()), "no partial backup kept")
+        self.assertEqual(self.srun("offsite-push", "erp.example.com", timeout=120)[0], 0)
+        target = os.path.join(self.vault_dir(), bid, "manifest.json.gpg")
+        before = open(target, "rb").read()
+        # the same backup again: the vault answers "exists" and keeps what it has
+        rc, out, err = self.srun("offsite-push", "erp.example.com", "--backup", bid, timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(open(target, "rb").read(), before)
+        # the receive verb only knows ping and put
+        for req in ({"op": "delete", "site": "erp.example.com", "backup": bid}, {"op": "read"}, {"op": "put", "site": "../x", "backup": bid}):
+            rc, out, _ = self.v.run("vault-receive", SERVER_ID, stdin=json.dumps(req).encode() + b"\n")
+            self.assertEqual(rc, 64, out)
+        self.assertTrue(os.path.isfile(target))
+        other = "0f1c2c0e-3d7a-4b4e-9a51-0d6c1e2f3a4b"
+        self.assertEqual(self.v.run("vault-receive", other, stdin=b'{"op":"ping"}\n')[0], 65, "unknown servers are refused")
+        self.assertEqual(self.v.run("vault-revoke", SERVER_ID)[0], 0)
+        self.assertNotIn(SERVER_ID, open(os.path.join(self.v.root, "var/lib/baron/vault-home/.ssh/authorized_keys")).read())
+        self.assertTrue(os.path.isfile(target), "revoking keeps the data")
+        self.assertIn("refused this server's key", json.loads(self.srun("offsite-test")[1])["ping"]["message"])
+
+    def test_wrong_pinned_host_key_is_refused(self):
+        self.ready_site()
+        self.setup_offsite()
+        rc, out, _ = self.srun("offsite-test", extra_env={"FAKE_SSH_HOSTKEY": "AAAAC3NzaC1lZDI1NTE5AAAAIOther"})
+        self.assertIn("host key does not match", json.loads(out)["ping"]["message"])
+        bad = {"knownHosts": "backup.example.net ssh-ed25519 $(id)", "passphrase": PASSPHRASE}
+        self.assertEqual(self.srun("offsite-config", "backup.example.net", "22", "v", stdin=json.dumps(bad).encode())[0], 64)
+        bad = {"knownHosts": "backup.example.net ssh-ed25519 " + VAULT_HOSTKEY, "passphrase": "short"}
+        self.assertEqual(self.srun("offsite-config", "backup.example.net", "22", "v", stdin=json.dumps(bad).encode())[0], 64)
+
+    def test_retention_keeps_daily_monthly_newest_and_recent(self):
+        self.assertEqual(self.v.run("vault-init")[0], 0)
+        self.assertEqual(self.v.run("vault-authorize", SERVER_ID, "s", "AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43)[0], 0)
+        base = os.path.join(self.v.root, "var/lib/baron/vault", SERVER_ID, "erp.example.com")
+        ids = ["20260101-020000-scheduled", "20260115-020000-scheduled", "20260201-020000-scheduled", "20260202-020000-scheduled",
+               "20260202-010000-manual", "20260203-020000-scheduled"]
+        for b in ids:
+            os.makedirs(os.path.join(base, b))
+            json.dump({"files": []}, open(os.path.join(base, b, "meta.json"), "w"))
+        rc, out, _ = self.v.run("vault-retention", "2", "2")
+        self.assertEqual(rc, 0, out)
+        left = sorted(os.listdir(base))
+        # newest of the last 2 days (02-03, 02-02) + newest of the last 2 months (02, 01) — 01-15 is the newest of January
+        self.assertEqual(left, ["20260115-020000-scheduled", "20260202-020000-scheduled", "20260203-020000-scheduled"], out)
+        self.assertEqual(self.v.run("vault-retention", "0", "1")[0], 64)
+
+    def test_restore_from_offsite_upload_encrypted_then_decrypt_on_the_target(self):
+        import base64
+        self.ready_site(files=True)
+        self.setup_offsite()
+        self.assertEqual(self.srun("backup-now", "erp.example.com", timeout=120)[0], 0)
+        bid = self.backups()[0]["id"]
+        files = [f for f in json.loads(self.v.run("vault-list", SERVER_ID)[1])["backups"][0]["files"]]
+        for up, pw, ok in (("a" * 16, "w" * 43, False), ("b" * 16, PASSPHRASE, True)):
+            for name in files:
+                rc, out, _ = self.v.run("vault-read", SERVER_ID, "erp.example.com", bid, name)
+                self.assertEqual(rc, 0, out)
+                raw = b"".join(base64.b64decode(l) for l in out.splitlines() if l)
+                rc, out, _ = self.srun("backup-upload", "erp.example.com", up, name, "0", stdin=base64.b64encode(raw))
+                self.assertEqual(rc, 0, out)
+            rc, out, _ = self.srun("backup-import", "erp.example.com", up, stdin=json.dumps({"passphrase": pw}).encode())
+            if not ok:
+                self.assertEqual(rc, 65, out)
+                self.assertIn("wrong encryption key", out)
+                self.assertFalse(os.path.exists(os.path.join(self.h.root, "var/lib/baron/uploads/erp-example-com", up)), "upload discarded")
+                continue
+            self.assertEqual(rc, 0, out)
+            new = json.loads(out)["backup"]
+            self.assertTrue(new.endswith("-uploaded"))
+            self.assertTrue(json.loads(self.srun("backup-verify", "erp.example.com", new)[1])["intact"])
+        self.assertEqual(self.srun("vault-read", SERVER_ID, "erp.example.com", bid, "../../etc/shadow")[0], 64)
+
+    def test_monitor_reports_offsite_state_per_site(self):
+        self.ready_site()
+        TestMonitoring.fake_proc(self)
+        mon = json.loads(self.srun("monitor")[1])
+        self.assertFalse(mon["offsite"])
+        self.assertNotIn("offsite", mon["sites"][0])
+        self.setup_offsite(authorize=False)
+        self.assertEqual(self.srun("backup-now", "erp.example.com", timeout=120)[0], 0)
+        mon = json.loads(self.srun("monitor")[1])
+        self.assertTrue(mon["offsite"])
+        self.assertEqual(mon["sites"][0]["offsite"]["pending"], 1)
+        self.assertIn("refused", mon["sites"][0]["offsite"]["lastError"]["message"])
+
+    def test_disable_removes_key_and_settings(self):
+        self.ready_site()
+        self.setup_offsite()
+        self.assertEqual(self.srun("offsite-disable")[0], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.h.root, "var/lib/baron/offsite")))
+        self.assertFalse(json.loads(self.srun("offsite-status")[1])["configured"])
+        self.assertEqual(self.srun("offsite-push", "all")[0], 65)
+
+
+class TestMaintenance(TestBackups):
+    """Phase 9: maintenance buttons, migrate / install / uninstall jobs (backup first), backup copies, site check."""
+
+    def frappe_calls(self):
+        return self.fake()["compose"]["baron-erp-example-com"].get("frappe", [])
+
+    def test_quick_actions_run_fixed_frappe_commands(self):
+        self.ready_site()
+        for action, want in (("clear-cache", [["clear-cache"], ["clear-website-cache"]]), ("maintenance-on", [["set-maintenance-mode", "on"]]),
+                             ("scheduler-off", [["disable-scheduler"]])):
+            before = len(self.frappe_calls())
+            rc, out, err = self.h.run("site-maint", "erp.example.com", action)
+            self.assertEqual(rc, 0, out + err)
+            self.assertEqual(self.frappe_calls()[before:], want)
+        st = json.loads(self.h.run("site-status", "erp.example.com")[1])
+        self.assertEqual((st["maintenanceMode"], st["schedulerPaused"]), (True, True))
+        self.assertEqual(self.h.run("site-maint", "erp.example.com", "drop-database")[0], 64)
+        c = json.loads(self.h.run("site-check", "erp.example.com")[1])
+        self.assertEqual((c["ping"], c["users"], c["installedApps"]), (True, 3, ["frappe", "erpnext"]))
+
+    def test_migrate_makes_a_backup_first_and_a_failure_stops_the_site(self):
+        self.ready_site()
+        rc, out, err = self.h.run("site-migrate", "erp.example.com", timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        st = json.loads(self.h.run("site-status", "erp.example.com")[1])
+        self.assertEqual(st["state"], "ready", st)
+        self.assertEqual([b["kind"] for b in self.backups()], ["pre-maint"])
+        self.assertIn(["migrate"], self.frappe_calls())
+        self.set_fake(maintFail="migrate")
+        rc, out, err = self.h.run("site-migrate", "erp.example.com", timeout=120)
+        st = json.loads(self.h.run("site-status", "erp.example.com")[1])
+        self.assertEqual(st["state"], "update-failed", st)
+        self.assertIn("restore %s to go back" % self.backups()[0]["id"], st["message"])
+        self.assertNotIn("maint", {k: v for k, v in st.items() if v})
+
+    def test_install_and_uninstall_apps_from_the_image_only(self):
+        self.ready_site()
+        self.assertEqual(self.h.run("site-app-install", "erp.example.com", "hrms")[0], 65, "not in the image")
+        self.assertEqual(self.h.run("site-app-install", "erp.example.com", "erpnext")[0], 65, "already installed")
+        self.assertEqual(self.h.run("site-app-uninstall", "erp.example.com", "frappe")[0], 65)
+        rc, out, err = self.h.run("site-app-uninstall", "erp.example.com", "erpnext", timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(["uninstall-app", "erpnext", "--yes", "--no-backup"], self.frappe_calls())
+        self.assertEqual(json.loads(self.h.run("site-status", "erp.example.com")[1])["apps"], [])
+        rc, out, err = self.h.run("site-app-install", "erp.example.com", "erpnext", timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(json.loads(self.h.run("site-status", "erp.example.com")[1])["apps"], ["erpnext"])
+        self.assertEqual([b["kind"] for b in self.backups()], ["pre-maint", "pre-maint"])
+
+    def test_backup_copy_to_another_site(self):
+        h1, _ = self.ready_site(files=True)
+        self.assertEqual(self.create("drill.example.com", h1)[0], 0)
+        self.assertEqual(self.h.run("backup-now", "erp.example.com", timeout=120)[0], 0)
+        bid = self.backups()[0]["id"]
+        rc, out, err = self.h.run("backup-copy", "erp.example.com", bid, "drill.example.com")
+        self.assertEqual(rc, 0, out + err)
+        new = json.loads(out)["backup"]
+        self.assertTrue(json.loads(self.h.run("backup-verify", "drill.example.com", new)[1])["intact"])
+        man = json.load(open(os.path.join(self.h.root, "var/lib/baron/backups/drill-example-com", new, "manifest.json")))
+        self.assertEqual(man["copiedFrom"]["site"], "erp.example.com")
+        self.assertNotIn("copiedFrom", json.load(open(os.path.join(self.bdir(bid), "manifest.json"))), "the source manifest is untouched")
+        self.assertEqual(self.h.run("backup-copy", "erp.example.com", bid, "erp.example.com")[0], 64)
+        rc, out, _ = self.h.run("site-restore", "drill.example.com", new, timeout=120)
+        self.assertEqual(rc, 0, out)
+
+    def test_maintenance_mode_restarts_the_backend_and_a_503_is_healthy_only_in_maintenance_mode(self):
+        self.ready_site()
+        self.set_fake(ping503=True)
+        rc, out, err = self.h.run("site-maint", "erp.example.com", "maintenance-on", timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        calls = self.fake()["compose"]["baron-erp-example-com"]["calls"]
+        self.assertIn(["restart", "backend", "websocket"], calls)
+        rc, out, err = self.h.run("site-migrate", "erp.example.com", timeout=300)
+        self.assertEqual(json.loads(self.h.run("site-status", "erp.example.com")[1])["state"], "ready", "Frappe answering 503 in maintenance mode is up")
+        self.set_fake(ping503=False)
+        self.assertEqual(self.h.run("site-maint", "erp.example.com", "maintenance-off", timeout=120)[0], 0)
+        self.set_fake(ping503=True)
+        self.h.run("site-migrate", "erp.example.com", timeout=600)
+        st = json.loads(self.h.run("site-status", "erp.example.com")[1])
+        self.assertEqual(st["state"], "update-failed", "outside maintenance mode a 503 is a failure")
+
+    def test_a_drill_site_is_removed_completely_without_a_backup_of_itself(self):
+        h1, _ = self.ready_site(files=True)
+        drill = "drill-abc123.baron-drill.local"
+        self.assertEqual(self.create(drill, h1)[0], 0)
+        self.assertEqual(self.h.run("backup-now", "erp.example.com", timeout=120)[0], 0)
+        bid = self.backups()[0]["id"]
+        new = json.loads(self.h.run("backup-copy", "erp.example.com", bid, drill)[1])["backup"]
+        self.assertEqual(self.h.run("site-restore", drill, new, timeout=120)[0], 0)
+        base = os.path.join(self.h.root, "var/lib/baron/backups/drill-abc123-baron-drill-local")
+        self.assertTrue(os.path.isdir(base))
+        rc, out, err = self.h.run("site-remove", drill, "--delete-data", timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIsNone(json.loads(out)["backup"], "no pre-remove backup of a drill site")
+        self.assertFalse(os.path.exists(base), "its backups (the copy, the pre-restore backup) are gone too")
+        self.assertTrue(os.path.isdir(self.bdir(bid)), "the real site's backup is untouched")
+
+
+# The Phase 9 classes reuse the fixtures of their parents but must not run the parents' tests again.
+for _cls in (TestOffsite, TestMaintenance):
+    for _name in dir(_cls):
+        if _name.startswith("test_") and _name not in _cls.__dict__:
+            setattr(_cls, _name, None)

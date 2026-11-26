@@ -28,12 +28,12 @@ const ENV_SECRET = 'EnvSecret-Must-Not-Leave-7c1';
 type Vm = 'baron-test-docker' | 'baron-test-2204';
 
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
-function vmsh(vm: Vm, cmd: string, input?: string): string {
-  return execFileSync(SCRIPT, ['ssh', vm, cmd], { input, encoding: 'utf8', timeout: 600_000, maxBuffer: 256 * 1024 * 1024 });
+function vmsh(vm: Vm, cmd: string, input?: string, timeout = 600_000): string {
+  return execFileSync(SCRIPT, ['ssh', vm, cmd], { input, encoding: 'utf8', timeout, maxBuffer: 256 * 1024 * 1024 });
 }
 /** Run as the Baron account; returns stdout and the exit code (never throws on a non-zero exit). */
-function asBaron(vm: Vm, cmd: string, input = ''): { out: string; rc: number } {
-  const o = vmsh(vm, `${cmd}; echo "@@RC=$?"`, input);
+function asBaron(vm: Vm, cmd: string, input = '', timeout?: number): { out: string; rc: number } {
+  const o = vmsh(vm, `${cmd}; echo "@@RC=$?"`, input, timeout);
   const m = /@@RC=(\d+)\s*$/.exec(o);
   return { out: o.replace(/@@RC=\d+\s*$/, ''), rc: m ? Number(m[1]) : -1 };
 }
@@ -55,7 +55,7 @@ async function until(cond: () => boolean | Promise<boolean>, ms: number, what: s
 }
 
 (VM ? suite : suite.skip)('Phase 4d.0 (0.5.2) on REAL VMs: baron-helper', function () {
-  this.timeout(2_400_000);
+  this.timeout(4_800_000);
   let api: BaronApi;
   let sid = '';
   let id2204 = '';
@@ -435,10 +435,11 @@ async function until(cond: () => boolean | Promise<boolean>, ms: number, what: s
 
     // the helper's own unit tests, unprivileged, on the host Python of 22.04
     const tmp = vmsh(vm, 'mktemp -d /tmp/baron-helper-tests.XXXXXX').trim();
-    for (const f of ['helper/baron-helper.py', 'test/helper/test_baron_helper.py', 'test/helper/fake_docker.py']) {
+    for (const f of ['helper/baron-helper.py', 'test/helper/test_baron_helper.py', 'test/helper/fake_docker.py', 'test/helper/fake_ssh.py']) {
       vmsh(vm, `mkdir -p ${tmp}/${path.dirname(f)} && cat > ${tmp}/${f}`, readFileSync(path.resolve(REPO, f), 'utf8'));
     }
-    const ut = asBaron(vm, `cd ${tmp} && python3 -m unittest discover -s test/helper 2>&1 | tail -4`);
+    // the whole helper suite (106 tests since 0.12.0, ~20 min on a small VM)
+    const ut = asBaron(vm, `cd ${tmp} && python3 -m unittest discover -s test/helper 2>&1 | tail -4`, '', 2_700_000);
     vmsh(vm, `rm -rf ${tmp}`);
     notes.push(`13 helper unit tests on 22.04 host Python:\n${ut.out.trim()}`);
     assert.match(ut.out, /\nOK\s*$/);

@@ -114,9 +114,18 @@ export const P = {
   siteTier: { name: 'size', re: /^(small|medium|large)$/ },
   siteApps: { name: 'applications', re: /^(none|[a-z][a-z0-9_]{1,62}(,[a-z][a-z0-9_]{1,62}){0,19})$/ },
   tlsMode: { name: 'certificate', re: /^(auto|internal)$/ },
-  backupId: { name: 'backup', re: /^\d{8}-\d{6}-(manual|scheduled|pre-update|pre-remove|pre-restore|uploaded)$/ },
+  backupId: { name: 'backup', re: /^\d{8}-\d{6}-(manual|scheduled|pre-update|pre-remove|pre-restore|uploaded|pre-maint)$/ },
   backupFile: { name: 'backup file', re: /^(\d{8}_\d{6}-[a-z0-9_-]{1,80}-(database\.sql\.gz|files\.tar|private-files\.tar|site_config_backup\.json)|manifest\.json)$/ },
   uploadId: { name: 'upload id', re: /^[0-9a-f]{16}$/ },
+  /** A backup file, or (Phase 9) the same file encrypted for the backup server. */
+  uploadFile: { name: 'backup file', re: /^(\d{8}_\d{6}-[a-z0-9_-]{1,80}-(database\.sql\.gz|files\.tar|private-files\.tar|site_config_backup\.json)|manifest\.json)(\.gpg)?$/ },
+  vaultFile: { name: 'offsite file', re: /^((\d{8}_\d{6}-[a-z0-9_-]{1,80}-(database\.sql\.gz|files\.tar|private-files\.tar|site_config_backup\.json)|manifest\.json)\.gpg|meta\.json)$/ },
+  edPub: { name: 'public key', re: /^AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$/ },
+  vaultLabel: { name: 'name', re: /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/ },
+  vaultKeep: { name: 'count', re: /^[1-9]\d{0,2}$/ },
+  offsiteScope: { name: 'site', re: new RegExp(`^(all|${SITE_NAME_RE.source.replace(/^\^|\$$/g, '')})$`) },
+  backupIdOrEmpty: { name: 'backup', re: /^$|^\d{8}-\d{6}-(manual|scheduled|pre-update|pre-remove|pre-restore|uploaded|pre-maint)$/ },
+  maintAction: { name: 'action', re: /^(clear-cache|maintenance-on|maintenance-off|scheduler-on|scheduler-off)$/ },
   chunk: { name: 'chunk', re: /^\d{1,6}$/ },
   backupHour: { name: 'hour', re: /^([01]\d|2[0-3]|off)$/ },
   keepCount: { name: 'count', re: /^\d{1,3}$/ },
@@ -718,7 +727,7 @@ export const OP_H_BACKUP_SCHEDULE = hop({
 export const OP_H_BACKUP_VERIFY = hop({ id: 'helper.backup-verify', title: 'Verify backup', risk: 'read', params: [P.siteName, P.backupId], timeoutMs: 3_600_000, display: hdisplay('backup-verify'), helper: H('backup-verify') });
 export const OP_H_BACKUP_READ = hop({ id: 'helper.backup-read', title: 'Download backup file', risk: 'read', params: [P.siteName, P.backupId, P.backupFile], timeoutMs: 0, display: hdisplay('backup-read'), helper: H('backup-read', undefined, true) });
 /** Writes only a root-only staging area; nothing is used until backup-upload-finish (approved). Hence no approval per chunk. */
-export const OP_H_BACKUP_UPLOAD = hop({ id: 'helper.backup-upload', title: 'Upload backup chunk (staging)', risk: 'read', params: [P.siteName, P.uploadId, P.backupFile, P.chunk], timeoutMs: 600_000, display: hdisplay('backup-upload'), helper: H('backup-upload', undefined, false, false, true) });
+export const OP_H_BACKUP_UPLOAD = hop({ id: 'helper.backup-upload', title: 'Upload backup chunk (staging)', risk: 'read', params: [P.siteName, P.uploadId, P.uploadFile, P.chunk], timeoutMs: 600_000, display: hdisplay('backup-upload'), helper: H('backup-upload', undefined, false, false, true) });
 export const OP_H_BACKUP_UPLOAD_FINISH = hop({ id: 'helper.backup-upload-finish', title: 'Accept uploaded backup', risk: 'change', params: [P.siteName, P.uploadId], timeoutMs: 3_600_000, display: (a) => `sudo -n ${HELPER_PATH} backup-upload-finish ${a[0]} ${a[1]}  (verified against its manifest, then kept as <time>-uploaded)`, helper: H('backup-upload-finish') });
 export const OP_H_BACKUP_DELETE = hop({ id: 'helper.backup-delete', title: 'Delete backup', risk: 'destructive', params: [P.siteName, P.backupId], timeoutMs: 600_000, display: (a) => `sudo -n ${HELPER_PATH} backup-delete ${a[0]} ${a[1]}  (the backup folder is deleted on the server; refused if a rollback needs it)`, helper: H('backup-delete') });
 export const OP_H_SITE_RESTORE = hop({
@@ -793,6 +802,79 @@ export const OP_BUILDER_RESOLVE_H = op({
   display: (a) => `${a[1]}/latest-v${a[0]}.x/SHASUMS256.txt`,
 });
 
+// ---------- Phase 9: backup server (vault), offsite backups, maintenance, applications
+const VAULT_NOTE = 'only adds new backups: no read, no delete, no overwrite, no shell';
+export const OP_H_VAULT_INIT = hop({
+  id: 'helper.vault-init',
+  title: 'Prepare backup server',
+  risk: 'change',
+  params: [],
+  timeoutMs: 120_000,
+  display: () => `sudo -n ${HELPER_PATH} vault-init  (system account baron-vault, key login only, /var/lib/baron/vault root-only, sudoers rule for "vault-receive" only — it ${VAULT_NOTE})`,
+  helper: H('vault-init'),
+});
+export const OP_H_VAULT_STATUS = hop({ id: 'helper.vault-status', title: 'Backup server status', risk: 'read', params: [], timeoutMs: 120_000, display: hdisplay('vault-status'), helper: H('vault-status') });
+export const OP_H_VAULT_AUTHORIZE = hop({
+  id: 'helper.vault-authorize',
+  title: 'Authorize a server to send backups',
+  risk: 'change',
+  params: [P.uuid, P.vaultLabel, P.edPub],
+  timeoutMs: 60_000,
+  display: (a) => `sudo -n ${HELPER_PATH} vault-authorize ${a[0]} ${a[1]} ssh-ed25519 ${a[2].slice(0, 24)}…  (this key ${VAULT_NOTE})`,
+  helper: H('vault-authorize'),
+});
+export const OP_H_VAULT_REVOKE = hop({ id: 'helper.vault-revoke', title: 'Revoke a server', risk: 'change', params: [P.uuid], timeoutMs: 60_000, display: (a) => `sudo -n ${HELPER_PATH} vault-revoke ${a[0]}  (its key is removed; its backups are kept)`, helper: H('vault-revoke') });
+export const OP_H_VAULT_LIST = hop({ id: 'helper.vault-list', title: 'List offsite backups', risk: 'read', params: [P.uuid], timeoutMs: 120_000, display: hdisplay('vault-list'), helper: H('vault-list') });
+export const OP_H_VAULT_VERIFY = hop({ id: 'helper.vault-verify', title: 'Verify offsite backup', risk: 'read', params: [P.uuid, P.siteName, P.backupId], timeoutMs: 3_600_000, display: hdisplay('vault-verify'), helper: H('vault-verify') });
+export const OP_H_VAULT_READ = hop({ id: 'helper.vault-read', title: 'Download offsite backup file', risk: 'read', params: [P.uuid, P.siteName, P.backupId, P.vaultFile], timeoutMs: 0, display: hdisplay('vault-read'), helper: H('vault-read', undefined, true) });
+export const OP_H_VAULT_DELETE = hop({ id: 'helper.vault-delete', title: 'Delete offsite backup', risk: 'destructive', params: [P.uuid, P.siteName, P.backupId], timeoutMs: 600_000, display: hdisplay('vault-delete'), helper: H('vault-delete') });
+export const OP_H_VAULT_RETENTION = hop({
+  id: 'helper.vault-retention',
+  title: 'Set offsite retention',
+  risk: 'change',
+  params: [P.vaultKeep, P.vaultKeep],
+  timeoutMs: 600_000,
+  display: (a) => `sudo -n ${HELPER_PATH} vault-retention ${a[0]} ${a[1]}  (keep the newest backup of the last ${a[0]} days and ${a[1]} months, the newest one, and everything younger than a day; older ones are deleted now)`,
+  helper: H('vault-retention'),
+});
+export const OP_H_OFFSITE_KEY = hop({ id: 'helper.offsite-key', title: 'Create offsite key', risk: 'change', params: [], timeoutMs: 60_000, display: () => `sudo -n ${HELPER_PATH} offsite-key  (ed25519 key of this server, root-only, created once)`, helper: H('offsite-key') });
+export const OP_H_OFFSITE_CONFIG = hop({
+  id: 'helper.offsite-config',
+  title: 'Configure offsite backups',
+  risk: 'change',
+  params: [P.host, P.port, P.vaultLabel],
+  timeoutMs: 120_000,
+  display: (a) => `sudo -n ${HELPER_PATH} offsite-config ${a[0]} ${a[1]} ${a[2]}  (pinned host key + encryption key on stdin → root-only files; then a test connection)`,
+  helper: H('offsite-config', undefined, false, true),
+});
+export const OP_H_OFFSITE_STATUS = hop({ id: 'helper.offsite-status', title: 'Offsite backup status', risk: 'read', params: [], timeoutMs: 60_000, display: hdisplay('offsite-status'), helper: H('offsite-status') });
+export const OP_H_OFFSITE_TEST = hop({ id: 'helper.offsite-test', title: 'Test backup server connection', risk: 'read', params: [], timeoutMs: 120_000, display: hdisplay('offsite-test'), helper: H('offsite-test') });
+export const OP_H_OFFSITE_PUSH = hop({
+  id: 'helper.offsite-push',
+  title: 'Send backups to the backup server',
+  risk: 'change',
+  params: [P.offsiteScope, P.backupIdOrEmpty],
+  timeoutMs: 120_000,
+  display: (a) => `sudo -n ${HELPER_PATH} offsite-push ${a[0]}${a[1] ? ` --backup ${a[1]}` : ''}  (encrypted with gpg AES-256, then handed to the backup server)`,
+  helper: H('offsite-push', (a) => ({ pos: [a[0]], flags: a[1] ? { backup: a[1] } : ({} as Record<string, string | true>) })),
+});
+export const OP_H_OFFSITE_DISABLE = hop({ id: 'helper.offsite-disable', title: 'Disable offsite backups', risk: 'change', params: [], timeoutMs: 60_000, display: () => `sudo -n ${HELPER_PATH} offsite-disable  (key, pinned host key and encryption key removed from this server; backups already sent stay on the backup server)`, helper: H('offsite-disable') });
+export const OP_H_BACKUP_IMPORT = hop({
+  id: 'helper.backup-import',
+  title: 'Accept uploaded offsite backup',
+  risk: 'change',
+  params: [P.siteName, P.uploadId],
+  timeoutMs: 3_600_000,
+  display: (a) => `sudo -n ${HELPER_PATH} backup-import ${a[0]} ${a[1]}  (decrypted here with the key sent on stdin, verified against its manifest, kept as <time>-uploaded)`,
+  helper: H('backup-import', undefined, false, true),
+});
+export const OP_H_BACKUP_COPY = hop({ id: 'helper.backup-copy', title: 'Copy backup to another site', risk: 'change', params: [P.siteName, P.backupId, P.siteName], timeoutMs: 1_800_000, display: (a) => `sudo -n ${HELPER_PATH} backup-copy ${a[0]} ${a[1]} ${a[2]}  (verified copy, kept as <time>-uploaded of ${a[2]})`, helper: H('backup-copy') });
+export const OP_H_SITE_CHECK = hop({ id: 'helper.site-check', title: 'Check site', risk: 'read', params: [P.siteName], timeoutMs: 600_000, display: hdisplay('site-check'), helper: H('site-check') });
+export const OP_H_SITE_MAINT = hop({ id: 'helper.site-maint', title: 'Site maintenance', risk: 'change', params: [P.siteName, P.maintAction], timeoutMs: 900_000, display: hdisplay('site-maint'), helper: H('site-maint') });
+export const OP_H_SITE_MIGRATE = hop({ id: 'helper.site-migrate', title: 'Migrate site', risk: 'change', params: [P.siteName], timeoutMs: 120_000, display: (a) => `sudo -n ${HELPER_PATH} site-migrate ${a[0]}  (backup first; worker and scheduler stopped; frappe migrate; on failure the site stays stopped)`, helper: H('site-migrate') });
+export const OP_H_SITE_APP_INSTALL = hop({ id: 'helper.site-app-install', title: 'Install application on site', risk: 'change', params: [P.siteName, P.pkg], timeoutMs: 120_000, display: (a) => `sudo -n ${HELPER_PATH} site-app-install ${a[0]} ${a[1]}  (backup first; frappe install-app ${a[1]} — the app must be in the site's image)`, helper: H('site-app-install') });
+export const OP_H_SITE_APP_UNINSTALL = hop({ id: 'helper.site-app-uninstall', title: 'Remove application from site', risk: 'destructive', params: [P.siteName, P.pkg], timeoutMs: 120_000, display: (a) => `sudo -n ${HELPER_PATH} site-app-uninstall ${a[0]} ${a[1]}  (backup first; frappe uninstall-app ${a[1]} DELETES its tables and records)`, helper: H('site-app-uninstall') });
+
 export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
   [
     OP_TEST, OP_PREFLIGHT, OP_DOCKER_INVENTORY, OP_DOCKER_LOGS, OP_DOCKER_EVENTS, OP_INSTALL_CHECK, OP_JOB_STATUS, OP_JOBS_LIST,
@@ -807,6 +889,10 @@ export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
     OP_H_SITE_UPDATE, OP_H_SITE_ROLLBACK, OP_H_SITE_RESIZE, OP_H_IMAGES_UNUSED, OP_H_BACKUP_LIST, OP_H_BACKUP_NOW, OP_H_BACKUP_SCHEDULE,
     OP_H_BACKUP_VERIFY, OP_H_BACKUP_READ, OP_H_BACKUP_UPLOAD, OP_H_BACKUP_UPLOAD_FINISH, OP_H_SITE_RESTORE, OP_H_BACKUP_DELETE,
     OP_H_MONITOR, OP_H_SITE_LOGS, OP_H_SITE_APPLOGS, OP_H_SITE_APPLOG, OP_H_TUNNEL_UP, OP_H_TUNNEL_DOWN, OP_H_SITE_TUNNEL,
+    OP_H_VAULT_INIT, OP_H_VAULT_STATUS, OP_H_VAULT_AUTHORIZE, OP_H_VAULT_REVOKE, OP_H_VAULT_LIST, OP_H_VAULT_VERIFY, OP_H_VAULT_READ,
+    OP_H_VAULT_DELETE, OP_H_VAULT_RETENTION, OP_H_OFFSITE_KEY, OP_H_OFFSITE_CONFIG, OP_H_OFFSITE_STATUS, OP_H_OFFSITE_TEST, OP_H_OFFSITE_PUSH,
+    OP_H_OFFSITE_DISABLE, OP_H_BACKUP_IMPORT, OP_H_BACKUP_COPY, OP_H_SITE_CHECK, OP_H_SITE_MAINT, OP_H_SITE_MIGRATE, OP_H_SITE_APP_INSTALL,
+    OP_H_SITE_APP_UNINSTALL,
     OP_HELPER_PROBE, OP_HELPER_INSTALL, OP_HELPER_REMOVE, OP_BUILDER_RESOLVE_H,
   ].map((o) => [o.id, o]),
 );
