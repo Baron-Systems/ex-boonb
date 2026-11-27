@@ -25,7 +25,7 @@ suite('7: backup operations', () => {
     assert.equal(checkArgs(OP_H_BACKUP_READ, [SITE, BID, '20261126_020000-erp_example_com-database.sql.gz']), undefined);
     assert.equal(checkArgs(OP_H_BACKUP_SCHEDULE, [SITE, '02', '7', '4']), undefined);
     assert.ok(checkArgs(OP_H_BACKUP_SCHEDULE, [SITE, '24', '7', '4']));
-    assert.deepEqual([...CATALOG.values()].filter((o) => o.helper?.dataStdin).map((o) => o.id), ['helper.backup-upload']);
+    assert.deepEqual([...CATALOG.values()].filter((o) => o.helper?.dataStdin).map((o) => o.id), ['helper.backup-upload', 'helper.image-upload'], 'chunk uploads only (image-upload: Phase 10)');
     assert.equal(OP_H_SITE_RESTORE.risk, 'destructive');
     assert.deepEqual(helperArgv(OP_H_SITE_RESTORE.helper!, [SITE, BID, '1']), [SITE, BID, '--allow-version-label']);
     assert.deepEqual(helperArgv(OP_H_SITE_UPDATE.helper!, [SITE, 'ab12cd34ef56', '0']), [SITE, 'ab12cd34ef56']);

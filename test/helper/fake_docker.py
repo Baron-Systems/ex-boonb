@@ -125,7 +125,7 @@ if argv[:1] == ["compose"]:
         done(json.dumps({"users": 3, "doctypes": 900, "tables": 950, "installedApps": state.get("installedApps", ["frappe", "erpnext"]),
                          "maintenance": False, "scheduler": True}) + "\n")
     if rest[:1] == ["exec"] and "--site" in rest and any(a in rest for a in ("install-app", "uninstall-app", "migrate", "clear-cache", "clear-website-cache",
-                                                                              "set-maintenance-mode", "enable-scheduler", "disable-scheduler")):
+                                                                              "set-maintenance-mode", "enable-scheduler", "disable-scheduler", "set-config")):
         p_state.setdefault("frappe", []).append(rest[rest.index("--site") + 2:])
         save()
         failing = state.get("maintFail") in rest
@@ -175,6 +175,41 @@ if argv[:1] == ["cp"]:
             with open(os.path.join(dest, "20261125_00000%d-site-%s.tar" % (n, kind)), "wb") as f:
                 f.write(b"tar-" + kind.encode())
     done("")
+if argv[:1] == ["run"] and "--entrypoint" in argv and argv[argv.index("--entrypoint") + 1] == "tar" and "/home/frappe/frappe-bench/apps" in argv:
+    # Phase 10: one app copied out of the image (dev site)
+    app = argv[-1]
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        for name, data in (("%s/%s/__init__.py" % (app, app), b"__version__ = '1.0'\n"), ("%s/pyproject.toml" % app, b"[project]\n")):
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            t.addfile(ti, io.BytesIO(data))
+    state.setdefault("devCopies", []).append(app)
+    save()
+    sys.stdout.buffer.write(buf.getvalue())
+    sys.exit(0)
+if argv[:2] == ["image", "save"]:
+    tag = argv[-1]
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        tags = state.get("saveTags") or [tag]
+        data = json.dumps([{"Config": "c.json", "RepoTags": tags, "Layers": []}]).encode()
+        ti = tarfile.TarInfo("manifest.json")
+        ti.size = len(data)
+        t.addfile(ti, io.BytesIO(data))
+    sys.stdout.buffer.write(buf.getvalue())
+    sys.exit(0)
+if argv[:2] == ["image", "load"]:
+    data = sys.stdin.buffer.read()
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r") as t:
+        tags = [x for e in json.loads(t.extractfile("manifest.json").read()) for x in e["RepoTags"]]
+    for tg in tags:
+        h = tg.split(":", 1)[1]
+        built[h] = {"labels": (state.get("loadLabels") or {}).get(h) or {"com.baronsystems.role": "frappe-image", "com.baronsystems.profile-hash": h + "0" * 52,
+                                                                        "com.baronsystems.builder": state.get("templateVersion", "")}}
+    state.setdefault("loaded", []).extend(tags)
+    save()
+    done("Loaded image: %s\n" % ", ".join(tags))
 if argv[:1] == ["run"] and "--entrypoint" in argv and argv[argv.index("--entrypoint") + 1] == "tar" and "-cf" in argv:
     # the site's private/backups as a tar stream (Phase 7 copy path)
     n = state.get("backups", 0) + 1
@@ -223,6 +258,8 @@ if argv[:2] == ["image", "inspect"] and argv[-1].startswith("baron/frappe:"):
         done("", 1)
     if "{{json .Config.Labels}}" in argv:
         done(json.dumps(built[tag]["labels"]) + "\n")
+    if "{{.Id}}" in argv:
+        done("sha256:%s\n" % ("e" * 64))
     done("sha256:%s 1234567\n" % ("e" * 64))
 if argv[:2] == ["image", "inspect"]:
     i = argv[-1]

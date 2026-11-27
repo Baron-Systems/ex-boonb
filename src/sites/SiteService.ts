@@ -495,6 +495,11 @@ export class SiteService {
     return v;
   }
 
+  /** One confirmed helper change (the confirmation shows `effects`); throws with the helper's message on failure. */
+  approvedChange(serverId: string, op: OpSpec, args: string[], target: string, effects: string[], typed = false, confirmName = ''): Promise<Record<string, unknown>> {
+    return this.approved(serverId, op, args, target, effects, typed, confirmName);
+  }
+
   private async approved(serverId: string, op: OpSpec, args: string[], target: string, effects: string[], typed = false, confirmName = '') {
     const server = this.store.require(serverId);
     await this.helper.assertCanManage(serverId);

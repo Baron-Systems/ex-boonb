@@ -69,6 +69,11 @@ suite('4e: site names, operations and templates', () => {
     const nginx = block('NGINX_CONF');
     assert.match(nginx, /proxy_set_header X-Frappe-Site-Name \{site\};/);
     assert.match(nginx, /listen 8080;/);
+    // 1.0.0: Docker's DNS per request — a restarted backend may get another address (a fixed upstream answered 502)
+    assert.match(nginx, /resolver 127\.0\.0\.11 valid=10s ipv6=off;/);
+    assert.doesNotMatch(nginx, /upstream |proxy_pass http:/);
+    assert.match(nginx, /set \$baron_backend http:\/\/backend:8000;\s+proxy_pass \$baron_backend;/);
+    assert.match(nginx, /set \$baron_ws http:\/\/websocket:9000;\s+proxy_pass \$baron_ws;/);
     assert.match(block('SITE_SETUP_SCRIPT'), /json\.load\(open\("\/run\/baron\/setup\.json"\)\)/, 'secrets from a mounted file, never argv');
   });
 

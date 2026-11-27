@@ -5,7 +5,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 VMS=test/vm/baron-vms.sh
-ALL=(vm vm4a vm4b vm4c vm4d0 vm4d vm4e vm5 vm6 vm7 vm8 vm9)
+ALL=(vm vm4a vm4b vm4c vm4d0 vm4d vm4e vm5 vm6 vm7 vm8 vm9 vm10)
 SUITES=("${@:-${ALL[@]}}")
 OUT="test/vm/regression-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$OUT"
@@ -19,6 +19,7 @@ vms_for() {
     vm4b|vm4c) echo baron-test-docker ;;
     vm4d0) echo baron-test-docker; virsh -c qemu:///system dominfo baron-test-2204 >/dev/null 2>&1 && echo baron-test-2204 ;;
     vm9) echo baron-test-build baron-test-clean ;;
+    vm10) echo baron-test-build baron-test-docker ;;
     *) echo baron-test-build ;;
   esac
 }

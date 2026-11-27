@@ -1,4 +1,4 @@
-# baron-helper — reference (0.12.0-9, helper 1.9.0, policy 10)
+# baron-helper — reference (1.0.0, helper 1.10.0, policy 11)
 
 The **only** way the Baron SSH account reaches Docker on a managed server. Source: `helper/baron-helper.py` (Python ≥ 3.10,
 standard library only). The extension embeds the exact source and its sha256 (`src/helper/helperSource.generated.ts`).
@@ -75,7 +75,7 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 - **Limits.** Reads time out after 30 s, changes after 120 s, streams after 12 h at most. Output is capped at 16 MiB.
 - **Exit codes.** 0 ok · 64 invalid request · 65 policy refusal · 69 Docker unavailable · 70 internal/integrity · 75 busy.
 
-## Allowed operations (72 + 5 internal)
+## Allowed operations (80 + 5 internal)
 
 ### Read — 18
 
@@ -161,6 +161,19 @@ sudo -n /opt/baron/bin/baron-helper <verb> [positional…] [--flag [value]]
 | `site-migrate` | change | `<site>` | job unit (`maintaining`): `pre-maint` backup → stop worker + scheduler → `frappe migrate` → `up -d` → ping | failure → site stopped, `update-failed`, the backup to restore named |
 | `site-app-install` | change | `<site>` `<app>` | job unit: backup → `frappe install-app <app>` → apps recorded | app in the image, not installed, not frappe |
 | `site-app-uninstall` | destructive | `<site>` `<app>` | job unit: backup → `frappe uninstall-app <app> --yes --no-backup` | app installed, not frappe |
+
+### Phase 10 — the same image on another server, dev sites, staging (8)
+
+| Verb | Risk | Arguments | What it does | Checks |
+|---|---|---|---|---|
+| `image-export` | change | `<hash12>` | `docker image save baron/frappe:<h> \| gzip -1` → `/var/lib/baron/images/<h>.tar.gz` (0600) + `<h>.json` (build manifest) | Baron image of this template with a build manifest; free disk |
+| `image-read` | read | `<hash12>` `<image\|manifest>` | the export as base64 lines (stream) | – |
+| `image-upload` | read | `<hash12>` `<image\|manifest>` `<chunk>`; **stdin** base64 | appends one chunk to `/var/lib/baron/images/incoming/` (no approval: nothing is loaded before `image-import`) | in order; ≤ 30 GiB; stale uploads removed after 24 h |
+| `image-import` | change | `<hash12>` `<sha256>` | `gzip -dc \| docker image load`; build manifest + `status.json` (done, transferred) recorded | sha256; the archive's `RepoTags` must be exactly `["baron/frappe:<h>"]`; manifest describes `<h>`; after the load: Baron labels and the image id (removed again on mismatch); staging files always deleted |
+| `image-export-drop` | change | `<hash12>` | deletes the export | – |
+| `site-dev` | change | `<site>` `<app,app…>` | copies each app out of the image (with `.git`) to `~<ssh user>/baron-dev/<slug>/<app>`, `origin` = https URL, branch from the profile, owner the SSH user + ACL for uid 1000; compose re-rendered with the mounts and `gunicorn --reload`; `developer_mode 1` | site ready, not a drill; apps installed and in the image; `setfacl` when the SSH user is not uid 1000; the target folder must not exist; rolled back on failure |
+| `site-dev-build` | change | `<site>` | `frappe build --app <app>` per dev app, `clear-cache`, frontend restarted | a dev site, running |
+| `site-staging` | change | `<site>` `<on\|off>` | on: `set-config mute_emails 1` + `disable-scheduler` (re-applied after every restore into the site); off: both back | site ready and running |
 
 Sites named `drill-<id>.baron-drill.local` (restore drill) are removed without a pre-remove backup, their own backups are
 deleted with them, and they are never sent offsite.

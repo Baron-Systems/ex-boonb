@@ -1,6 +1,6 @@
 fixture on baron-test-docker:
-db53ffc45b2a397f9c7c47e5dc8c6e82a4f4d84e31c766236646b79361ac077b
-59d111578a62d11f3aa2214aaa1b6a8c83c93b010674e0fe881b656965f2603a
+38e0046ca9ae9e0e1a649222f48f706cc161231ee467066f3aad6856aab02bfc
+63e48e5a3596493bb3404e05d3902cb5300d388f8f4b527b554f1f971a643c9a
 orphan_vol
 old-tool exited
 site-b-worker running
@@ -10,11 +10,11 @@ infra-db running
 
 A2 preflight: os=pass (Ubuntu 24.04.5 LTS); arch=pass (x86_64); cpu=pass (2 core(s) — Intel(R) Xeon(R) W-2135 CPU @ 3.70GHz); ram=warn (3.8 GB total, 3.2 GB available); swap=warn (none); disk=warn (25.0 GB free of 28.0 GB on / (Docker data: /var/lib/docker)); docker=pass (server 29.10.0); compose=pass (5.8.0); storage=pass (overlayfs); networks=info (6 network(s), 3 user-defined); containers=info (3 running / 4 total, 2 volume(s), 4 image(s)); user=info (baron (uid 1000), in docker group, in sudo group); ports=pass (free); proxy=info (site-a-web (container nginx:1.27-alpine, running)); databases=info (infra-db (container mariadb:11.4, running)); time=pass (synchronised, Etc/UTC)
 
-A3 docker 29.10.0; containers: old-tool[exited], site-b-worker[running cpu=0.05% mem=456KiB / 3.824GiB], site-a-web[running cpu=0.00% mem=3.016MiB / 3.824GiB], infra-db[running cpu=0.03% mem=83.25MiB / 3.824GiB]
+A3 docker 29.10.0; containers: old-tool[exited], site-b-worker[running cpu=0.06% mem=464KiB / 3.824GiB], site-a-web[running cpu=0.00% mem=3.039MiB / 3.824GiB], infra-db[running cpu=0.03% mem=83.21MiB / 3.824GiB]
 
 A3b helper installed and verified; groups: baron sudo
 
-A4 live update latency: stop seen after 4520ms, start after 4770ms
+A4 live update latency: stop seen after 4522ms, start after 4521ms
 
 A5 impact infra-db stop: level=shared; groups=project: site-b, project: site-a; effects=infra-db (mariadb:11.4) will be unavailable. | SHARED: containers of other groups use it via shared networks — project: site-b; project: site-a. | Restart policy "unless-stopped": it stays stopped until you start it.
 
@@ -39,7 +39,7 @@ B2 wrong sudo password → audit failed: Sorry, try again.
 sudo: no password was provided
 sudo: 1 incorrect password attempt
 
-B3 job docker-install-20261125115951-n6inom: SSH sessions killed (killed (admin session dropped too: 255)); job status right after drop: running
+B3 job docker-install-20261127050137-mhagx6: SSH sessions killed (killed (admin session dropped too: 255)); job status right after drop: running
 
 B3 job result:
 done
@@ -56,7 +56,7 @@ Engine 29.10.1
 Docker Compose version v5.8.0
 baron sudo
 active
--rwx------ 1 root root 2934 Nov 25 11:59 /opt/baron/jobs/docker-install-20261125115951-n6inom/run.sh
+-rwx------ 1 root root 2934 Nov 27 05:01 /opt/baron/jobs/docker-install-20261127050137-mhagx6/run.sh
 
 
 B4 preflight after install (no helper yet): docker=installed (/usr/bin/docker) but not accessible: permission denied while trying to connect to the docker API at unix:///var/run/docker.sock
@@ -65,7 +65,7 @@ B5 helper on clean VM; preflight docker=server 29.10.1; compose=5.8.0
 
 C3 audit.jsonl (30 entries), server job files and auth.log contain no secrets.
 auth.log sample:
-2026-11-25T12:06:32.698262+00:00 baron-test-clean sudo:    baron : PWD=/home/baron ; USER=root ; COMMAND=/opt/baron/bin/baron-helper inventory
-2026-11-25T12:06:33.231895+00:00 baron-test-clean sudo:    baron : PWD=/home/baron ; USER=root ; COMMAND=/opt/baron/bin/baron-helper inventory
-2026-11-25T12:06:35.489099+00:00 baron-test-clean sudo:    baron : PWD=/home/baron ; USER=root ; COMMAND=/usr/bin/grep -h COMMAND= /var/log/auth.log
+2026-11-27T05:08:05.741369+00:00 baron-test-clean sudo:    baron : PWD=/home/baron ; USER=root ; COMMAND=/opt/baron/bin/baron-helper inventory
+2026-11-27T05:08:06.191984+00:00 baron-test-clean sudo:    baron : PWD=/home/baron ; USER=root ; COMMAND=/opt/baron/bin/baron-helper inventory
+2026-11-27T05:08:08.184743+00:00 baron-test-clean sudo:    baron : PWD=/home/baron ; USER=root ; COMMAND=/usr/bin/grep -h COMMAND= /var/log/auth.log
 

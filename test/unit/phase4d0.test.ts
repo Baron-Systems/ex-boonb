@@ -46,7 +46,7 @@ suite('4d.0: helper source, catalog and invocation', () => {
     assert.equal(HELPER_VERSION, /^VERSION = "([0-9.]+)"$/m.exec(src)![1]);
   });
 
-  test('catalog helper verbs are exactly the helper verb table (15 + 5 build + 8 site + 3 domain + 4 update + 9 backup + 3 monitoring + 3 tunnel + 22 Phase 9 operations; build-run, site-run, backup-run, vault-receive and offsite-run are internal)', () => {
+  test('catalog helper verbs are exactly the helper verb table (15 + 5 build + 8 site + 3 domain + 4 update + 9 backup + 3 monitoring + 3 tunnel + 22 Phase 9 + 8 Phase 10 operations; build-run, site-run, backup-run, vault-receive and offsite-run are internal)', () => {
     const verbsBlock = [...HELPER_SOURCE.matchAll(/^VERBS(?: = |\.update\()\{([\s\S]*?)\n\}/gm)].map((m) => m[1]).join('\n');
     const all = [...verbsBlock.matchAll(/^\s+"([a-z-]+)": \("([a-z]+)"/gm)];
     assert.deepEqual(all.filter((m) => m[2] === 'internal').map((m) => m[1]), ['build-run', 'site-run', 'backup-run', 'vault-receive', 'offsite-run'], 'only the unit runners and the receive-only vault verb are internal (refused through sudo for the Baron account)');
@@ -54,7 +54,7 @@ suite('4d.0: helper source, catalog and invocation', () => {
     const tsVerbs = [...CATALOG.values()].filter((o) => o.helper).map((o) => o.helper!.verb);
     assert.deepEqual([...new Set(tsVerbs)].sort(), pyVerbs);
     assert.doesNotMatch(OP_BUILDER_RESOLVE_H.script, /baron-helper|docker/);
-    assert.equal(pyVerbs.length, 72, '7 read + 7 docker change + exec-shell + 5 build + 8 site + 3 domain + 4 update + 9 backup + 3 monitoring + 3 tunnel + 22 Phase 9 (vault, offsite, maintenance, apps)');
+    assert.equal(pyVerbs.length, 80, '7 read + 7 docker change + exec-shell + 5 build + 8 site + 3 domain + 4 update + 9 backup + 3 monitoring + 3 tunnel + 22 Phase 9 (vault, offsite, maintenance, apps) + 8 Phase 10 (image transfer, dev, staging)');
     assert.doesNotMatch(verbsBlock, /challenge|approval|ticket|signed|exec-authorize/);
     assert.doesNotMatch(HELPER_SOURCE, /verify_approval|pkeyutl|nonce/i, 'no signing machinery left in the helper');
     const ed = HELPER_SOURCE.split('\n').filter((l) => /ed25519/i.test(l));

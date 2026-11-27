@@ -1,13 +1,13 @@
 setup: frappe-only image 5ef36078d82f; site mon.example.com (Economy, Small)
 
-1 monitor call 3366 ms; 4 CPU, 7.8 GiB RAM, disk / 14.9%; 9 containers; site services 7/7 with stats; panel rendered; no alerts
+1 monitor call 2797 ms; 4 CPU, 7.8 GiB RAM, disk / 14.9%; 9 containers; site services 7/7 with stats; panel rendered; no alerts
 
 2 worker stopped → down alert (status bar "1 alert", site node ⚠) → started → cleared; scheduler killed -9 → restart 0→1 alert → cleared
 
 3 disk filled to 90% → "Disk / is 90% full (7.6 GiB free)"
 
-4 all services: 48 lines from backend, frontend, redis-cache, redis-queue, websocket, worker; live frontend got the request; stop ended the server process
+4 all services: 60 lines from backend, frontend, redis-cache, redis-queue, websocket, worker; live frontend got the request; stop ended the server process
 
-5 files: bench/cssutils.log, bench/database.log, bench/database.log.1, bench/vm8test.log, site/cssutils.log, site/database.log, site/database.log.1; vm8test.log read; evil.log → /etc/shadow not listed and refused
+5 files: bench/cssutils.log, bench/database.log, bench/database.log.1, bench/scheduler.log, bench/vm8test.log, site/cssutils.log, site/database.log, site/database.log.1, site/scheduler.log; vm8test.log read; evil.log → /etc/shadow not listed and refused
 
-6 minute check refreshed without a panel; no monitoring units on the server; 26 monitor calls in the audit log
+6 minute check refreshed without a panel; no monitoring units on the server; 23 monitor calls in the audit log

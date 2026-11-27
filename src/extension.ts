@@ -69,6 +69,11 @@ import {
   restoreFromOffsite, showOffsite, showVaultKey, testOffsite, vaultRetention, verifyOffsite,
 } from './commands/backupCommands';
 import { bulkUpdate, checkSite, installApp, migrateSite, quickAction, uninstallApp } from './commands/maintCommands';
+import { cloneToStaging, copyImage, deployToStaging, devBuildAssets, makeDevSite, newApp, openDevSite, promote, stagingMode } from './commands/devCommands';
+import { ImageTransfer } from './build/ImageTransfer';
+import { GITHUB_API, GitHubClient } from './github/github';
+import { execFile } from 'node:child_process';
+import * as os from 'node:os';
 import { TunnelManager } from './sites/TunnelManager';
 import { connectCloudflare, backupNow, deleteBackup, downloadBackup, newSite, openSite, refreshBackups, refreshSites, removeDomain, removeSite, removeUnusedImages, resizeSite, restoreBackup, rollbackSite, scheduleBackups, setDomain, showBackups, showSiteLog, showSiteStatus, siteAction, updateSite, uploadBackup, verifyBackup } from './commands/siteCommands';
 import { ACME_EMAIL_RE } from './sites/model';
@@ -484,6 +489,34 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     buildImage: (serverId: string, profileId: string) => buildImage(buildDeps, { serverId, profileId }),
     ...(testMode && process.env.BARON_TEST_POLL_MS ? { pollMs: Number(process.env.BARON_TEST_POLL_MS) } : {}),
   };
+  // Phase 10: GitHub through VS Code's own sign-in (scope repo); tests may point the client at a fake API (test mode only)
+  const githubSession = async (createIfNone: boolean) => {
+    if (testMode && process.env.BARON_GITHUB_API) {
+      const token = process.env.BARON_GITHUB_TEST_TOKEN ?? 'test-token';
+      const client = new GitHubClient(token, process.env.BARON_GITHUB_API);
+      return { client, token, login: await client.login() };
+    }
+    const session = await vscode.authentication.getSession('github', ['repo'], createIfNone ? { createIfNone: true } : { silent: true });
+    if (!session) {
+      return undefined;
+    }
+    redactor.addSecret(session.accessToken);
+    return { client: new GitHubClient(session.accessToken, GITHUB_API), token: session.accessToken, login: session.account.label };
+  };
+  const gitConfig = (key: string) => new Promise<string>((res) => execFile('git', ['config', '--get', key], { timeout: 10_000 }, (_e, out) => res(String(out ?? '').trim())));
+  const devDeps = {
+    servers: store, sites, profiles, build, apps: appStore, gate, docs, prompter, output: siteOutput,
+    images: new ImageTransfer(connections, helper as never),
+    github: githubSession,
+    appsDir: () => {
+      const v = (vscode.workspace.getConfiguration('baron').get<string>('appsDir') ?? '').trim();
+      return v ? v.replace(/^~(?=\/|$)/, os.homedir()) : path.join(os.homedir(), 'BaronApps');
+    },
+    openFolder: async (target: string, remote: boolean) =>
+      vscode.commands.executeCommand('vscode.openFolder', remote ? vscode.Uri.parse(target) : vscode.Uri.file(target), { forceNewWindow: true }),
+    gitAuthor: async () => ({ name: await gitConfig('user.name'), email: await gitConfig('user.email') }),
+    ...(testMode && process.env.BARON_TEST_POLL_MS ? { pollMs: Number(process.env.BARON_TEST_POLL_MS) } : {}),
+  };
   const openBackupCenter = () =>
     BackupCenterPanel.show(context.extensionUri, () => collectCenter({ servers: store, sites, vault, connected: (id) => connections.state(id).state === 'connected' }));
   context.subscriptions.push({ dispose: () => BackupCenterPanel.get()?.dispose() });
@@ -599,6 +632,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     registry.add({ id: 'baron.sites.uninstallApp', handler: (arg) => uninstallApp(maintDeps, arg) }),
     registry.add({ id: 'baron.sites.check', handler: (arg) => checkSite(maintDeps, arg) }),
     registry.add({ id: 'baron.sites.bulkUpdate', handler: (arg) => bulkUpdate(maintDeps, arg) }),
+    registry.add({ id: 'baron.apps.newApp', handler: (arg) => newApp(devDeps, arg) }),
+    registry.add({ id: 'baron.dev.make', handler: (arg) => makeDevSite(devDeps, arg) }),
+    registry.add({ id: 'baron.dev.open', handler: (arg) => openDevSite(devDeps, arg) }),
+    registry.add({ id: 'baron.dev.buildAssets', handler: (arg) => devBuildAssets(devDeps, arg) }),
+    registry.add({ id: 'baron.staging.on', handler: (arg) => stagingMode(devDeps, arg, 'on') }),
+    registry.add({ id: 'baron.staging.off', handler: (arg) => stagingMode(devDeps, arg, 'off') }),
+    registry.add({ id: 'baron.staging.clone', handler: (arg) => cloneToStaging(devDeps, arg) }),
+    registry.add({ id: 'baron.deploy.staging', handler: (arg) => deployToStaging(devDeps, arg) }),
+    registry.add({ id: 'baron.deploy.promote', handler: (arg) => promote(devDeps, arg) }),
+    registry.add({ id: 'baron.images.copyTo', handler: (arg) => copyImage(devDeps, arg) }),
     registry.add({ id: 'baron.monitor.open', handler: (arg) => openMonitor(monitorDeps, arg) }),
     registry.add({ id: 'baron.monitor.alerts', handler: () => showAlerts(monitorDeps) }),
     registry.add({ id: 'baron.sites.logs', handler: (arg) => siteLogs(monitorDeps, arg) }),

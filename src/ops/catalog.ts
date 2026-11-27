@@ -126,6 +126,9 @@ export const P = {
   offsiteScope: { name: 'site', re: new RegExp(`^(all|${SITE_NAME_RE.source.replace(/^\^|\$$/g, '')})$`) },
   backupIdOrEmpty: { name: 'backup', re: /^$|^\d{8}-\d{6}-(manual|scheduled|pre-update|pre-remove|pre-restore|uploaded|pre-maint)$/ },
   maintAction: { name: 'action', re: /^(clear-cache|maintenance-on|maintenance-off|scheduler-on|scheduler-off)$/ },
+  imageKind: { name: 'part', re: /^(image|manifest)$/ },
+  onOff: { name: 'on/off', re: /^(on|off)$/ },
+  appsList: { name: 'applications', re: /^(?!none$)[a-z][a-z0-9_]{1,62}(,[a-z][a-z0-9_]{1,62}){0,19}$/ },
   chunk: { name: 'chunk', re: /^\d{1,6}$/ },
   backupHour: { name: 'hour', re: /^([01]\d|2[0-3]|off)$/ },
   keepCount: { name: 'count', re: /^\d{1,3}$/ },
@@ -875,6 +878,17 @@ export const OP_H_SITE_MIGRATE = hop({ id: 'helper.site-migrate', title: 'Migrat
 export const OP_H_SITE_APP_INSTALL = hop({ id: 'helper.site-app-install', title: 'Install application on site', risk: 'change', params: [P.siteName, P.pkg], timeoutMs: 120_000, display: (a) => `sudo -n ${HELPER_PATH} site-app-install ${a[0]} ${a[1]}  (backup first; frappe install-app ${a[1]} — the app must be in the site's image)`, helper: H('site-app-install') });
 export const OP_H_SITE_APP_UNINSTALL = hop({ id: 'helper.site-app-uninstall', title: 'Remove application from site', risk: 'destructive', params: [P.siteName, P.pkg], timeoutMs: 120_000, display: (a) => `sudo -n ${HELPER_PATH} site-app-uninstall ${a[0]} ${a[1]}  (backup first; frappe uninstall-app ${a[1]} DELETES its tables and records)`, helper: H('site-app-uninstall') });
 
+// ---------- Phase 10: the same image on another server, dev sites, staging copies
+export const OP_H_IMAGE_EXPORT = hop({ id: 'helper.image-export', title: 'Export image for another server', risk: 'change', params: [P.hash12], timeoutMs: 7_500_000, display: (a) => `sudo -n ${HELPER_PATH} image-export ${a[0]}  (docker image save baron/frappe:${a[0]} | gzip → /var/lib/baron/images/, root-only, with its build manifest)`, helper: H('image-export') });
+export const OP_H_IMAGE_READ = hop({ id: 'helper.image-read', title: 'Download exported image', risk: 'read', params: [P.hash12, P.imageKind], timeoutMs: 0, display: hdisplay('image-read'), helper: H('image-read', undefined, true) });
+/** Writes only a root-only staging area; nothing is loaded before image-import (approved). */
+export const OP_H_IMAGE_UPLOAD = hop({ id: 'helper.image-upload', title: 'Upload image chunk (staging)', risk: 'read', params: [P.hash12, P.imageKind, P.chunk], timeoutMs: 600_000, display: hdisplay('image-upload'), helper: H('image-upload', undefined, false, false, true) });
+export const OP_H_IMAGE_IMPORT = hop({ id: 'helper.image-import', title: 'Load transferred image', risk: 'change', params: [P.hash12, P.hex64], timeoutMs: 7_500_000, display: (a) => `sudo -n ${HELPER_PATH} image-import ${a[0]} ${a[1].slice(0, 16)}…  (checksum, the archive must hold exactly baron/frappe:${a[0]}; docker image load; Baron labels and image id checked)`, helper: H('image-import') });
+export const OP_H_IMAGE_EXPORT_DROP = hop({ id: 'helper.image-export-drop', title: 'Delete exported image file', risk: 'change', params: [P.hash12], timeoutMs: 120_000, display: hdisplay('image-export-drop'), helper: H('image-export-drop') });
+export const OP_H_SITE_DEV = hop({ id: 'helper.site-dev', title: 'Make dev site', risk: 'change', params: [P.siteName, P.appsList], timeoutMs: 1_800_000, display: (a) => `sudo -n ${HELPER_PATH} site-dev ${a[0]} ${a[1]}  (working copies of ${a[1]} from the image → ~/baron-dev/; mounted into the site; gunicorn --reload; developer_mode 1)`, helper: H('site-dev') });
+export const OP_H_SITE_DEV_BUILD = hop({ id: 'helper.site-dev-build', title: 'Build assets of the dev apps', risk: 'change', params: [P.siteName], timeoutMs: 1_900_000, display: (a) => `sudo -n ${HELPER_PATH} site-dev-build ${a[0]}  (frappe build --app <each dev app>)`, helper: H('site-dev-build') });
+export const OP_H_SITE_STAGING = hop({ id: 'helper.site-staging', title: 'Staging mode', risk: 'change', params: [P.siteName, P.onOff], timeoutMs: 600_000, display: (a) => `sudo -n ${HELPER_PATH} site-staging ${a[0]} ${a[1]}  (${a[1] === 'on' ? 'mute_emails 1 + scheduler off, kept after every restore' : 'mails and scheduler back on'})`, helper: H('site-staging') });
+
 export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
   [
     OP_TEST, OP_PREFLIGHT, OP_DOCKER_INVENTORY, OP_DOCKER_LOGS, OP_DOCKER_EVENTS, OP_INSTALL_CHECK, OP_JOB_STATUS, OP_JOBS_LIST,
@@ -892,7 +906,8 @@ export const CATALOG: ReadonlyMap<string, OpSpec> = new Map(
     OP_H_VAULT_INIT, OP_H_VAULT_STATUS, OP_H_VAULT_AUTHORIZE, OP_H_VAULT_REVOKE, OP_H_VAULT_LIST, OP_H_VAULT_VERIFY, OP_H_VAULT_READ,
     OP_H_VAULT_DELETE, OP_H_VAULT_RETENTION, OP_H_OFFSITE_KEY, OP_H_OFFSITE_CONFIG, OP_H_OFFSITE_STATUS, OP_H_OFFSITE_TEST, OP_H_OFFSITE_PUSH,
     OP_H_OFFSITE_DISABLE, OP_H_BACKUP_IMPORT, OP_H_BACKUP_COPY, OP_H_SITE_CHECK, OP_H_SITE_MAINT, OP_H_SITE_MIGRATE, OP_H_SITE_APP_INSTALL,
-    OP_H_SITE_APP_UNINSTALL,
+    OP_H_SITE_APP_UNINSTALL, OP_H_IMAGE_EXPORT, OP_H_IMAGE_READ, OP_H_IMAGE_UPLOAD, OP_H_IMAGE_IMPORT, OP_H_IMAGE_EXPORT_DROP, OP_H_SITE_DEV,
+    OP_H_SITE_DEV_BUILD, OP_H_SITE_STAGING,
     OP_HELPER_PROBE, OP_HELPER_INSTALL, OP_HELPER_REMOVE, OP_BUILDER_RESOLVE_H,
   ].map((o) => [o.id, o]),
 );

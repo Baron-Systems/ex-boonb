@@ -2,7 +2,7 @@
   "name": "baron-server-manager",
   "displayName": "Baron Server Manager",
   "description": "Private tool to manage Frappe sites on remote Docker VPS servers over SSH.",
-  "version": "0.12.0",
+  "version": "1.0.0",
   "publisher": "baron-systems",
   "private": true,
   "license": "SEE LICENSE IN LICENSE.txt",
@@ -719,6 +719,62 @@
         "title": "Update Sites in Bulk…",
         "category": "Baron",
         "icon": "$(sync)"
+      },
+      {
+        "command": "baron.apps.newApp",
+        "title": "New App (GitHub)…",
+        "category": "Baron",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "baron.dev.make",
+        "title": "Make Dev Site…",
+        "category": "Baron",
+        "icon": "$(code)"
+      },
+      {
+        "command": "baron.dev.open",
+        "title": "Open Dev Site in VS Code",
+        "category": "Baron",
+        "icon": "$(remote-explorer)"
+      },
+      {
+        "command": "baron.dev.buildAssets",
+        "title": "Build Assets (dev apps)",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.staging.clone",
+        "title": "Clone to Staging…",
+        "category": "Baron",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "baron.staging.on",
+        "title": "Staging Mode On (mute e-mails, scheduler off)",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.staging.off",
+        "title": "Staging Mode Off…",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.deploy.staging",
+        "title": "Deploy to Staging…",
+        "category": "Baron",
+        "icon": "$(rocket)"
+      },
+      {
+        "command": "baron.deploy.promote",
+        "title": "Promote to Production…",
+        "category": "Baron",
+        "icon": "$(rocket)"
+      },
+      {
+        "command": "baron.images.copyTo",
+        "title": "Copy Image to Server…",
+        "category": "Baron"
       }
     ],
     "menus": {
@@ -767,6 +823,11 @@
           "command": "baron.backupCenter.open",
           "when": "view == baron.servers",
           "group": "navigation@5"
+        },
+        {
+          "command": "baron.apps.newApp",
+          "when": "view == baron.apps",
+          "group": "navigation@0"
         }
       ],
       "view/item/context": [
@@ -1459,6 +1520,51 @@
           "command": "baron.vault.refresh",
           "when": "view == baron.servers && viewItem == section.vault",
           "group": "inline@1"
+        },
+        {
+          "command": "baron.dev.make",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "8_dev@1"
+        },
+        {
+          "command": "baron.dev.open",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "8_dev@2"
+        },
+        {
+          "command": "baron.dev.buildAssets",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "8_dev@3"
+        },
+        {
+          "command": "baron.staging.clone",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "8_dev@5"
+        },
+        {
+          "command": "baron.staging.on",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "8_dev@6"
+        },
+        {
+          "command": "baron.staging.off",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "8_dev@7"
+        },
+        {
+          "command": "baron.deploy.staging",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "8_dev@8"
+        },
+        {
+          "command": "baron.deploy.promote",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "8_dev@9"
+        },
+        {
+          "command": "baron.images.copyTo",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
+          "group": "7_backup@7"
         }
       ],
       "editor/title": [
@@ -1701,6 +1807,11 @@
           "default": "",
           "scope": "application",
           "markdownDescription": "E-mail for Let's Encrypt (certificate expiry notices). Optional; leave empty for none. Used when a site domain is set (Phase 5)."
+        },
+        "baron.appsDir": {
+          "type": "string",
+          "default": "",
+          "description": "Folder where New App creates the app on this computer (empty = ~/BaronApps)."
         }
       }
     }
@@ -1714,7 +1825,7 @@
     "test:unit": "npm run compile-tests && mocha --ui tdd \"out/test/unit/**/*.test.js\"",
     "test:integration": "npm run build && npm run compile-tests && node out/test/integration/runTests.js",
     "test": "npm run test:unit && npm run test:integration",
-    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-server-manager-0.12.0-9.vsix",
+    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-server-manager-1.0.0.vsix",
     "test:vm": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm. node out/test/integration/runTests.js",
     "test:vm4a": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4a node out/test/integration/runTests.js",
     "test:vm4b": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4b node out/test/integration/runTests.js",
@@ -1728,7 +1839,9 @@
     "test:vm7": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm7 node out/test/integration/runTests.js",
     "test:vm8": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm8 node out/test/integration/runTests.js",
     "test:vm9": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm9 node out/test/integration/runTests.js",
-    "test:real": "npm run build && npm run compile-tests && env $(grep -v '^#' ~/.local/share/baron-test-vms/real.env | xargs) BARON_REAL=1 BARON_VM_TESTS=1 BARON_TEST_ONLY=real node out/test/integration/runTests.js"
+    "test:vm10": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm10 node out/test/integration/runTests.js",
+    "test:real": "npm run build && npm run compile-tests && env $(grep -v '^#' ~/.local/share/baron-test-vms/real.env | xargs) BARON_REAL=1 BARON_VM_TESTS=1 BARON_TEST_ONLY=real node out/test/integration/runTests.js",
+    "test:realops": "npm run build && npm run compile-tests && env $(grep -v '^#' ~/.local/share/baron-test-vms/real.env | xargs) BARON_REAL=1 BARON_VM_TESTS=1 BARON_TEST_ONLY=realops node out/test/integration/runTests.js"
   },
   "devDependencies": {
     "@eslint/js": "9.14.0",

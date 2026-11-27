@@ -3,8 +3,10 @@
 إضافة VS Code خاصة لإدارة سيرفرات VPS تعمل بـ Docker ونشر مواقع Frappe عليها عبر SSH.
 لا تعتمد على أي خدمة خارجية أو SaaS أو rtCamp، وليست منشورة على Marketplace.
 
-> **الحالة الحالية: Phase 9 (النسخ الخارجية، ومركز النسخ، والصيانة، والتحديث الجماعي).** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
+> **الحالة الحالية: الإصدار 1.0.0، كل المراحل.** الإضافة تتصل بالسيرفرات عبر SSH بعد التحقق من مفتاحها، وتعرض Docker حيًّا،
 > وتدير الحاويات والموارد. **كل عملية تغيّر السيرفر** تعرض الأمر والهدف ودرجة الخطورة والأثر، ولا تُنفَّذ إلا بموافقتك الصريحة.
+
+> **دليل المستخدم:** الملف `docs/user-manual.md` في المستودع: كل زر، من التثبيت إلى نشر تطبيقك على الإنتاج، مع أسئلة شائعة.
 
 ## ما يعمل الآن
 
@@ -197,9 +199,18 @@
 - **Update Sites in Bulk…:** موقعًا بعد موقع، وأول فشل يوقف الباقي.
 - التفاصيل في الملف `docs/offsite-backups.md` في المستودع.
 
+### Phase 10: التطوير والنشر
+
+- **New App (GitHub)…:** هيكل تطبيق Frappe، ومستودع جديد على GitHub، وأول push، والإضافة إلى قائمة التطبيقات. يتم بتسجيل دخولك إلى GitHub في VS Code.
+- **Make Dev Site… / Open Dev Site in VS Code / Build Assets:** كود قابل للتعديل على سيرفر التجربة، بنفس الـ commit الذي في الصورة، مع إعادة تحميل عند الحفظ و `developer_mode`.
+- **Clone to Staging…:** نسخة من الإنتاج، والإيميلات والمهام المجدولة معطّلة دائمًا.
+- **Deploy to Staging…:** الـ commit الجديد ثم revision ثم بناء ثم تحديث Staging، بتأكيد واحد.
+- **Promote to Production… / Copy Image to Server…:** نفس الصورة بالضبط إلى الإنتاج، ثم التحديث الآمن موقعًا بعد موقع.
+- التفاصيل في الملف `docs/development.md` في المستودع.
+
 ### الأوامر (`Ctrl+Shift+P` ← `Baron:`)
 
-`Open Backup Center` · `Prepare Backup Server…` · `Show / Enter Backup Key…` · `Offsite Retention…` · `Enable / Disable Offsite Backups…` · `Test Offsite Connection` · `Send Backups Offsite Now` · `Show Offsite Status` · `Restore / Verify / Download / Delete Offsite Backup…` · `Recreate Profile from Offsite Backup…` · `Restore Drill…` · `Clear Cache` · `Maintenance Mode On / Off` · `Scheduler On / Off` · `Check Site` · `Migrate…` · `Install App…` · `Remove App…` · `Update Sites in Bulk…` · `Connect Cloudflare…` · `Disconnect Cloudflare…` · `Open Monitor` · `Show Alerts` · `Site Logs (all services)…` · `Frappe Log Files…` · `New Site…` · `Open Site` · `Set Domain (HTTPS)…` · `Remove Domain…` · `Update Site…` · `Rollback Update…` · `Change Size…` · `Remove Unused Images…` · `Backup Now` · `Schedule Backups…` · `Verify / Download / Upload / Restore Backup` · `Show Site Status` · `Show Site Creation Log` · `Start / Stop / Restart Site` · `Remove Site…` · `Build Image…` · `Show Image / Build Status` · `Show Build Log` · `Cancel Image Build…` · `Clear Build Cache…` · `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
+`New App (GitHub)…` · `Make Dev Site…` · `Open Dev Site in VS Code` · `Build Assets (dev apps)` · `Clone to Staging…` · `Staging Mode On / Off…` · `Deploy to Staging…` · `Promote to Production…` · `Copy Image to Server…` · `Open Backup Center` · `Prepare Backup Server…` · `Show / Enter Backup Key…` · `Offsite Retention…` · `Enable / Disable Offsite Backups…` · `Test Offsite Connection` · `Send Backups Offsite Now` · `Show Offsite Status` · `Restore / Verify / Download / Delete Offsite Backup…` · `Recreate Profile from Offsite Backup…` · `Restore Drill…` · `Clear Cache` · `Maintenance Mode On / Off` · `Scheduler On / Off` · `Check Site` · `Migrate…` · `Install App…` · `Remove App…` · `Update Sites in Bulk…` · `Connect Cloudflare…` · `Disconnect Cloudflare…` · `Open Monitor` · `Show Alerts` · `Site Logs (all services)…` · `Frappe Log Files…` · `New Site…` · `Open Site` · `Set Domain (HTTPS)…` · `Remove Domain…` · `Update Site…` · `Rollback Update…` · `Change Size…` · `Remove Unused Images…` · `Backup Now` · `Schedule Backups…` · `Verify / Download / Upload / Restore Backup` · `Show Site Status` · `Show Site Creation Log` · `Start / Stop / Restart Site` · `Remove Site…` · `Build Image…` · `Show Image / Build Status` · `Show Build Log` · `Cancel Image Build…` · `Clear Build Cache…` · `Add Server` · `Import Servers from SSH Config` · `Edit Server` · `Remove Server` · `Verify Host Key` · `Connect` · `Test Connection` · `Disconnect` · `Run Preflight (read-only)` · `Show Preflight Report` · `Refresh Docker` · `Toggle Live Docker Updates` · `Open Server Terminal…` · `Install Docker…` · `Show Server Jobs` · `Show Audit Log` · `Select Active Server` · `Refresh` · `Open Dashboard` · `Show Logs`
 
 أوامر الحاويات والموارد (Start، Stop، Restart، Logs، Shell، Remove) تظهر في القائمة اليمنى لكل عنصر في الشجرة حسب حالته. أوامر الـ Log (Filter، Stop، Save) تظهر في شريط عنوان مستند الـ Log.
 
@@ -208,6 +219,7 @@
 | المفتاح | الافتراضي | الاستخدام |
 |---|---|---|
 | `baron.localBackupDir` | `~/BaronBackups` | تنزيل النسخ الاحتياطية (Phase 7) |
+| `baron.appsDir` | `~/BaronApps` | أين يُنشئ New App مجلد التطبيق على جهازك (Phase 10) |
 | `baron.monitor.intervalSec` | `30` | تحديث Docker (قسم Containers) أثناء الاتصال |
 | `baron.monitor.dashboardSec` | `10` | تحديث لوحة المراقبة وهي ظاهرة (Phase 8) |
 | `baron.alerts.enabled` | `true` | الفحص كل دقيقة والتنبيهات (Phase 8) |
@@ -317,6 +329,7 @@ npm run test:vm5                # الدومين و HTTPS: على آلة الب�
 npm run test:vm6                # التحديثات: ثلاث صور، تحديث، فشل، Rollback، الحجم، الصور
 npm run test:vm7                # النسخ الاحتياطي: يدوي، مجدول، تنزيل/رفع، تحقق، استعادة
 npm run test:vm8                # المراقبة: اللقطة، التنبيهات (خدمة متوقفة، إعادة تشغيل، قرص ممتلئ)، السجلات
+npm run test:vm10               # نسخ الصورة، و Staging، وموقع التطوير، و Deploy، و Promote (الإنتاج على آلة أخرى)
 npm run test:vm9                # النسخ الخارجية (سيرفر نسخ بلا Docker)، تجربة الاستعادة، الاستعادة من الخارج، الصيانة، التطبيقات
 test/vm/baron-vms.sh destroy    # حذف الآلتين (يطلب تأكيدًا)
 ```

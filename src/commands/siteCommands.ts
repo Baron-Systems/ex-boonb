@@ -100,6 +100,17 @@ async function imagesOf(d: SiteCommandDeps, serverId: string): Promise<Array<{ h
       }
     }
   }
+  // Phase 10: images copied from another server (Copy Image / Promote) have no profile here but are fully usable
+  for (const i of await d.sites.images(serverId).catch(() => [])) {
+    if (out.some((x) => x.hash12 === i.tag) || !/^[0-9a-f]{12}$/.test(i.tag)) {
+      continue;
+    }
+    const st = await d.build.status(serverId, i.tag).catch(() => undefined);
+    if (st?.state === 'done' && st.manifest) {
+      const p = st.manifest.profile;
+      out.push({ hash12: i.tag, label: `${p?.id ?? 'image'} rev ${p?.revision ?? '?'} (copied from another server)`, apps: Object.keys(st.manifest.verify.apps) });
+    }
+  }
   return out;
 }
 

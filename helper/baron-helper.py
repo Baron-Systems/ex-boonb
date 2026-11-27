@@ -30,8 +30,8 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.9.0"
-POLICY_VERSION = 10
+VERSION = "1.10.0"
+POLICY_VERSION = 11
 
 # ---------------------------------------------------------------- paths / test root
 
@@ -1090,10 +1090,13 @@ def _ensure_network(log, allow=(), env=None):
         BUILD_SUBNET, ", ".join(DENIED_NETS), "; allowed configured sources: " + ", ".join("%s:%d" % (i, p) for i, p in allow) if allow else ""))
 
 
-def _scratch_config():
+def _scratch_config(build=None):
     """A fresh, empty, root-only DOCKER_CONFIG for one call or one build: buildx writes state there (e.g. .token_seed),
-    and /etc/baron/docker-config must stay empty. Removed by the caller (_rm) after use."""
-    d = run_dir("dockercfg") + "/" + secrets.token_hex(8)
+    and /etc/baron/docker-config must stay empty. Removed by the caller (_rm) after use. A build's directory is named
+    after it, so the next start of that revision removes what a killed run could not."""
+    d = run_dir("dockercfg") + "/" + ("build-" + build if build else secrets.token_hex(8))
+    if build:
+        _rm(d)
     os.mkdir(d, 0o700)
     return d
 
@@ -1167,7 +1170,7 @@ def v_build_run(cfg, uid, pos, opts, audit):
     signal.signal(signal.SIGTERM, on_term)
     log = _log_open(h)
     keys = []
-    cfgdir = _scratch_config()
+    cfgdir = _scratch_config(h)
     denv = dict(DOCKER_ENV, DOCKER_CONFIG=cfgdir)
     try:
         log.write("Baron image build %s — profile %s rev %s — %s\n" % (h, r["profileId"], r["revision"], _now_iso()))
@@ -1567,8 +1570,9 @@ http {{
   sendfile on; keepalive_timeout 65; server_tokens off;
   # behind the Baron proxy (Phase 5) the original scheme comes from Caddy; directly (SSH tunnel) it is this request's
   map $http_x_forwarded_proto $baron_proto {{ default $http_x_forwarded_proto; "" $scheme; }}
-  upstream backend {{ server backend:8000; }}
-  upstream socketio {{ server websocket:9000; }}
+  # Docker's DNS on every request (cached 10 s): a restarted backend may get another address, and an address resolved
+  # once at start would answer 502 until the frontend restarts
+  resolver 127.0.0.11 valid=10s ipv6=off;
   server {{
     listen 8080;
     server_name _;
@@ -1585,7 +1589,8 @@ http {{
       proxy_set_header X-Frappe-Site-Name {site};
       proxy_set_header Origin $scheme://$http_host;
       proxy_set_header Host $host;
-      proxy_pass http://socketio;
+      set $baron_ws http://websocket:9000;
+      proxy_pass $baron_ws;
     }}
     location / {{
       rewrite ^(.+)/$ $1 permanent;
@@ -1603,7 +1608,8 @@ http {{
       proxy_set_header X-Use-X-Accel-Redirect True;
       proxy_read_timeout 120;
       proxy_redirect off;
-      proxy_pass http://backend;
+      set $baron_backend http://backend:8000;
+      proxy_pass $baron_backend;
     }}
   }}
 }}
@@ -1946,9 +1952,9 @@ def _render_site(doc, redis, mariadb):
     db = ""
     if doc["mode"] == "isolated":
         db = COMPOSE_DB.format(mariadb=mariadb, buffer=t["buffer"], mem_db=t["db"])
-    return COMPOSE.format(template=TEMPLATE_VERSION, site=doc["site"], slug=doc["slug"], mode=doc["mode"], tier=doc["tier"], h=doc["hash12"],
+    return _dev_compose(COMPOSE.format(template=TEMPLATE_VERSION, site=doc["site"], slug=doc["slug"], mode=doc["mode"], tier=doc["tier"], h=doc["hash12"],
                           bench=BENCH, workers=t["workers"], mem_backend=t["backend"], mem_worker=t["worker"], port=doc["port"], redis=redis,
-                          db=db, subnet=doc["subnet"], db_volume="  db: {labels: *labels}\n" if doc["mode"] == "isolated" else "")
+                          db=db, subnet=doc["subnet"], db_volume="  db: {labels: *labels}\n" if doc["mode"] == "isolated" else ""), doc)
 
 
 def v_site_run(cfg, uid, pos, opts, audit):
@@ -2040,6 +2046,12 @@ def v_site_run(cfg, uid, pos, opts, audit):
             time.sleep(3)
         if not ok:
             raise Refused("health", EX_INTERNAL, "the site does not answer /api/method/ping")
+        # Frappe creates a site with its scheduler OFF: without this, queued e-mails, auto-repeat and every scheduled job
+        # never run (found in 1.0.0 testing; sites created before can use "Scheduler On")
+        _set_site(site, step="enable the scheduler")
+        if _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", d + "/compose.yaml", "--project-directory", d, "exec", "-T", "backend",
+                             "python", "-m", "frappe.utils.bench_helper", "frappe", "--site", site, "enable-scheduler"], DOCKER_ENV, 300) != 0:
+            raise Refused("create", EX_INTERNAL, "the site was created but its scheduler could not be enabled")
         _set_site(site, state="ready", step="done", message="", createdIn=round(time.time() - t0), finishedAt=_now_iso())
         log.write("DONE %s in %ss — open it with Open Site (SSH tunnel to 127.0.0.1:%s)\n" % (site, round(time.time() - t0), doc["port"]))
         return 0
@@ -2764,10 +2776,12 @@ def _write_manifest(dest, doc, kind, versions=None):
            "mode": doc["mode"], "helper": VERSION, "files": files}
     # Phase 9: the profile revision the image was built from (repositories, branches, commits — no secrets), so the site
     # can be rebuilt on a NEW server from an offsite backup alone
-    prof = (_read_json(_build_dir(doc["hash12"]) + "/manifest.json") or {}).get("profile") or {}
+    bm = _read_json(_build_dir(doc["hash12"]) + "/manifest.json") or {}
+    prof = bm.get("profile") or {}
     if RE["profile"].fullmatch(str(prof.get("id", ""))) and str(prof.get("revision", "")).isdigit():
         man["profile"] = prof
-        rev = _read_json("%s/%s/rev-%s.json" % (PROFILES_DIR, prof["id"], prof["revision"]))
+        # a copied image (Phase 10) brings its revision in its build manifest when the profile is not saved here
+        rev = _read_json("%s/%s/rev-%s.json" % (PROFILES_DIR, prof["id"], prof["revision"])) or bm.get("profileRevision")
         if isinstance(rev, dict) and rev.get("hash") == prof.get("hash"):
             man["profileRevision"] = rev
     _write_json(dest + "/manifest.json", man, 0o600)
@@ -3226,6 +3240,8 @@ def _restore_run(site, doc, d, log):
                        DOCKER_ENV, 600) != 0:
             raise Refused("compose", EX_INTERNAL, "could not start the site")
         _health(doc)
+        if doc.get("staging"):  # Phase 10: the restored database brought its scheduler setting back — never on a staging copy
+            _staging_apply(site, log)
         _set_site(site, state="ready", step="done", message="restored from %s (previous state kept as %s)" % (bid, os.path.basename(pre)),
                   restoreFrom=None, restoredAt=_now_iso())
         log.write("RESTORED %s from %s in %ss (pre-restore backup %s)\n" % (site, bid, round(time.time() - t0), pre))
@@ -4494,6 +4510,7 @@ def v_site_maint(cfg, uid, pos, opts, audit):
         rc, o, e = _compose(site, ["restart", "backend", "websocket"], 300)
         if rc != 0:
             raise Refused("maint", EX_INTERNAL, "maintenance mode was set but the backend did not restart: " + (o + e).decode("utf-8", "replace").strip()[-200:])
+        _rewrite_nginx(doc)  # sites created before 1.0.0: the current configuration, and the reload resolves the backend again
         _health(_site(site))
     if action.startswith("scheduler-"):
         _set_site(site, schedulerPaused=action == "scheduler-off")
@@ -4607,6 +4624,354 @@ HANDLERS_PHASE9 = {
 }
 
 
+
+# ---------------------------------------------------------------- Phase 10: image transfer, dev sites, staging
+# Promote = the SAME image on another server: `docker save` here, the file travels through the extension (chunks, sha256),
+# `docker load` there only after the archive is checked (one repository tag: baron/frappe:<hash12>, Baron labels).
+IMAGES_DIR = ROOT + "/var/lib/baron/images"
+IMAGE_MAX = 30 * 1024 ** 3
+DEV_DIRNAME = "baron-dev"
+
+RE.update({
+    "ikind": re.compile(r"image|manifest"),
+    "onoff": re.compile(r"on|off"),
+})
+
+VERBS.update({
+    "image-export": ("change", ["hash12"], {}),
+    "image-read": ("read", ["hash12", "ikind"], {}),
+    "image-upload": ("read", ["hash12", "ikind", "chunk"], {}),  # stdin: base64 of the chunk (staging only)
+    "image-import": ("change", ["hash12", "hex64"], {}),
+    "image-export-drop": ("change", ["hash12"], {}),
+    "site-dev": ("change", ["site", "apps"], {}),
+    "site-dev-build": ("change", ["site"], {}),
+    "site-staging": ("change", ["site", "onoff"], {}),
+})
+
+
+def _image_files(h, incoming=False):
+    d = IMAGES_DIR + ("/incoming" if incoming else "")
+    return d, "%s/%s.tar.gz" % (d, h), "%s/%s.json" % (d, h)
+
+
+def v_image_export(cfg, uid, pos, opts, audit):
+    h = pos[0]
+    audit.set(hash12=h)
+    _image_apps(h)  # a Baron image of this template
+    man = _read_json(_build_dir(h) + "/manifest.json")
+    if not isinstance(man, dict) or man.get("image") != "baron/frappe:" + h:
+        raise Refused("not-found", EX_POLICY, "baron/frappe:%s has no build manifest on this server" % h)
+    d, tgz, mj = _image_files(h)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    if _free(d)[0] < max(int(man.get("sizeBytes") or 0), 1024 ** 3) + 2 * 1024 ** 3:
+        raise Refused("resources", EX_POLICY, "not enough free disk to export the image")
+    tmp = tgz + ".tmp"
+    with open(tmp, "wb") as f:
+        save = subprocess.Popen([DOCKER, "image", "save", "baron/frappe:" + h], env=DOCKER_ENV, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
+        gz = subprocess.run(["/bin/gzip", "-1"], stdin=save.stdout, stdout=f, timeout=7200, close_fds=True)
+        save.wait()
+    if save.returncode != 0 or gz.returncode != 0:
+        _rm(tmp)
+        raise Refused("export", EX_INTERNAL, "docker image save failed")
+    os.chmod(tmp, 0o600)
+    os.rename(tmp, tgz)
+    # the profile revision travels with the image: backups on the other server then still carry it (Phase 9 restore on a new server)
+    prof = man.get("profile") or {}
+    rev = man.get("profileRevision") or (_read_json("%s/%s/rev-%s.json" % (PROFILES_DIR, prof.get("id"), prof.get("revision"))) if prof.get("id") else None)
+    _write_json(mj, dict(man, **({"profileRevision": rev} if isinstance(rev, dict) and rev.get("hash") == prof.get("hash") else {})), 0o600)
+    out({"ok": True, "hash12": h, "size": os.path.getsize(tgz), "sha256": _sha256(tgz), "imageId": man.get("imageId")})
+
+
+def v_image_read(cfg, uid, pos, opts, audit):
+    h, kind = pos
+    _, tgz, mj = _image_files(h)
+    path = tgz if kind == "image" else mj
+    if not os.path.isfile(path) or os.path.islink(path):
+        raise Refused("not-found", EX_POLICY, "no exported image %s (Export it first)" % h)
+    import base64
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(3 * 65536), b""):
+            sys.stdout.write(base64.b64encode(chunk).decode() + "\n")
+    sys.stdout.flush()
+    return 0
+
+
+def v_image_upload(cfg, uid, pos, opts, audit):
+    """One chunk (base64 on stdin) of an incoming image or its manifest; chunks in order. Nothing is loaded before image-import."""
+    import base64
+    h, kind, chunk = pos
+    d, tgz, mj = _image_files(h, incoming=True)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    for other in os.listdir(d):  # interrupted transfers are discarded after 24 hours
+        if not other.startswith(h) and time.time() - os.path.getmtime(d + "/" + other) > 24 * 3600:
+            _rm(d + "/" + other)
+    path = tgz if kind == "image" else mj
+    prog = _read_json(path + ".progress") or {}
+    if int(chunk) != prog.get("next", 0):
+        raise Refused("bad-argument", EX_USAGE, "chunk %s out of order (expected %d)" % (chunk, prog.get("next", 0)))
+    if int(chunk) == 0:
+        _rm(path)
+    data = b""
+    while len(data) < 23 * 1024 * 1024:
+        r, _, _ = select.select([0], [], [], 30.0)
+        if not r:
+            break
+        c = os.read(0, 1 << 20)
+        if not c:
+            break
+        data += c
+    try:
+        raw = base64.b64decode(data, validate=False)
+    except ValueError:
+        raise Refused("bad-argument", EX_USAGE, "chunk is not base64")
+    size = (os.path.getsize(path) if os.path.exists(path) else 0) + len(raw)
+    if size > (IMAGE_MAX if kind == "image" else 4 * 1024 * 1024):
+        raise Refused("resources", EX_POLICY, "upload too large")
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600), "ab") as f:
+        f.write(raw)
+    _write_json(path + ".progress", {"next": int(chunk) + 1}, 0o600)
+    out({"ok": True, "chunk": int(chunk), "bytes": len(raw)})
+
+
+def _image_archive_tags(tgz):
+    """RepoTags of a `docker save` archive, read from its manifest.json without extracting anything."""
+    import tarfile
+    try:
+        with tarfile.open(tgz, "r:gz") as t:
+            for m in t:
+                if m.name == "manifest.json" and m.isfile() and m.size < 1 << 20:
+                    return [tag for e in json.loads(t.extractfile(m).read()) for tag in (e.get("RepoTags") or [])]
+    except (tarfile.TarError, OSError, ValueError, EOFError):
+        return None
+    return None
+
+
+def v_image_import(cfg, uid, pos, opts, audit):
+    h, sha = pos
+    audit.set(hash12=h)
+    d, tgz, mj = _image_files(h, incoming=True)
+    try:
+        if not os.path.isfile(tgz) or not os.path.isfile(mj):
+            raise Refused("not-found", EX_POLICY, "no uploaded image %s" % h)
+        if _sha256(tgz) != sha:
+            raise Refused("upload", EX_POLICY, "the uploaded image does not match its checksum")
+        man = _read_json(mj)
+        if not isinstance(man, dict) or man.get("image") != "baron/frappe:" + h or not str((man.get("profile") or {}).get("hash", "")).startswith(h):
+            raise Refused("upload", EX_POLICY, "the image manifest does not describe baron/frappe:" + h)
+        tags = _image_archive_tags(tgz)
+        if tags != ["baron/frappe:" + h]:
+            raise Refused("upload", EX_POLICY, "the archive must contain exactly baron/frappe:%s (found %s)" % (h, tags))
+        if _free(ROOT + "/var/lib/docker" if not ROOT else d)[0] < 3 * os.path.getsize(tgz) + 2 * 1024 ** 3:
+            raise Refused("resources", EX_POLICY, "not enough free disk to load the image")
+        with open(tgz, "rb") as f:
+            gz = subprocess.Popen(["/bin/gzip", "-dc"], stdin=f, stdout=subprocess.PIPE, close_fds=True)
+            p = subprocess.run([DOCKER, "image", "load", "-q"], stdin=gz.stdout, env=DOCKER_ENV, capture_output=True, timeout=7200, close_fds=True)
+            gz.wait()
+        if p.returncode != 0 or gz.returncode != 0:
+            raise Refused("import", EX_INTERNAL, "docker image load failed: " + (p.stdout + p.stderr).decode("utf-8", "replace").strip()[-200:])
+        apps = _image_apps(h)  # labels: Baron image, this hash, this template
+        rc, o, _ = docker(["image", "inspect", "--format", "{{.Id}}", "baron/frappe:" + h], READ_TIMEOUT)
+        if man.get("imageId") and o.decode().strip() != man["imageId"]:
+            docker(["image", "rm", "baron/frappe:" + h], CHANGE_TIMEOUT)
+            raise Refused("import", EX_POLICY, "the loaded image id differs from the manifest; it was removed again")
+        bd = _build_dir(h)
+        os.makedirs(bd, mode=0o755, exist_ok=True)
+        _write_json(bd + "/manifest.json", dict(man, transferredAt=_now_iso()), 0o644)
+        if (_status(h) or {}).get("state") != "done":
+            _write_json(bd + "/status.json", {"hash12": h, "hash": man["profile"]["hash"], "profile": man["profile"].get("id"), "rev": man["profile"].get("revision"),
+                                             "state": "done", "step": "done", "transferred": True, "finishedAt": _now_iso()}, 0o644)
+        out({"ok": True, "hash12": h, "image": "baron/frappe:" + h, "apps": apps})
+    finally:
+        for f in (tgz, mj, tgz + ".progress", mj + ".progress"):
+            try:
+                os.unlink(f)
+            except OSError:
+                pass
+
+
+def v_image_export_drop(cfg, uid, pos, opts, audit):
+    _, tgz, mj = _image_files(pos[0])
+    for f in (tgz, mj):
+        try:
+            os.unlink(f)
+        except OSError:
+            pass
+    out({"ok": True, "hash12": pos[0], "dropped": True})
+
+
+# ---- dev sites
+
+def _dev_home(cfg):
+    if ROOT:
+        return ROOT + "/home/" + cfg["user"]
+    import pwd
+    return pwd.getpwnam(cfg["user"]).pw_dir
+
+
+def _https_repo(url):
+    """Push URL for VS Code's GitHub sign-in: git@github.com:o/r(.git) → https://github.com/o/r.git."""
+    m = re.fullmatch(r"(?:ssh://)?git@github\.com[:/]([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+?)(?:\.git)?", url or "")
+    return "https://github.com/%s/%s.git" % m.groups() if m else url
+
+
+def _dev_repos(doc):
+    """App → (repository URL, branch) from the profile revision the site's image was built from."""
+    prof = (_read_json(_build_dir(doc["hash12"]) + "/manifest.json") or {}).get("profile") or {}
+    rev = _read_json("%s/%s/rev-%s.json" % (PROFILES_DIR, prof.get("id"), prof.get("revision"))) if prof.get("id") else None
+    if not isinstance(rev, dict):
+        return {}
+    repos = {"frappe": (rev.get("framework") or {}).get("repoUrl"), **{a.get("name"): a.get("repoUrl") for a in rev.get("apps") or []}}
+    branches = {"frappe": (rev.get("framework") or {}).get("branch"), **{a.get("name"): a.get("branch") for a in rev.get("apps") or []}}
+    return {k: (v, branches.get(k)) for k, v in repos.items() if k and v}
+
+
+def _dev_compose(text, doc):
+    """Dev sites: the apps' working copies replace the image's apps/<app> in every Frappe container (frontend read-only for
+    the assets), and gunicorn reloads on Python changes instead of preloading."""
+    dev = doc.get("dev") or {}
+    if not dev.get("apps"):
+        return text
+    mounts = "".join("    - %s/%s:%s/apps/%s\n" % (dev["dir"], a, BENCH, a) for a in dev["apps"])
+    ro = "".join("      - %s/%s:%s/apps/%s:ro\n" % (dev["dir"], a, BENCH, a) for a in dev["apps"])
+    text = text.replace("    - logs:%s/logs\n" % BENCH, "    - logs:%s/logs\n%s" % (BENCH, mounts), 1)
+    text = text.replace("      - ./nginx.conf:/etc/baron/nginx.conf:ro\n", "      - ./nginx.conf:/etc/baron/nginx.conf:ro\n" + ro, 1)
+    return text.replace('"--preload", "frappe.app:application"', '"--reload", "frappe.app:application"', 1)
+
+
+def v_site_dev(cfg, uid, pos, opts, audit):
+    """Turn a ready site on a TEST server into a dev site: each chosen app is copied out of the image (with its git history,
+    at the image's exact commit) to ~<ssh user>/baron-dev/<site>/<app>, owned by the SSH user (Remote-SSH, git) and
+    writable by the containers (uid 1000, ACL); developer_mode on."""
+    site, apps_arg = pos
+    audit.set(site=site, apps=apps_arg)
+    if apps_arg == "none":
+        raise Refused("bad-argument", EX_USAGE, "choose at least one application")
+    with _Lock(SITES_ROOT + "/.lock"):
+        doc = _site_ready(site)
+        if doc.get("state") != "ready" or _is_drill(site):
+            raise Refused("policy", EX_POLICY, "the site is %s" % doc.get("state"))
+        if doc.get("dev"):
+            raise Refused("policy", EX_POLICY, "%s is already a dev site (%s)" % (site, ", ".join(doc["dev"]["apps"])))
+        apps = apps_arg.split(",")
+        image_apps = _image_apps(doc["hash12"])
+        for a in apps:
+            if a not in image_apps or a not in ["frappe"] + list(doc.get("apps") or []):
+                raise Refused("policy", EX_POLICY, "%s is not installed on %s" % (a, site))
+        repos = _dev_repos(doc)
+        uid_, gid_ = cfg["uid"], int(cfg.get("gid", cfg["uid"]))
+        if uid_ != 1000 and not ROOT and not shutil.which("setfacl"):
+            raise Refused("missing", EX_POLICY, "setfacl is needed so the containers can write the working copies (sudo apt install acl)")
+        base = "%s/%s/%s" % (_dev_home(cfg), DEV_DIRNAME, doc["slug"])
+        if os.path.exists(base):
+            raise Refused("policy", EX_POLICY, "%s already exists (a previous dev copy?): move it away first" % base)
+        os.makedirs(base, mode=0o755)
+        for p in (os.path.dirname(base), base):
+            if not ROOT:
+                os.chown(p, uid_, gid_)
+        log = os.fdopen(os.open(_site_dir(site) + "/dev.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o640), "a", buffering=1)
+        try:
+            for a in apps:
+                tar = subprocess.Popen([DOCKER, "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
+                                        "--entrypoint", "tar", "baron/frappe:" + doc["hash12"], "-C", BENCH + "/apps", "-cf", "-", a],
+                                       env=DOCKER_ENV, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
+                x = subprocess.run(["/bin/tar", "-x", "-C", base, "--no-same-owner"], stdin=tar.stdout, capture_output=True, timeout=1800, close_fds=True)
+                tar.wait()
+                if tar.returncode != 0 or x.returncode != 0 or not os.path.isdir("%s/%s" % (base, a)):
+                    raise Refused("dev", EX_INTERNAL, "could not copy %s out of the image" % a)
+                dest = "%s/%s" % (base, a)
+                url, branch = repos.get(a, (None, None))
+                if os.path.isdir(dest + "/.git") and url:
+                    genv = {"PATH": "/usr/bin:/bin", "HOME": base, "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
+                    for argv in (["remote", "add", "origin", _https_repo(url)], ["checkout", "-q", "-B", branch or "main"]):
+                        _run_logged(log, [GIT, "-C", dest] + argv, genv, 120)
+                if not ROOT:
+                    subprocess.run(["/bin/chown", "-R", "%d:%d" % (uid_, gid_), dest], capture_output=True, timeout=600, close_fds=True)
+                    if uid_ != 1000:
+                        subprocess.run(["setfacl", "-R", "-m", "u:1000:rwX,d:u:1000:rwX,d:u:%d:rwX" % uid_, dest], capture_output=True, timeout=600, close_fds=True)
+                log.write("dev copy of %s → %s (%s)\n" % (a, dest, _https_repo(url) if url else "no repository known"))
+            doc = _set_site(site, dev={"apps": apps, "dir": base, "since": _now_iso(), "repos": {a: _https_repo(repos.get(a, (None,))[0]) for a in apps if repos.get(a)}})
+            with open(_site_dir(site) + "/compose.yaml", "w") as f:
+                f.write(_render_for(doc, doc["hash12"]))
+            if _run_logged(log, [DOCKER, "compose", "-p", doc["project"], "-f", _site_dir(site) + "/compose.yaml", "--project-directory", _site_dir(site),
+                                 "up", "-d", "--remove-orphans"], DOCKER_ENV, 600) != 0:
+                raise Refused("compose", EX_INTERNAL, "could not restart the site with the working copies")
+            _rewrite_nginx(doc)
+            _health(doc)
+            for args in (["set-config", "developer_mode", "1"], ["clear-cache"]):
+                rc, o, e = _frappe(site, args)
+                if rc != 0:
+                    raise Refused("dev", EX_INTERNAL, "%s failed: %s" % (" ".join(args), (o + e).decode("utf-8", "replace").strip()[-200:]))
+        except Refused:
+            _set_site(site, dev=None)
+            with open(_site_dir(site) + "/compose.yaml", "w") as f:
+                f.write(_render_for(dict(doc, dev=None), doc["hash12"]))
+            _compose(site, ["up", "-d", "--remove-orphans"], 600)
+            raise
+        finally:
+            log.close()
+    out({"ok": True, "site": site, "dir": base, "apps": apps, "repos": (_site(site) or {}).get("dev", {}).get("repos", {})})
+
+
+def v_site_dev_build(cfg, uid, pos, opts, audit):
+    site = pos[0]
+    doc = _site_ready(site)
+    if not doc.get("dev"):
+        raise Refused("policy", EX_POLICY, "%s is not a dev site" % site)
+    _running_backend(site)
+    text = ""
+    for a in doc["dev"]["apps"]:
+        rc, o, e = _compose(site, ["exec", "-T", "backend", "python", "-m", "frappe.utils.bench_helper", "frappe", "build", "--app", a], 1800)
+        text += (o + e).decode("utf-8", "replace")
+        if rc != 0:
+            raise Refused("build", EX_INTERNAL, "building the assets of %s failed: %s" % (a, text.strip()[-300:]))
+    _frappe(site, ["clear-cache"])
+    _compose(site, ["restart", "frontend"], 120)
+    out({"ok": True, "site": site, "apps": doc["dev"]["apps"], "output": text.strip()[-1500:]})
+
+
+# ---- staging
+
+STAGING_CMDS = [["set-config", "mute_emails", "1"], ["disable-scheduler"]]
+
+
+def _staging_apply(site, log=None):
+    for args in STAGING_CMDS:
+        rc, o, e = _frappe(site, args)
+        if log:
+            log.write("staging: %s → rc %d\n" % (" ".join(args), rc))
+        if rc != 0:
+            raise Refused("staging", EX_INTERNAL, "%s failed: %s" % (" ".join(args), (o + e).decode("utf-8", "replace").strip()[-200:]))
+
+
+def v_site_staging(cfg, uid, pos, opts, audit):
+    """A staging copy never e-mails customers and runs no scheduled jobs; re-applied after every restore into it."""
+    site, mode = pos
+    audit.set(site=site, mode=mode)
+    doc = _site_ready(site)
+    if doc.get("state") != "ready":
+        raise Refused("policy", EX_POLICY, "the site is %s" % doc.get("state"))
+    _running_backend(site)
+    if mode == "on":
+        _staging_apply(site)
+        _set_site(site, staging={"since": _now_iso()}, schedulerPaused=True)
+    else:
+        for args in (["set-config", "mute_emails", "0"], ["enable-scheduler"]):
+            _frappe(site, args)
+        _set_site(site, staging=None, schedulerPaused=False)
+    out({"ok": True, "site": site, "staging": mode == "on"})
+
+
+HANDLERS_PHASE10 = {
+    "image-export": v_image_export,
+    "image-read": v_image_read,
+    "image-upload": v_image_upload,
+    "image-import": v_image_import,
+    "image-export-drop": v_image_export_drop,
+    "site-dev": v_site_dev,
+    "site-dev-build": v_site_dev_build,
+    "site-staging": v_site_staging,
+}
+
 HANDLERS = {
     "version": v_version,
     "docker-info": v_docker_info,
@@ -4663,6 +5028,7 @@ HANDLERS = {
     "site-tunnel": v_site_tunnel,
 }
 HANDLERS.update(HANDLERS_PHASE9)
+HANDLERS.update(HANDLERS_PHASE10)
 
 
 def main(argv):

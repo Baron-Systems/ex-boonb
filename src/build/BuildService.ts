@@ -5,6 +5,7 @@ import { Logger } from '../core/logger';
 import type { HelperService } from '../helper/HelperService';
 import { helperReply } from '../helper/protocol';
 import { OP_H_BUILD_CANCEL, OP_H_BUILD_LOG, OP_H_BUILD_START, OP_H_BUILD_STATUS, OP_H_BUILDER_PRUNE } from '../ops/catalog';
+import type { Approval } from '../ops/approval';
 import { SafetyGate } from '../ops/safety';
 import { ProfileRevision } from '../profiles/model';
 import { ConnectionManager } from '../transport/ConnectionManager';
@@ -123,11 +124,12 @@ export class BuildService {
   }
 
   /** Ask (SafetyGate) and start. Returns the helper's answer: started | exists. */
-  async start(serverId: string, rev: ProfileRevision, s: BuildSources): Promise<{ hash12: string; state: 'started' | 'exists' }> {
+  /** `planned`: an approval from a plan the user already confirmed (Phase 10 Deploy) — no second confirmation. */
+  async start(serverId: string, rev: ProfileRevision, s: BuildSources, planned?: Approval): Promise<{ hash12: string; state: 'started' | 'exists' }> {
     const server = this.store.require(serverId);
     await this.helper.assertCanManage(serverId);
     const args = buildArgs(rev, s);
-    const approval = await this.gate.request({
+    const approval = planned ?? await this.gate.request({
       server,
       op: OP_H_BUILD_START,
       args,

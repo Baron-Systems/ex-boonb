@@ -145,7 +145,9 @@ export class HelperService {
     const code = r.code ?? -1;
     if ([64, 65, 69, 75].includes(code) || (code === 70 && helperReply(r.stdout)?.ok === false)) {
       const reply = helperReply(r.stdout);
-      throw new BaronError(code === 65 ? 'Validation' : 'Remote', `baron-helper: ${reply?.message ?? HELPER_EXIT[code]} (${reply?.code ?? code}). Nothing was executed.`);
+      // 64/65/69/75 are refusals before anything ran; 70 can come from a step that failed part-way
+      const tail = code === 70 ? '' : ' Nothing was executed.';
+      throw new BaronError(code === 65 ? 'Validation' : 'Remote', `baron-helper: ${reply?.message ?? HELPER_EXIT[code]} (${reply?.code ?? code}).${tail}`);
     }
   }
 

@@ -271,7 +271,7 @@ async function http(base: string, p: string, init: RequestInit = {}, jar: string
   test('6 Remove: backup first, data kept; then delete data; Economy database and user dropped', async () => {
     api.setPrompter(new ScriptedPrompter([{ pick: 'keep' }, true, ISO]));
     const r1 = (await vscode.commands.executeCommand('baron.sites.remove', { serverId: sid, site: ISO })) as { backup: string; deleted: boolean };
-    assert.match(r1.backup, /^\/var\/lib\/baron\/backups\/iso-example-com\/\d{8}-\d{6}$/);
+    assert.match(r1.backup, /^\/var\/lib\/baron\/backups\/iso-example-com\/\d{8}-\d{6}-pre-remove$/);
     const files1 = root(`ls ${r1.backup}; docker ps -a --filter label=com.baronsystems.site=${ISO} -q | wc -l; docker volume ls -q --filter label=com.baronsystems.site=${ISO} | wc -l`);
     assert.match(files1, /-database\.sql\.gz/);
     assert.match(files1, /-files\.tar/);

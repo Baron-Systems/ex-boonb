@@ -1,0 +1,13 @@
+setup: framework Baron-Systems/frappe version-16+ pinned to HEAD~1 37ca3ecb61c0; image c4907ad7fd28 on VM Build
+
+1 copy c4907ad7fd28: 651 MiB, id sha256:476a6ac7dbea on both
+
+2 shop.example.com on VM Docker: ToDos 1
+
+3 staging staging.shop.example.com: ToDos 1; mute_emails 1; scheduler off
+
+4 dev: /home/baron/baron-dev/dev-example-com/frappe (baron, https://github.com/Baron-Systems/frappe, version-16+, 37ca3ecb61c0); probe answered {"message":"dev-ok"} after a save; container + SSH user both write; vscode-remote://ssh-remote+baron%40192.168.122.15/home/baron/baron-dev/dev-example-com
+
+5 deploy: frappe 37ca3ecb61c0 → c0d0425d8719; image 5ef36078d82f; staging.shop.example.com updated, scheduler still off
+
+6 promote 5ef36078d82f: id sha256:39f9ee1cab71 on both; shop.example.com updated (ToDos 1, scheduler on)

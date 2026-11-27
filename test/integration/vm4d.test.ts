@@ -437,7 +437,7 @@ async function until<T>(f: () => Promise<T | undefined | false>, ms: number, wha
       'docker ps -aq --filter ancestor=busybox:1.37 | wc -l',
     ].join('; '));
     root('docker image rm busybox:1.37 >/dev/null 2>&1; true');
-    assert.deepEqual(left.trim().split('\n'), ['0', '0', '0', '0', '0', '0'], left);
+    assert.deepEqual(left.trim().split('\n'), ['0', '0', '0', '0', '0', '0'], `${left}\n${root('find / -xdev -name "key-*" -path "*baron*" 2>/dev/null | head; true')}`);
     notes.push(`10 audit build verbs: ${[...verbs].join(', ')} (${audit.length} records); leftovers: units/temp/keys/dockercfg/docker-config/test containers = ${left.trim().split('\n').join('/')}`);
   });
 });

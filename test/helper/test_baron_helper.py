@@ -380,6 +380,11 @@ class TestBuild(Base):
     def test_build_from_a_saved_profile_renders_the_template_fetches_pinned_sources_and_writes_a_manifest(self):
         r = self.profile()
         h = r["hash"][:12]
+        stale = os.path.join(self.h.root, "run/baron-helper/dockercfg/build-" + h)
+        os.makedirs(stale, 0o700)  # left by a killed run of this revision
+        os.chmod(os.path.dirname(stale), 0o700)
+        os.chmod(os.path.dirname(os.path.dirname(stale)), 0o700)
+        open(os.path.join(stale, ".token_seed"), "w").close()
         rc, out, err = self.build()
         self.assertEqual(rc, 0, out + err)
         st = self.status(h)
@@ -681,6 +686,7 @@ class TestSites(TestBuild):
         self.assertIn("proxy_set_header X-Frappe-Site-Name erp.example.com;", open(os.path.join(d, "nginx.conf")).read())
         f = self.fake()
         proj = f["compose"]["baron-erp-example-com"]
+        self.assertIn(["enable-scheduler"], proj.get("frappe", []), "Frappe creates sites with the scheduler off; Baron turns it on")
         self.assertEqual(proj["setup"]["admin"], ADMIN)
         self.assertEqual(proj["setup"]["apps"], ["erpnext"])
         self.assertNotIn("dbRoot", proj["setup"], "no MariaDB root password where application code runs")
@@ -1768,8 +1774,98 @@ class TestMaintenance(TestBackups):
         self.assertTrue(os.path.isdir(self.bdir(bid)), "the real site's backup is untouched")
 
 
+class TestPhase10(TestBackups):
+    """Phase 10: the same image on another server (export → chunks → import), dev sites, staging copies."""
+
+    def setUp(self):
+        super().setUp()
+        self.t = HelperEnv()
+        st = json.load(open(self.t.state))
+        st["templateVersion"] = "baron-builder/2"
+        json.dump(st, open(self.t.state, "w"))
+
+    def tearDown(self):
+        self.t.close()
+        super().tearDown()
+
+    def transfer(self, h, sha=None):
+        import base64
+        rc, out, err = self.h.run("image-export", h, timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        exp = json.loads(out)
+        for kind in ("manifest", "image"):
+            rc, out, _ = self.h.run("image-read", h, kind)
+            self.assertEqual(rc, 0, out)
+            raw = b"".join(base64.b64decode(l) for l in out.splitlines() if l)
+            for i in range(0, max(len(raw), 1), 1000):
+                rc, o, _ = self.t.run("image-upload", h, kind, str(i // 1000), stdin=base64.b64encode(raw[i:i + 1000]))
+                self.assertEqual(rc, 0, o)
+        return exp, self.t.run("image-import", h, sha or exp["sha256"], timeout=120)
+
+    def test_the_same_image_moves_to_another_server_only_after_its_checks(self):
+        h1, _ = self.ready_site()
+        exp, (rc, out, err) = self.transfer(h1)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(json.loads(out)["image"], "baron/frappe:" + h1)
+        st = json.loads(self.t.run("build-status", h1)[1])
+        self.assertEqual((st["state"], st["manifest"]["image"]), ("done", "baron/frappe:" + h1), "the target knows the image like a local build")
+        bm = json.load(open(os.path.join(self.t.root, "var/lib/baron/build", h1, "manifest.json")))
+        self.assertEqual(bm["profileRevision"]["hash"][:12], h1, "the profile revision travels with the image (backups there can be rebuilt elsewhere)")
+        self.assertEqual(json.load(open(self.t.state))["loaded"], ["baron/frappe:" + h1])
+        self.assertFalse(os.listdir(os.path.join(self.t.root, "var/lib/baron/images/incoming")), "staging files removed")
+        self.assertEqual(self.h.run("image-export-drop", h1)[0], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.h.root, "var/lib/baron/images", h1 + ".tar.gz")))
+        # a wrong checksum, or an archive that would also tag another image, is never loaded
+        _, (rc, out, _) = self.transfer(h1, sha="0" * 64)
+        self.assertEqual(rc, 65, out)
+        self.assertIn("checksum", out)
+        self.set_fake(saveTags=["baron/frappe:" + h1, "ubuntu:latest"])
+        _, (rc, out, _) = self.transfer(h1)
+        self.assertEqual(rc, 65, out)
+        self.assertIn("exactly baron/frappe:", out)
+        self.assertEqual(json.load(open(self.t.state))["loaded"], ["baron/frappe:" + h1])
+        self.assertEqual(self.t.run("image-upload", h1, "image", "5", stdin=b"AAAA")[0], 64, "chunks in order")
+
+    def test_dev_site_working_copies_mounted_reload_and_developer_mode(self):
+        self.ready_site()
+        self.assertEqual(self.h.run("site-dev", "erp.example.com", "private_app")[0], 65, "not installed on the site")
+        rc, out, err = self.h.run("site-dev", "erp.example.com", "erpnext", timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        r = json.loads(out)
+        self.assertTrue(r["dir"].endswith("/home/baron/baron-dev/erp-example-com"))
+        self.assertTrue(os.path.isfile(os.path.join(r["dir"], "erpnext/erpnext/__init__.py")))
+        compose = open(os.path.join(self.site_dir("erp.example.com"), "compose.yaml")).read()
+        self.assertIn("    - %s/erpnext:/home/frappe/frappe-bench/apps/erpnext\n" % r["dir"], compose)
+        self.assertIn("      - %s/erpnext:/home/frappe/frappe-bench/apps/erpnext:ro\n" % r["dir"], compose)
+        self.assertIn('"--reload", "frappe.app:application"', compose)
+        self.assertNotIn('"--preload"', compose)
+        self.assertIn(["set-config", "developer_mode", "1"], self.frappe_calls())
+        self.assertEqual(self.h.run("site-dev", "erp.example.com", "erpnext")[0], 65, "already a dev site")
+        self.assertEqual(self.h.run("site-resize", "erp.example.com", "medium", timeout=120)[0], 0)
+        self.assertIn("/apps/erpnext\n", open(os.path.join(self.site_dir("erp.example.com"), "compose.yaml")).read(), "re-rendering keeps the working copies")
+        rc, out, err = self.h.run("site-dev-build", "erp.example.com", timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue(any(c[-3:] == ["build", "--app", "erpnext"] for c in self.fake()["compose"]["baron-erp-example-com"]["calls"]))
+
+    def test_staging_never_mails_and_stays_so_after_a_restore(self):
+        self.ready_site(files=True)
+        rc, out, err = self.h.run("site-staging", "erp.example.com", "on", timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.frappe_calls()[-2:], [["set-config", "mute_emails", "1"], ["disable-scheduler"]])
+        self.assertTrue(json.loads(self.h.run("site-status", "erp.example.com")[1])["staging"])
+        self.assertEqual(self.h.run("backup-now", "erp.example.com", timeout=120)[0], 0)
+        n = len(self.frappe_calls())
+        self.assertEqual(self.h.run("site-restore", "erp.example.com", self.backups()[0]["id"], timeout=120)[0], 0)
+        self.assertEqual(self.frappe_calls()[n:][-2:], [["set-config", "mute_emails", "1"], ["disable-scheduler"]], "re-applied after the restore")
+        self.assertEqual(self.h.run("site-staging", "erp.example.com", "off", timeout=120)[0], 0)
+        self.assertEqual(self.frappe_calls()[-1], ["enable-scheduler"])
+
+    def frappe_calls(self):
+        return self.fake()["compose"]["baron-erp-example-com"].get("frappe", [])
+
+
 # The Phase 9 classes reuse the fixtures of their parents but must not run the parents' tests again.
-for _cls in (TestOffsite, TestMaintenance):
+for _cls in (TestOffsite, TestMaintenance, TestPhase10):
     for _name in dir(_cls):
         if _name.startswith("test_") and _name not in _cls.__dict__:
             setattr(_cls, _name, None)
