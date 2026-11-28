@@ -693,11 +693,11 @@ export const OP_H_SITE_LOGS = hop({
   ),
 });
 /** The Frappe log files of a site (bench logs volume + sites/<site>/logs), listed as JSON. */
-export const OP_H_SITE_APPLOGS = hop({ id: 'helper.site-applogs', title: 'List Frappe log files', risk: 'read', params: [P.siteName], timeoutMs: 60_000, display: hdisplay('site-applog'), helper: H('site-applog') });
+export const OP_H_SITE_APPLOGS = hop({ id: 'helper.site-applogs', title: 'List Framework log files', risk: 'read', params: [P.siteName], timeoutMs: 60_000, display: hdisplay('site-applog'), helper: H('site-applog') });
 /** The last lines of one Frappe log file (read without following links; at most the last 4 MiB). */
 export const OP_H_SITE_APPLOG = hop({
   id: 'helper.site-applog',
-  title: 'Frappe log file',
+  title: 'Framework log file',
   risk: 'read',
   params: [P.siteName, P.appLogFile, P.logLines],
   timeoutMs: 120_000,

@@ -119,19 +119,19 @@ export async function siteLogs(d: MonitorCommandDeps, arg: unknown): Promise<str
 
 export async function frappeLogs(d: MonitorCommandDeps, arg: unknown): Promise<string> {
   const a = args(arg);
-  const serverId = await serverOf(d, a, 'Frappe Logs — server');
+  const serverId = await serverOf(d, a, 'Framework Logs — server');
   const server = d.servers.require(serverId);
-  const site = await siteOf(d, serverId, a, 'Frappe Logs — site');
+  const site = await siteOf(d, serverId, a, 'Framework Logs — site');
   let file = a.file;
   if (!file) {
     const files = await d.sites.appLogFiles(serverId, site);
     if (!files.length) {
-      throw new BaronError('NotFound', `${site} has no Frappe log files yet.`);
+      throw new BaronError('NotFound', `${site} has no Framework log files yet.`);
     }
     file = required(
       await d.prompter().pick(
         files.map((f) => ({ label: f.file, description: `${(f.size / 1024).toFixed(0)} KiB · ${new Date(f.modified).toLocaleString()}`, value: f.file })),
-        { title: `Frappe Logs — ${site}` },
+        { title: `Framework Logs — ${site}` },
       ),
     );
   }

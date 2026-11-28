@@ -521,7 +521,7 @@ BARON
 ### 14.3 السجلات
 
 - **Site Logs (all services)…:** سجلات كل خدمات الموقع أو واحدة، آخر مدة أو متابعة حية.
-- **Frappe Log Files…:** ملفات سجل Frappe (`frappe.log` و `web.error.log` …).
+- **Framework Log Files…:** ملفات سجل Frappe (`frappe.log` و `web.error.log` …).
 - **Container Logs:** سجل حاوية واحدة.
 
 **أوامر داخل السجل المفتوح:**
@@ -899,7 +899,7 @@ Add Server · Import Servers from SSH Config · Refresh · Open Dashboard · Ope
 
 | المجموعة | الأزرار |
 |---|---|
-| عام | Open Site · Show Site Status · Show Site Creation Log · Site Logs · Frappe Log Files |
+| عام | Open Site · Show Site Status · Show Site Creation Log · Site Logs · Framework Log Files |
 | التشغيل | Start · Stop · Restart |
 | الدومين | Set Domain (HTTPS) · Remove Domain |
 | التحديث | Update Site · Rollback Update · Change Size |

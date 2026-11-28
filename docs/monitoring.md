@@ -46,7 +46,7 @@ Every connected server whose Baron Helper is verified is checked **once a minute
 | Command (right-click a site) | What it shows |
 |---|---|
 | **Site Logs (all services)…** | `docker compose logs` of the site: all services or one, last 1000 lines, last hour / 24 h (up to 20000 lines), or **follow live** |
-| **Frappe Log Files…** | The site's Frappe log files: the bench `logs` volume (`bench/…`) and `sites/<site>/logs` (`site/…`); the last 2000 lines (at most the last 4 MiB of the file) |
+| **Framework Log Files…** | The site's Frappe log files: the bench `logs` volume (`bench/…`) and `sites/<site>/logs` (`site/…`); the last 2000 lines (at most the last 4 MiB of the file) |
 
 - Logs open as read-only documents: search with `Ctrl+F`, and Filter / Stop / Save from the editor title bar.
 - Secrets are masked as in every Baron log.

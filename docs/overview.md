@@ -318,7 +318,7 @@
 
 **السجلات:**
 - **Site Logs (all services)…:** كل خدمات الموقع أو واحدة، بمدة، أو متابعة حية.
-- **Frappe Log Files…:** ملفات سجل Frappe من الـ volume، دون اتباع أي رابط.
+- **Framework Log Files…:** ملفات سجل Frappe من الـ volume، دون اتباع أي رابط.
 
 التفاصيل في `docs/monitoring.md`.
 

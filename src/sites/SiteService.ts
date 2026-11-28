@@ -478,7 +478,7 @@ export class SiteService {
     const r = await this.connections.run(serverId, OP_H_SITE_APPLOGS, [site]);
     const reply = helperReply(r.stdout) as { ok: boolean; message?: string; files?: Array<{ file: string; size: number; modified: string }> } | undefined;
     if (!reply?.ok) {
-      throw new BaronError('Remote', `Frappe logs unavailable: ${reply?.message ?? `exit ${r.code}`}`);
+      throw new BaronError('Remote', `Framework logs unavailable: ${reply?.message ?? `exit ${r.code}`}`);
     }
     return reply.files ?? [];
   }

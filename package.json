@@ -558,7 +558,7 @@
       },
       {
         "command": "baron.sites.frappeLogs",
-        "title": "Frappe Log Files…",
+        "title": "Framework Log Files…",
         "category": "Baron",
         "icon": "$(file-text)"
       },
