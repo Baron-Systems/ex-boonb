@@ -4,7 +4,7 @@ import { DEFAULT_SOURCES, readSources } from '../../src/core/config/sources';
 import { BaronError } from '../../src/core/errors';
 import { HELPER_SOURCE } from '../../src/helper/helperSource.generated';
 import { CATALOG, checkArgs, helperArgv, OP_H_BUILD_CANCEL, OP_H_BUILD_LOG, OP_H_BUILD_START, OP_H_BUILD_STATUS, OP_H_BUILDER_PRUNE } from '../../src/ops/catalog';
-import { ProfileRevision } from '../../src/profiles/model';
+import { BUILDER_VERSION, ProfileRevision } from '../../src/profiles/model';
 import { remoteCommand } from '../../src/transport/ConnectionManager';
 
 const HASH = 'ab12cd34ef56'.padEnd(64, '0');
@@ -33,7 +33,11 @@ const REV = {
 } as unknown as ProfileRevision;
 
 /** The Dockerfile template embedded in the helper (rendered on the server only). */
-const TEMPLATE = /^TEMPLATE = r'''([\s\S]*?)'''$/m.exec(HELPER_SOURCE)![1];
+const grab = (name: string) => new RegExp(`^${name} = r'''([\\s\\S]*?)'''$`, 'm').exec(HELPER_SOURCE)![1];
+const TEMPLATE_V2 = grab('TEMPLATE_V2');
+const APP_LAYER = grab('APP_LAYER');
+/** baron-builder/3 (1.11.0): per-application layers (APP_LAYER, rendered once per app). */
+const TEMPLATE_V3 = grab('TEMPLATE_V3').replace('{app_layers}', APP_LAYER);
 
 suite('4d: build operations, arguments and template', () => {
   test('five build operations are catalogued with the helper verbs and the right risk', () => {
@@ -89,6 +93,7 @@ suite('4d: build operations, arguments and template', () => {
   });
 
   test('the Dockerfile template: no secrets, no ssh mounts, no bench CLI, no wkhtmltopdf; tini, non-root, Chromium, Arabic fonts', () => {
+  for (const TEMPLATE of [TEMPLATE_V2, TEMPLATE_V3]) {
     assert.doesNotMatch(TEMPLATE, /--mount=type=(ssh|secret)|SSH_AUTH_SOCK|GIT_SSH|id_rsa|id_ed25519|deploy|TOKEN|PASSWORD/i);
     assert.doesNotMatch(TEMPLATE, /^\s*(RUN|CMD).*\bbench (init|get-app|build|setup)\b/m, 'no bench CLI');
     assert.doesNotMatch(TEMPLATE, /wkhtmltopdf/);
@@ -101,6 +106,25 @@ suite('4d: build operations, arguments and template', () => {
     assert.match(TEMPLATE, /FROM \{base\}/, 'base pinned by digest at render time');
     const runtime = TEMPLATE.slice(TEMPLATE.lastIndexOf('FROM '));
     assert.doesNotMatch(runtime, /build-essential|gcc|libmariadb-dev\b/, 'no compilers in the runtime stage');
+  }
+  });
+
+  test('baron-builder/3: one cached layer per application, git metadata from its own context, both builders accepted', () => {
+    assert.match(HELPER_SOURCE, /^TEMPLATE_VERSION = "baron-builder\/3"$/m);
+    assert.match(HELPER_SOURCE, /^TEMPLATE_VERSIONS = \("baron-builder\/2", TEMPLATE_VERSION\)$/m);
+    assert.equal(BUILDER_VERSION, 'baron-builder/3', 'new revisions use the layered builder');
+    // a layer names only its own application: adding or changing a later one keeps it cached
+    assert.doesNotMatch(APP_LAYER, /\{apps\}|\{pip_editables\}|apps\/\*/);
+    assert.match(APP_LAYER, /^COPY --chown=frappe:frappe apps\/\{name\} \.\/apps\/\{name\}$/m);
+    assert.match(APP_LAYER, /pip install -e apps\/\{name\};/);
+    assert.match(APP_LAYER, /echo \{name\} >> sites\/apps\.txt/);
+    assert.match(APP_LAYER, /if \[ -d apps\/\{name\}\/\{name\}\/public \]; then cd sites && \.\.\/env\/bin\/python -m frappe\.utils\.bench_helper frappe build --app \{name\} --production; fi/,
+      'assets only for an application with a public/ folder (esbuild fails on one without)');
+    const v3 = grab('TEMPLATE_V3');
+    assert.ok(v3.indexOf('{app_layers}') < v3.indexOf('{git_layers}'), '.git copied after every application layer');
+    assert.match(HELPER_SOURCE, /^GIT_LAYER = "COPY --from=gitdirs --chown=frappe:frappe \{name\} \.\/apps\/\{name\}\/\.git"$/m);
+    assert.match(HELPER_SOURCE, /"--build-context", "gitdirs=" \+ d \+ "\/git"/);
+    assert.match(HELPER_SOURCE, /if labels\.get\("com\.baronsystems\.builder"\) not in TEMPLATE_VERSIONS:/, 'images of both builders run sites');
   });
 
   test('helper build policy: denied networks, private-source exceptions, IPv6 off, builder without network.host', () => {

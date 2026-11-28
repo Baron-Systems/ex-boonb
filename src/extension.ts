@@ -71,6 +71,9 @@ import {
 import { bulkUpdate, checkSite, installApp, migrateSite, quickAction, uninstallApp } from './commands/maintCommands';
 import { cloneToStaging, copyImage, deployToStaging, devBuildAssets, makeDevSite, newApp, openDevSite, promote, stagingMode } from './commands/devCommands';
 import { ImageTransfer } from './build/ImageTransfer';
+import { BuildServer } from './build/BuildServer';
+import { addAppToSite, moveProfiles, updateApp } from './commands/rolloutCommands';
+import { ProfilesTreeProvider } from './ui/tree/ProfilesTreeProvider';
 import { GITHUB_API, GitHubClient } from './github/github';
 import { execFile } from 'node:child_process';
 import * as os from 'node:os';
@@ -257,6 +260,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
   );
 
   const activeServer = new ActiveServer(context.workspaceState, store, (id) => connLabel(connections.state(id)));
+  // Phase 11: the Build Server (chosen by the owner; profiles live and images are built there)
+  const buildServer = new BuildServer(context.globalState, store);
   const tree = new BaronTreeProvider({
     store,
     activeServerId: () => activeServer.id,
@@ -273,7 +278,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     alerts: (id) => monitor.alerts(id),
     vault: (id) => vault.vaultCached(id),
     offsite: (id) => vault.offsiteCached(id),
+    buildServerId: () => buildServer.id,
   });
+  const syncBuildContext = () => void vscode.commands.executeCommand('setContext', 'baron.hasBuildServer', !!buildServer.id);
+  syncBuildContext();
+  context.subscriptions.push(
+    buildServer.onDidChange(() => {
+      syncBuildContext();
+      tree.refresh();
+      // the shared view lists the Build Server's profiles: read them now
+      const id = buildServer.id;
+      if (id) {
+        void profiles.list(id).then(() => tree.refresh(), () => undefined);
+      }
+    }),
+    store.onDidChange(syncBuildContext),
+  );
   const dashboard = new DashboardPanel(context.extensionUri, store, () => activeServer.id, version, () => {
     const conn: Record<string, string> = {};
     const pf: Record<string, { pass: number; warn: number; fail: number; collectedAt: string }> = {};
@@ -289,6 +309,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
   const panels = new PreflightPanels(context.extensionUri, (id) => preflight.get(id));
 
   const treeView = vscode.window.createTreeView('baron.servers', { treeDataProvider: tree, showCollapseAll: true });
+  const profilesTree = new ProfilesTreeProvider(tree);
+  context.subscriptions.push(profilesTree, vscode.window.createTreeView('baron.profiles', { treeDataProvider: profilesTree, showCollapseAll: true }));
   const appsTree = new AppsTreeProvider(appStore, store, access);
   context.subscriptions.push(
     vscode.window.createTreeView('baron.apps', { treeDataProvider: appsTree, showCollapseAll: true }),
@@ -454,12 +476,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     docs,
     prompter,
     syncKnownHosts: () => connections.syncKnownHosts(),
+    buildServer,
   };
   const monitorDeps: MonitorCommandDeps = { servers: store, sites, monitor, logs, prompter, openPanel: openMonitorPanel };
   // tests may point the client at a fake API (test mode only)
   const cfClient = (token: string) => new CloudflareClient(token, testMode && process.env.BARON_CLOUDFLARE_API ? process.env.BARON_CLOUDFLARE_API : CF_API);
+  const imageTransfer = new ImageTransfer(connections, helper as never);
   const siteDeps = {
     servers: store, profiles, build, sites, tunnels, docs, prompter, output: siteOutput,
+    buildServer, images: imageTransfer, gate,
     syncKnownHosts: () => connections.syncKnownHosts(),
     openExternal: async (url: string) => vscode.env.openExternal(vscode.Uri.parse(url)),
     docker,
@@ -477,7 +502,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
       return v;
     },
   };
-  const buildDeps = { servers: store, profiles, build, docs, prompter, output: buildOutput, syncKnownHosts: () => connections.syncKnownHosts() };
+  const buildDeps = { servers: store, profiles, build, docs, prompter, output: buildOutput, syncKnownHosts: () => connections.syncKnownHosts(), buildServer };
+
   const backupDeps = {
     servers: store, vault, sites, profiles, gate, docs, prompter, output: siteOutput,
     registry: () => build.effectiveSources().imageRegistry,
@@ -506,7 +532,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
   const gitConfig = (key: string) => new Promise<string>((res) => execFile('git', ['config', '--get', key], { timeout: 10_000 }, (_e, out) => res(String(out ?? '').trim())));
   const devDeps = {
     servers: store, sites, profiles, build, apps: appStore, gate, docs, prompter, output: siteOutput,
-    images: new ImageTransfer(connections, helper as never),
+    images: imageTransfer,
     github: githubSession,
     appsDir: () => {
       const v = (vscode.workspace.getConfiguration('baron').get<string>('appsDir') ?? '').trim();
@@ -515,6 +541,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     openFolder: async (target: string, remote: boolean) =>
       vscode.commands.executeCommand('vscode.openFolder', remote ? vscode.Uri.parse(target) : vscode.Uri.file(target), { forceNewWindow: true }),
     gitAuthor: async () => ({ name: await gitConfig('user.name'), email: await gitConfig('user.email') }),
+    ...(testMode && process.env.BARON_TEST_POLL_MS ? { pollMs: Number(process.env.BARON_TEST_POLL_MS) } : {}),
+  };
+  const rolloutDeps = {
+    servers: store, sites, profiles, build, apps: appStore, gate, docs, prompter, output: buildOutput, buildServer, images: imageTransfer,
     ...(testMode && process.env.BARON_TEST_POLL_MS ? { pollMs: Number(process.env.BARON_TEST_POLL_MS) } : {}),
   };
   const openBackupCenter = () =>
@@ -642,6 +672,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     registry.add({ id: 'baron.deploy.staging', handler: (arg) => deployToStaging(devDeps, arg) }),
     registry.add({ id: 'baron.deploy.promote', handler: (arg) => promote(devDeps, arg) }),
     registry.add({ id: 'baron.images.copyTo', handler: (arg) => copyImage(devDeps, arg) }),
+    registry.add({ id: 'baron.sites.addApp', handler: (arg) => addAppToSite(rolloutDeps, arg) }),
+    registry.add({ id: 'baron.apps.update', handler: (arg) => updateApp(rolloutDeps, arg) }),
+    registry.add({ id: 'baron.profiles.moveToBuildServer', handler: (arg) => moveProfiles(rolloutDeps, (arg as { server?: { id?: string } })?.server?.id ? { serverId: (arg as { server: { id: string } }).server.id } : arg) }),
+    registry.add({
+      id: 'baron.buildServer.set',
+      handler: async (arg) => {
+        const id = (arg as { server?: { id?: string }; serverId?: string })?.server?.id ?? (arg as { serverId?: string })?.serverId ?? (typeof arg === 'string' ? arg : undefined);
+        if (!id) {
+          const picked = buildServer.candidates();
+          const chosen = await prompter().pick(picked.map((x) => ({ label: x.name, description: `${x.username}@${x.host} · ${x.environment}`, value: x.id })), { title: 'Set as Build Server', activeValue: buildServer.id });
+          if (!chosen) {
+            throw new BaronError('Cancelled', 'No server chosen.');
+          }
+          return (await buildServer.set(chosen)).name;
+        }
+        const s = await buildServer.set(id);
+        prompter().info(`"${s.name}" is now the Build Server: Framework Profiles live there and images are built there; other servers receive them by transfer.`);
+        return s.name;
+      },
+    }),
     registry.add({ id: 'baron.monitor.open', handler: (arg) => openMonitor(monitorDeps, arg) }),
     registry.add({ id: 'baron.monitor.alerts', handler: () => showAlerts(monitorDeps) }),
     registry.add({ id: 'baron.sites.logs', handler: (arg) => siteLogs(monitorDeps, arg) }),
@@ -656,9 +706,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     registry.add({
       id: 'baron.profiles.refresh',
       handler: async (arg) => {
-        const sid = (arg as { serverId?: string })?.serverId;
+        // from the shared Framework Profiles view (no argument): the Build Server's profiles
+        const sid = (arg as { serverId?: string })?.serverId ?? buildServer.id;
         if (sid) {
           await profiles.list(sid);
+          tree.refresh();
         }
       },
     }),

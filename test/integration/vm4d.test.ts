@@ -213,6 +213,43 @@ async function until<T>(f: () => Promise<T | undefined | false>, ms: number, wha
     notes.push(`4 reuse: "${p.infos.find((m) => m.includes('reused'))}"`);
   });
 
+  test('4c (1.1.0) one app changed → new revision rebuilds only that app; frappe and erpnext layers come from the cache', async () => {
+    root(`runuser -u git -- sh -c 'set -e; w=$(mktemp -d); cd $w; git clone -q /srv/git/private_build.git r; cd r; printf "# v3\n" >> README.md; git add -A; git -c user.email=t@example.invalid -c user.name=tester commit -qm "third on main"; git push -q origin HEAD:main; rm -rf $w'`);
+    api.setPrompter(new ScriptedPrompter([{ pick: 'keep' }, { pickMany: ['● erpnext — Trade', '● private_build — Default'] }, { pick: 'keep' }, { pick: 'head' }, true]));
+    await vscode.commands.executeCommand('baron.profiles.newRevision', { serverId: sid, profileId: 'p-build-erp' });
+    const r2 = await rev('p-build-erp');
+    assert.equal(r2.revision, 2);
+    assert.equal(r2.builder.version, 'baron-builder/3');
+    const h2 = r2.hash.slice(0, 12);
+    assert.notEqual(h2, erpH);
+    const p = new ScriptedPrompter([true]);
+    api.setPrompter(p);
+    const t0 = Date.now();
+    const st = (await vscode.commands.executeCommand('baron.profiles.buildImage', { serverId: sid, profileId: 'p-build-erp' })) as BuildStatus;
+    const mins = ((Date.now() - t0) / 60000).toFixed(1);
+    const log = await api.build.log(sid, h2);
+    assert.equal(st?.state, 'done', `${st?.state}: ${st?.message}\n${log.slice(-3000)}`);
+    // BuildKit plain progress: "#12 [build 9/16] RUN … --app erpnext …" then "#12 CACHED" when reused
+    const step = (needle: string) => {
+      const m = new RegExp(`^#(\\d+) \\[build [^\\]]*\\] RUN .*${needle}`, 'm').exec(log);
+      assert.ok(m, `step "${needle}" in the log`);
+      return new RegExp(`^#${m![1]} CACHED$`, 'm').test(log);
+    };
+    assert.equal(step('frappe build --app frappe '), true, 'frappe layer reused');
+    assert.equal(step('frappe build --app erpnext '), true, 'erpnext layer reused');
+    assert.equal(step('frappe build --app private_build '), false, 'the changed app is rebuilt');
+    const img = (h: string) => root(`docker run --rm --network none --entrypoint sh baron/frappe:${h} -c 'cat apps.txt; git -C ../apps/private_build log -1 --format=%s;
+      python -c "import json;k=json.load(open(\\"assets/assets.json\\"));print(\\"keys\\",len(k),\\"desk\\",\\"desk.bundle.js\\" in k)"; echo erpjs $(ls ../apps/erpnext/erpnext/public/dist/js 2>/dev/null | wc -l)'`);
+    const apps = img(h2);
+    assert.match(apps, /^frappe\nerpnext\nprivate_build\n/);
+    assert.match(apps, /third on main/, '.git of the new commit in the image');
+    assert.match(apps, /desk True/, 'frappe assets kept after the later apps were built one by one');
+    assert.match(apps, /erpjs [1-9]/, 'erpnext assets built');
+    const keys = (t: string) => Number(/keys (\d+)/.exec(t)![1]);
+    assert.equal(keys(apps), keys(img(erpH)), 'the same asset entries as the first build');
+    notes.push(`4c rebuild after one commit to private_build: ${mins} min (first build: see 2; timings ${JSON.stringify(st.manifest!.timings)}); frappe + erpnext layers CACHED; ${keys(apps)} asset entries`);
+  });
+
   test('5 build network policy (decision B): private/metadata/host/docker0/IPv6/rebinding blocked and logged; public works; other containers unaffected', async () => {
     root('docker rm -f baron-test-web >/dev/null 2>&1; docker run -d --name baron-test-web busybox:1.37 httpd -f -p 8080 >/dev/null');
     try {

@@ -6,6 +6,26 @@ Baron builds one Docker image per **saved Framework Profile revision** on the se
 
 The security-relevant details (verbs, network rules, files) are in `docs/baron-helper.md`.
 
+## 1.1.0: one Build Server, layered builds
+
+- **Build Server.** The owner chooses ONE server (Set as Build Server; asked on the first build when none is chosen).
+  Profiles live there and every image is built there. Other servers receive images by transfer (Copy Image, or
+  automatically from New Site / Update Site / Add App / Update App): the same bytes, sha256 checked on both sides.
+- **baron-builder/3** renders one layer per application, frappe first, then the profile's order:
+
+  ```
+  COPY apps/<app> → pip install -e apps/<app>; yarn (if package.json); echo <app> >> sites/apps.txt; frappe build --app <app> --production
+  ```
+
+  A layer names only its own application, so changing one application rebuilds it and the ones after it; the layers
+  before come from the BuildKit cache. `.git` directories are moved out of the sources before the build and copied last
+  from a separate build context (`--build-context gitdirs=…`): a fresh fetch writes a new `.git/index` each time, which
+  would otherwise invalidate every application layer.
+- **Pins kept.** Add App to Site, Update App and Deploy to Staging keep the base image digest and the Node tarball of the
+  revision they start from (a newer `python:3.14-slim-trixie` digest would rebuild everything). New Profile Revision
+  still resolves the newest pins.
+- baron-builder/2 revisions and images keep working; a /2 revision is built with the /2 template.
+
 ## Before you build
 
 - The server has a verified host key, has been prepared (4a), and has **Baron Helper 1.3.1** installed (`helper-verified`).

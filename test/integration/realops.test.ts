@@ -65,8 +65,13 @@ const E = (k: string) => {
     await run('baron.server.prepare', [{ pick: 'password' }, sudo(), true], sid, true);
     await run('baron.helper.install', [sudo(), true, 'Real test'], sid, true);
     assert.equal(api.helper.get(sid)!.state, 'helper-verified');
+    // 1.1.0: this server is the Build Server; a revision for the layered builder (baron-builder/3) when the last one is older
+    await run('baron.buildServer.set', [], { serverId: sid }, true);
     if (!(await api.profiles.list(sid)).some((x) => x.id === 'p-real1')) {
       await run('baron.profiles.new', ['real1', { pick: 'head' }, { pickMany: [] }, true], { serverId: sid }, true);
+    }
+    if ((await api.profiles.list(sid)).find((p) => p.id === 'p-real1')!.latest!.builder.version !== 'baron-builder/3') {
+      await run('baron.profiles.newRevision', [{ pick: 'keep' }, { pickMany: [] }, true], { serverId: sid, profileId: 'p-real1' }, true);
     }
     const h = (await api.profiles.list(sid)).find((p) => p.id === 'p-real1')!.latest!.hash.slice(0, 12);
     assert.equal((await run<{ state: string }>('baron.profiles.buildImage', [true], { serverId: sid, profileId: 'p-real1' })).state, 'done');
@@ -75,7 +80,9 @@ const E = (k: string) => {
     }
     const st = await run<SiteRecord>('baron.sites.new', [SITE, { pick: 'economy' }, { pick: 'small' }, PW, PW, true], { serverId: sid, hash12: h });
     assert.equal(st.state, 'ready', JSON.stringify(st));
-    notes.push(`setup: server ${E('BARON_REAL_IP')} (helper ${api.helper.get(sid)!.version}), image ${h}, site ${SITE}`);
+    const rev = (await api.profiles.list(sid)).find((p) => p.id === 'p-real1')!.latest!;
+    assert.equal(rev.builder.version, 'baron-builder/3');
+    notes.push(`setup: server ${E('BARON_REAL_IP')} = Build Server (helper ${api.helper.get(sid)!.version}), p-real1 rev ${rev.revision} (${rev.builder.version}), image ${h}, site ${SITE}`);
   });
 
   suiteTeardown(async () => {

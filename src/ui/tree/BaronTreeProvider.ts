@@ -57,6 +57,8 @@ export interface TreeSources {
   /** Phase 9 */
   vault?: (serverId: string) => import('../../backup/model').VaultStatus | undefined;
   offsite?: (serverId: string) => import('../../backup/model').OffsiteStatus | undefined;
+  /** Phase 11: the chosen Build Server (its profiles are shown in the shared Framework Profiles view) */
+  buildServerId?: () => string | undefined;
 }
 
 const GB = 1024 ** 3;
@@ -81,13 +83,37 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
     return node.toTreeItem();
   }
 
+  /**
+   * Phase 11: with a Build Server chosen, its profiles appear in the shared "Framework Profiles" view, not under the server;
+   * another server shows its own (older, local) profiles only when it has some. Without a Build Server: as before.
+   */
+  private profilesSection(serverId: string): SectionNode[] {
+    const list = this.src.profiles?.(serverId);
+    const count = list ? `${list.length}` : undefined;
+    const bs = this.src.buildServerId?.();
+    if (!bs) {
+      return [new SectionNode(serverId, 'profiles', 'Framework Profiles', 'package', count)];
+    }
+    return serverId !== bs && list?.length ? [new SectionNode(serverId, 'profiles', 'Framework Profiles (local)', 'package', count)] : [];
+  }
+
+  /** The shared view: the Build Server's profiles (empty → the view's welcome text offers to choose a Build Server). */
+  sharedProfiles(): BaronNode[] {
+    const bs = this.src.buildServerId?.();
+    const server = bs ? this.src.store.get(bs) : undefined;
+    if (!server) {
+      return [];
+    }
+    return this.sectionChildren(new SectionNode(server.id, 'profiles', 'Framework Profiles', 'package'));
+  }
+
   getChildren(node?: BaronNode): BaronNode[] {
     if (!node) {
       const active = this.src.activeServerId();
       return this.src.store
         .list()
         .sort((a, b) => a.name.localeCompare(b.name))
-        .map((s) => new ServerNode(s, s.id === active, this.src.connState(s.id), this.src.alerts?.(s.id).length ?? 0));
+        .map((s) => new ServerNode(s, s.id === active, this.src.connState(s.id), this.src.alerts?.(s.id).length ?? 0, s.id === this.src.buildServerId?.()));
     }
     switch (node.type) {
       case 'server': {
@@ -111,7 +137,7 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
           new SectionNode(node.server.id, 'overview', 'Overview', 'info'),
           new SectionNode(node.server.id, 'sites', 'Sites', 'globe'),
           new SectionNode(node.server.id, 'infrastructure', 'Infrastructure', 'server-environment', snap),
-          new SectionNode(node.server.id, 'profiles', 'Framework Profiles', 'package', this.src.profiles?.(node.server.id) ? `${this.src.profiles(node.server.id)!.length}` : undefined),
+          ...this.profilesSection(node.server.id),
         ];
       }
       case 'section':

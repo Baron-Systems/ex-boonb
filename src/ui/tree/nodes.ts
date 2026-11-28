@@ -49,6 +49,8 @@ export class ServerNode {
     readonly conn: ConnState = { state: 'disconnected' },
     /** Phase 8: current alerts of this server */
     readonly alertCount = 0,
+    /** Phase 11: the chosen Build Server */
+    readonly isBuild = false,
   ) {}
 
   toTreeItem(): vscode.TreeItem {
@@ -65,7 +67,7 @@ export class ServerNode {
             : s.status === 'verified'
               ? 'disconnected'
               : 'host key not verified';
-    item.description = `${this.alertCount ? `⚠ ${this.alertCount} alert${this.alertCount === 1 ? '' : 's'} · ` : ''}${s.username}@${s.host}${s.port !== 22 ? `:${s.port}` : ''} · ${connText}${this.isActive ? ' · active' : ''}`;
+    item.description = `${this.alertCount ? `⚠ ${this.alertCount} alert${this.alertCount === 1 ? '' : 's'} · ` : ''}${s.username}@${s.host}${s.port !== 22 ? `:${s.port}` : ''} · ${connText}${this.isActive ? ' · active' : ''}${this.isBuild ? ' · ★ build server' : ''}`;
     // Phase 9: a backup server has its own menus (vault.…): no sites, Docker or profiles there
     item.contextValue = `${s.role === 'backup' ? 'vault' : 'server'}.${s.status}.${s.environment}.${this.conn.state}`;
     const envColor = s.environment === 'production' ? 'charts.red' : s.environment === 'staging' ? 'charts.yellow' : 'charts.green';

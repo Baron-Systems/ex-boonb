@@ -293,6 +293,12 @@ if argv[:2] == ["buildx", "build"]:
         f.write(text)
     with open(os.path.join(ROOT, "last-context.json"), "w") as f:
         json.dump(sorted(os.listdir(os.path.join(context, "apps"))), f)
+    # baron-builder/3: what the named git context and the work trees hold at build time
+    gitctx = next((a.split("=", 1)[1] for a in argv if a.startswith("gitdirs=")), None)
+    with open(os.path.join(ROOT, "last-gitctx.json"), "w") as f:
+        json.dump({"argv": "--build-context" in argv, "dirs": sorted(os.listdir(gitctx)) if gitctx else None,
+                   "heads": {n: os.path.exists(os.path.join(gitctx, n, "HEAD")) for n in os.listdir(gitctx)} if gitctx else None,
+                   "gitInTree": sorted(n for n in os.listdir(os.path.join(context, "apps")) if os.path.exists(os.path.join(context, "apps", n, ".git")))}, f)
     print("#1 [build] FROM ...\n#2 DONE")
     sys.stdout.flush()
     if mode == "slow":

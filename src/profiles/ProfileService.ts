@@ -52,6 +52,11 @@ export interface ProfileSpec {
   revision: number;
   framework: FrameworkSpec;
   apps: AppSpec[];
+  /**
+   * Phase 11: keep the previous revision's base image and Node pins (same builder version only). A rebuild after one app
+   * changed then reuses every cached layer before it; a newer Python base image would rebuild everything.
+   */
+  keepPins?: Pick<ProfileRevision, 'builder' | 'runtime'>;
 }
 
 export interface Assembly {
@@ -279,7 +284,19 @@ export class ProfileService {
     }
 
     onStep?.('builder');
-    const builder = await this.resolveBuilder(serverId);
+    const kept = spec.keepPins?.builder.version === BUILDER_VERSION ? spec.keepPins : undefined;
+    const builder: BuilderResolution = kept
+      ? {
+        errors: [],
+        arch: kept.builder.arch,
+        baseImage: kept.builder.baseImage,
+        baseImageDigest: kept.builder.baseImageDigest,
+        nodeFile: kept.builder.nodeTarball.file,
+        nodeSha256: kept.builder.nodeTarball.sha256,
+        nodeVersion: kept.runtime.node,
+        resolvedFrom: kept.builder.resolvedFrom ?? { imageRegistry: this.sources().sources.imageRegistry, nodeDistUrl: this.sources().sources.nodeDistUrl },
+      }
+      : await this.resolveBuilder(serverId);
     builder.errors.forEach((e) => checkErrors.push({ app: 'builder', message: e }));
 
     if (checkErrors.length || !fw.target || !builder.baseImageDigest || !builder.nodeSha256 || !builder.nodeVersion || !builder.arch) {

@@ -30,7 +30,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 POLICY_VERSION = 11
 
 # ---------------------------------------------------------------- paths / test root
@@ -617,13 +617,16 @@ def v_exec_shell(cfg, uid, pos, opts, audit):
 # ---------------------------------------------------------------- Phase 4d: image builds
 #
 # A build turns a SAVED Framework Profile revision (/opt/baron/profiles/<id>/rev-<n>.json, hash-verified here) into the
-# image baron/frappe:<hash12>. The Dockerfile is rendered from TEMPLATE below — never accepted from anyone. Sources are
+# image baron/frappe:<hash12>. The Dockerfile is rendered from TEMPLATES below — never accepted from anyone. Sources are
 # fetched by the helper itself (root, isolated git, deploy keys of 4b) into a root-only directory. The build runs in a
 # transient systemd unit (survives SSH disconnects; cancel = stop the unit's cgroup) on a dedicated BuildKit builder whose
 # network may reach the public internet but never private, loopback, link-local (cloud metadata), CGNAT or multicast
 # addresses, nor the server itself (decision B). Temporary files and key copies are removed after every outcome.
 
-TEMPLATE_VERSION = "baron-builder/2"
+# baron-builder/3 (1.11.0): one layer per application (frappe first, then each app in profile order), so a rebuild after a
+# change in one app reuses the cached layers before it. baron-builder/2 revisions and images stay supported.
+TEMPLATE_VERSION = "baron-builder/3"
+TEMPLATE_VERSIONS = ("baron-builder/2", TEMPLATE_VERSION)
 BUILD_ROOT = ROOT + "/var/lib/baron/build"
 BUILDX_CONFIG = ROOT + "/var/lib/baron/buildx"
 PROFILES_DIR = ROOT + "/opt/baron/profiles"
@@ -688,7 +691,7 @@ VERBS.update({
     "builder-prune": ("destructive", [], {}),
 })
 
-TEMPLATE = r'''# syntax=docker/dockerfile:1
+TEMPLATE_V2 = r'''# syntax=docker/dockerfile:1
 # Rendered by baron-helper ({template}) — do not edit. Profile {profile} rev {rev}, hash {hash}.
 FROM {base} AS build
 ARG PIP_INDEX_URL={pypi}
@@ -729,6 +732,60 @@ ENTRYPOINT ["/usr/bin/tini", "--"]
 LABEL com.baronsystems.managed="true" com.baronsystems.role="frappe-image" com.baronsystems.profile="{profile}" \
       com.baronsystems.profile-revision="{rev}" com.baronsystems.profile-hash="{hash}" com.baronsystems.builder="{template}"
 '''
+
+# baron-builder/3: the same image as /2, built in per-application layers. Git metadata comes from a second build context
+# (`gitdirs`) and is copied last: a fresh fetch writes a new .git/index every time, which would otherwise invalidate the
+# cache of every application layer.
+TEMPLATE_V3 = r'''# syntax=docker/dockerfile:1
+# Rendered by baron-helper ({template}) — do not edit. Profile {profile} rev {rev}, hash {hash}.
+FROM {base} AS build
+ARG PIP_INDEX_URL={pypi}
+ENV DEBIAN_FRONTEND=noninteractive PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_INDEX_URL={pypi}
+RUN set -eu; for f in /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list; do [ -f "$f" ] && sed -i -e 's#http://deb.debian.org/debian-security#{debian}-security#g' -e 's#http://deb.debian.org/debian#{debian}#g' "$f"; done; \
+    apt-get update && apt-get install -y --no-install-recommends git build-essential pkg-config libmariadb-dev ca-certificates curl xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eu; curl -fsSLo /tmp/node.tar.xz '{node_url}' \
+    && echo '{node_sha256}  /tmp/node.tar.xz' | sha256sum -c - \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --exclude=CHANGELOG.md --exclude=README.md --exclude=LICENSE \
+    && rm /tmp/node.tar.xz && npm config set registry '{npm}' -g && npm install -g yarn@1.22.22 && yarn config set registry '{npm}' -g
+RUN useradd -m -u 1000 -s /bin/bash frappe
+USER frappe
+WORKDIR /home/frappe/frappe-bench
+RUN set -eu; python -m venv env && env/bin/pip install -U pip wheel && yarn config set registry '{npm}' \
+    && mkdir -p sites logs config/pids && : > sites/apps.txt && echo '{{}}' > sites/common_site_config.json
+{app_layers}
+RUN set -eu; for d in apps/*; do [ "$d" = apps/frappe ] || rm -rf "$d/node_modules"; done
+{git_layers}
+
+FROM {base} AS runtime
+ENV DEBIAN_FRONTEND=noninteractive
+RUN set -eu; for f in /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list; do [ -f "$f" ] && sed -i -e 's#http://deb.debian.org/debian-security#{debian}-security#g' -e 's#http://deb.debian.org/debian#{debian}#g' "$f"; done; \
+    apt-get update && apt-get install -y --no-install-recommends libmariadb3 mariadb-client chromium fonts-noto-core fonts-dejavu-core \
+      libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 git file ca-certificates tini nginx \
+    && fc-cache -f && rm -rf /var/lib/apt/lists/*
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
+RUN useradd -m -u 1000 -s /bin/bash frappe
+COPY --from=build --chown=frappe:frappe /home/frappe/frappe-bench /home/frappe/frappe-bench
+USER frappe
+WORKDIR /home/frappe/frappe-bench/sites
+ENV PATH=/home/frappe/frappe-bench/env/bin:$PATH
+# PID 1 reaps exited processes (e.g. Chromium of finished PDF jobs) in every container started from this image
+ENTRYPOINT ["/usr/bin/tini", "--"]
+LABEL com.baronsystems.managed="true" com.baronsystems.role="frappe-image" com.baronsystems.profile="{profile}" \
+      com.baronsystems.profile-revision="{rev}" com.baronsystems.profile-hash="{hash}" com.baronsystems.builder="{template}"
+'''
+
+# one application: its sources, Python package, JS dependencies, then its own assets (`frappe build --app`, as bench does
+# after get-app). The command names only this application, so adding or changing a later one keeps this layer cached.
+# An application without a public/ folder has no assets: Frappe's esbuild fails when asked for one (`--apps x`), so it is
+# not called (a full build skips such applications the same way).
+APP_LAYER = r'''COPY --chown=frappe:frappe apps/{name} ./apps/{name}
+RUN set -eu; env/bin/pip install -e apps/{name}; \
+    if [ -f apps/{name}/package.json ]; then cd apps/{name}; if [ -f yarn.lock ]; then yarn install --frozen-lockfile --non-interactive; else yarn install --non-interactive; fi; cd ../..; fi; \
+    echo {name} >> sites/apps.txt; \
+    if [ -d apps/{name}/{name}/public ]; then cd sites && ../env/bin/python -m frappe.utils.bench_helper frappe build --app {name} --production; fi'''
+GIT_LAYER = "COPY --from=gitdirs --chown=frappe:frappe {name} ./apps/{name}/.git"
+TEMPLATES = {"baron-builder/2": TEMPLATE_V2, TEMPLATE_VERSION: TEMPLATE_V3}
 
 # fixed verification run inside the built image (no network, read-only, non-root, no capabilities)
 VERIFY_SCRIPT = r'''
@@ -829,8 +886,8 @@ def load_profile(pid, rev):
         names.append(a["name"])
     if (r.get("runtime") or {}).get("python") != "3.14" or b.get("baseImage") != "python:3.14-slim-trixie":
         raise Refused("policy", EX_POLICY, "this builder supports Python 3.14 (python:3.14-slim-trixie) only")
-    if b.get("version") != TEMPLATE_VERSION:
-        raise Refused("policy", EX_POLICY, "profile was resolved for builder %s; this helper builds %s" % (str(b.get("version"))[:40], TEMPLATE_VERSION))
+    if b.get("version") not in TEMPLATE_VERSIONS:
+        raise Refused("policy", EX_POLICY, "profile was resolved for builder %s; this helper builds %s" % (str(b.get("version"))[:40], " or ".join(TEMPLATE_VERSIONS)))
     nt = b.get("nodeTarball") or {}
     m = NODE_FILE.fullmatch(str(nt.get("file", "")))
     if not DIGEST.fullmatch(str(b.get("baseImageDigest", ""))) or not SHA256.fullmatch(str(nt.get("sha256", ""))) or not m or m.group(2) != "x64":
@@ -844,12 +901,14 @@ def render_dockerfile(r, sources):
     nt = r["builder"]["nodeTarball"]
     node_version = NODE_FILE.fullmatch(nt["file"]).group(1)
     names = ["frappe"] + [a["name"] for a in r["apps"]]
-    return TEMPLATE.format(
-        template=TEMPLATE_VERSION, profile=r["profileId"], rev=r["revision"], hash=r["hash"],
+    version = r["builder"]["version"]
+    return TEMPLATES[version].format(
+        template=version, profile=r["profileId"], rev=r["revision"], hash=r["hash"],
         base="%s/python:3.14-slim-trixie@%s" % (sources["registry"], r["builder"]["baseImageDigest"]),
         pypi=sources["pypi"], npm=sources["npm"], debian=sources["debian"],
         node_url="%s/v%s/%s" % (sources["nodeDist"], node_version, nt["file"]), node_sha256=nt["sha256"],
         pip_editables="".join(" -e apps/%s" % n for n in names), apps=" ".join(names),
+        app_layers="\n".join(APP_LAYER.format(name=n) for n in names), git_layers="\n".join(GIT_LAYER.format(name=n) for n in names),
     )
 
 
@@ -1200,12 +1259,18 @@ def v_build_run(cfg, uid, pos, opts, audit):
         _ensure_network(log, [tuple(x) for x in spec.get("allow", [])], denv)
         _ensure_builder(log, sources["buildkit"], cfgdir)
         # 3. build
+        layered = r["builder"]["version"] != "baron-builder/2"
+        if layered:  # git metadata as its own build context (see TEMPLATE_V3)
+            os.makedirs(d + "/git", mode=0o755)
+            for name, *_ in repos:
+                os.rename("%s/src/apps/%s/.git" % (d, name), "%s/git/%s" % (d, name))
         with open(d + "/Dockerfile", "w") as f:
             f.write(render_dockerfile(r, sources))
         _set_status(h, state="building", step="build image")
         t1 = time.time()
         rc = _run_logged(log, [DOCKER, "buildx", "build", "--builder", BUILDER, "--load", "--progress=plain", "--provenance=false", "--sbom=false",
-                               "--network", "default", "-t", "baron/frappe:" + h, "-f", d + "/Dockerfile", d + "/src"], _buildx_env(cfgdir), BUILD_TIMEOUT)
+                               "--network", "default", "-t", "baron/frappe:" + h, "-f", d + "/Dockerfile"]
+                         + (["--build-context", "gitdirs=" + d + "/git"] if layered else []) + [d + "/src"], _buildx_env(cfgdir), BUILD_TIMEOUT)
         if cancelled:
             raise _Cancelled()
         if rc != 0:
@@ -1242,7 +1307,7 @@ def v_build_run(cfg, uid, pos, opts, audit):
         rc, o, _ = docker(["image", "inspect", "--format", "{{.Id}} {{.Size}}", "baron/frappe:" + h], READ_TIMEOUT)
         image_id, size = (o.decode().split() + ["", "0"])[:2]
         manifest = {
-            "schema": 1, "image": "baron/frappe:" + h, "imageId": image_id, "sizeBytes": int(size or 0), "builder": TEMPLATE_VERSION,
+            "schema": 1, "image": "baron/frappe:" + h, "imageId": image_id, "sizeBytes": int(size or 0), "builder": r["builder"]["version"],
             "helper": VERSION, "profile": {"id": r["profileId"], "revision": r["revision"], "hash": r["hash"]},
             "sources": sources, "base": {"image": "python:3.14-slim-trixie", "digest": r["builder"]["baseImageDigest"]},
             "node": {"file": r["builder"]["nodeTarball"]["file"], "sha256": r["builder"]["nodeTarball"]["sha256"]}, "yarn": "1.22.22",
@@ -1277,7 +1342,7 @@ def v_build_run(cfg, uid, pos, opts, audit):
                 os.unlink(k)
             except OSError:
                 pass
-        for sub in ("src", "home"):
+        for sub in ("src", "git", "home"):
             _rm(d + "/" + sub)
         _rm(cfgdir)
         try:
@@ -1526,9 +1591,9 @@ def _image_apps(h):
     labels = json.loads(o or b"{}") or {}
     if labels.get("com.baronsystems.role") != "frappe-image" or labels.get("com.baronsystems.profile-hash", "")[:12] != h:
         raise Refused("policy", EX_POLICY, "baron/frappe:%s is not a Baron image" % h)
-    if labels.get("com.baronsystems.builder") != TEMPLATE_VERSION:
+    if labels.get("com.baronsystems.builder") not in TEMPLATE_VERSIONS:
         raise Refused("policy", EX_POLICY, "baron/frappe:%s was built by %s; sites need %s (new profile revision, then Build Image)"
-                      % (h, labels.get("com.baronsystems.builder"), TEMPLATE_VERSION))
+                      % (h, labels.get("com.baronsystems.builder"), " or ".join(TEMPLATE_VERSIONS)))
     rc, o, _ = docker(["run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                        "--entrypoint", "cat", "baron/frappe:" + h, BENCH + "/sites/apps.txt"], 120)
     apps = [a.strip() for a in o.decode().splitlines() if a.strip()]

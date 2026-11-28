@@ -1,11 +1,11 @@
-setup: server 192.168.88.73 (helper 1.10.0), image 5ef36078d82f, site ops.example.com
+setup: server 192.168.88.73 = Build Server (helper 1.11.0), p-real1 rev 3 (baron-builder/3), image 9e9a9bd88c97, site ops.example.com
 
 1 scheduler on after creation; clear cache; maintenance 503 → 200
 
-2 drill 20261127-103619-manual: create the temporary site ✔ 106s · copy the backup to it ✔ 1s · restore it ✔ 85s · check the restored site ✔ 5s · delete the temporary site ✔ 11s
+2 drill 20261128-171938-manual: create the temporary site ✔ 109s · copy the backup to it ✔ 0s · restore it ✔ 85s · check the restored site ✔ 4s · delete the temporary site ✔ 11s
 
 3 staging staging.ops.example.com on the same server: scheduler off; ops.example.com unchanged
 
 4 dev: /home/baron/baron-dev/ops-example-com/frappe (https://github.com/Baron-Systems/frappe, version-16+); edited code live: {"message":"real-dev-ok"}
 
-cleanup: staging.ops.example.com and ops.example.com removed with their data; ~/baron-dev copy removed; sites left: none
+cleanup: staging.ops.example.com and ops.example.com removed with their data; ~/baron-dev copy removed; sites left: barontest.mby-solution.vip

@@ -1,15 +1,15 @@
-apt: 2026-11-27 08:26:04,933 INFO Writing dpkg log to /var/log/unattended-upgrades/unattended-upgrades-dpkg.log
-2026-11-27 08:31:32,591 INFO All upgrades installed
+apt: 2026-11-28 15:22:34,738 INFO Writing dpkg log to /var/log/unattended-upgrades/unattended-upgrades-dpkg.log
+2026-11-28 15:28:02,090 INFO All upgrades installed
 
 VM: Ubuntu 24.04.5 LTS
 4
-Mem:            7941         545        6283           1        1404        7395
+Mem:            7941         561        6260           1        1410        7379
 Docker 29.10.0
 5.8.0
 
-image baron/frappe:d3a436a38518 built in 9.5 min (template baron-builder/2)
+image baron/frappe:6d3daed7ece6 built in 15.7 min (template baron-builder/3)
 
-1 erp.example.com: ready in 253s (server: 250s); containers backend, frontend, redis-cache, redis-queue, scheduler, websocket, worker; leak scan files/journal/containers/processes = 0/0/0/0
+1 erp.example.com: ready in 291s (server: 288s); containers backend, frontend, redis-cache, redis-queue, scheduler, websocket, worker; leak scan files/journal/containers/processes = 0/0/0/0
 /var/lib/baron/sites root 700
 /var/lib/baron/sites/erp-example-com root 700
 /var/lib/baron/sites/erp-example-com/compose.yaml root 600
@@ -18,32 +18,32 @@ image baron/frappe:d3a436a38518 built in 9.5 min (template baron-builder/2)
 
 /var/lib/baron/sites/erp-example-com/secrets:
 
-2 Open Site: http://127.0.0.1:36383 → login 200, /assets/frappe/dist/css/website.bundle.UMEDVK2W.css 200, socket.io ok, Administrator logged in; server binds 127.0.0.1:18000; direct 192.168.122.15:18000 reachable: false
+2 Open Site: http://127.0.0.1:43361 → login 200, /assets/frappe/dist/css/website.bundle.WVUNA4KW.css 200, socket.io ok, Administrator logged in; server binds 127.0.0.1:18000; direct 192.168.122.15:18000 reachable: false
 
 3 root-password scan inside the application containers: containers=10 files=0 env=0 inspect=0 passwords=2
-3 iso.example.com: isolated, backend, db, frontend, redis-cache, redis-queue, scheduler, websocket, worker; subnets 10.210.0.0/27 / 10.210.0.32/27; connect_ex own redis 0, erp→iso redis 11, erp→iso db 11, iso→erp redis 11 (0 = connected); shared DBs _893fe862dff7d367; grants: GRANT USAGE ON *.* TO `_893fe862dff7d367`@`%` IDENTIFIED BY <hidden> '*388BB8109AA691730EECE5C72DEC824F2E5FC6CC' | GRANT ALL PRIVILEGES ON `_893fe862dff7d367`.* TO `_893fe862dff7d367`@`%`
+3 iso.example.com: isolated, backend, db, frontend, redis-cache, redis-queue, scheduler, websocket, worker; subnets 10.210.0.0/27 / 10.210.0.32/27; connect_ex own redis 0, erp→iso redis 11, erp→iso db 11, iso→erp redis 11 (0 = connected); shared DBs _e23adcd7eaa26de9; grants: GRANT USAGE ON *.* TO `_e23adcd7eaa26de9`@`%` IDENTIFIED BY <hidden> '*84DF00BB629E3C588088BBC2ACB7F11366B19E8A' | GRANT ALL PRIVILEGES ON `_e23adcd7eaa26de9`.* TO `_e23adcd7eaa26de9`@`%`
   memory (idle):
-baron-erp-example-com-backend-1 168MiB / 768MiB
-baron-erp-example-com-frontend-1 3.328MiB / 128MiB
-baron-erp-example-com-redis-cache-1 5.07MiB / 192MiB
-baron-erp-example-com-redis-queue-1 3.898MiB / 192MiB
+baron-erp-example-com-backend-1 155.2MiB / 768MiB
+baron-erp-example-com-frontend-1 3.574MiB / 128MiB
+baron-erp-example-com-redis-cache-1 5.113MiB / 192MiB
+baron-erp-example-com-redis-queue-1 3.875MiB / 192MiB
 baron-erp-example-com-scheduler-1 51.5MiB / 384MiB
-baron-erp-example-com-websocket-1 22.25MiB / 256MiB
-baron-erp-example-com-worker-1 53.66MiB / 640MiB
-baron-iso-example-com-backend-1 121.7MiB / 768MiB
-baron-iso-example-com-db-1 148.9MiB / 1GiB
-baron-iso-example-com-frontend-1 3.344MiB / 128MiB
-baron-iso-example-com-redis-cache-1 4.293MiB / 192MiB
-baron-iso-example-com-redis-queue-1 3.645MiB / 192MiB
-baron-iso-example-com-scheduler-1 51.5MiB / 384MiB
-baron-iso-example-com-websocket-1 36.97MiB / 256MiB
-baron-iso-example-com-worker-1 50.78MiB / 640MiB
-baron-mariadb 246.3MiB / 1.5GiB
+baron-erp-example-com-websocket-1 22.96MiB / 256MiB
+baron-erp-example-com-worker-1 54.16MiB / 640MiB
+baron-iso-example-com-backend-1 121.8MiB / 768MiB
+baron-iso-example-com-db-1 150.1MiB / 1GiB
+baron-iso-example-com-frontend-1 3.328MiB / 128MiB
+baron-iso-example-com-redis-cache-1 4.258MiB / 192MiB
+baron-iso-example-com-redis-queue-1 3.629MiB / 192MiB
+baron-iso-example-com-scheduler-1 51.49MiB / 384MiB
+baron-iso-example-com-websocket-1 35.77MiB / 256MiB
+baron-iso-example-com-worker-1 50.85MiB / 640MiB
+baron-mariadb 248MiB / 1.5GiB
 
 4 stop/start iso → ok; developer 2 (own key) listed both sites and restarted erp.example.com; server audit records of site actions: 3
 
-5 reboot: both sites running again (unless-stopped); erp.example.com via new tunnel http://127.0.0.1:37593 → {"message":"pong"}
+5 reboot: both sites running again (unless-stopped); erp.example.com via new tunnel http://127.0.0.1:45103 → {"message":"pong"}
 
-6 remove iso.example.com keep → backup /var/lib/baron/backups/iso-example-com/20261127-084842-pre-remove (20261127_141840-iso_example_com-database.sql.gz, 20261127_141840-iso_example_com-files.tar, 20261127_141840-iso_example_com-private-files.tar, 20261127_141840-iso_example_com-site_config_backup.json, manifest.json), volumes kept; delete → volumes gone; remove erp.example.com delete → backup /var/lib/baron/backups/erp-example-com/20261127-084858-pre-remove, database _893fe862dff7d367 and its user dropped from the shared MariaDB
+6 remove iso.example.com keep → backup /var/lib/baron/backups/iso-example-com/20261128-155202-pre-remove (20261128_212201-iso_example_com-database.sql.gz, 20261128_212201-iso_example_com-files.tar, 20261128_212201-iso_example_com-private-files.tar, 20261128_212201-iso_example_com-site_config_backup.json, manifest.json), volumes kept; delete → volumes gone; remove erp.example.com delete → backup /var/lib/baron/backups/erp-example-com/20261128-155217-pre-remove, database _e23adcd7eaa26de9 and its user dropped from the shared MariaDB
 
 7 leftovers units/setup/networks/containers/shared-db = 0/0/0/1/1; leak scan 0/0/0/0

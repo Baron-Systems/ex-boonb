@@ -1,0 +1,11 @@
+setup: Build Server VM Build; private_build on its git server (deploy key there only); profile p-shop11 rev 1 (frappe) → 9e9a9bd88c97 in 14.4 min
+
+1 staging.shop11.example.com on VM Docker from 9e9a9bd88c97 (copied, same image id sha256:c43e147e427d); test.shop11.example.com on VM Build
+
+2 Add App on test.shop11.example.com: rev 2 → 36f1e876982c; build 2.7 min (frappe layer CACHED); whole command 4.1 min; installed: frappe, private_build
+
+3 Add App on staging.shop11.example.com: rev 2 reused, 36f1e876982c copied; VM Docker has no deploy key
+
+4 Update App private_build → rev 3 95f67626ea23: build 2.9 min (frappe CACHED); test.shop11.example.com done, staging.shop11.example.com done
+
+5 no archive or upload left; no sources / git context / key copies left

@@ -1,3 +1,4 @@
+import type { BuildServer } from '../build/BuildServer';
 import { AppStore } from '../apps/AppStore';
 import { appLabel, checkBranch, checkCommit, parseGitUrl } from '../apps/model';
 import { BaronStateService } from '../baron/BaronStateService';
@@ -17,6 +18,8 @@ export interface ProfileCommandDeps {
   docs: DocProvider;
   prompter: () => Prompter;
   syncKnownHosts: () => Promise<void>;
+  /** Phase 11: profiles live on the Build Server (asked once when none is chosen) */
+  buildServer?: BuildServer;
 }
 
 /** Arguments that tests/automation may pass to skip pickers. */
@@ -34,6 +37,9 @@ async function serverOf(d: ProfileCommandDeps, a: ProfileArgs): Promise<string> 
   if (a.serverId) {
     d.servers.require(a.serverId);
     return a.serverId;
+  }
+  if (d.buildServer) {
+    return d.buildServer.require(d.prompter());
   }
   const list = d.servers.list().filter((s) => s.status === 'verified');
   if (!list.length) {

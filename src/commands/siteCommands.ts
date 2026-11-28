@@ -1,4 +1,8 @@
-import { BuildService, hash12Of } from '../build/BuildService';
+import type { BuildServer } from '../build/BuildServer';
+import { BuildService } from '../build/BuildService';
+import { availableImages, supplyImage } from '../build/imageSupply';
+import type { ImageTransfer } from '../build/ImageTransfer';
+import type { SafetyGate } from '../ops/safety';
 import { ServerStore } from '../core/config/serverStore';
 import { BaronError } from '../core/errors';
 import { required } from '../core/required';
@@ -37,6 +41,10 @@ export interface SiteCommandDeps {
   cloudflare?: () => Promise<CloudflareClient | undefined>;
   /** registers a secret with the log redactor (the tunnel token) */
   addSecret?: (v: string) => void;
+  /** Phase 11: images of the Build Server, copied to the site's server when chosen */
+  buildServer?: BuildServer;
+  images?: ImageTransfer;
+  gate?: SafetyGate;
   /** tests: replaces the https reachability check */
   httpsPing?: (site: string) => Promise<boolean>;
   /** tests: how long to wait for DNS / the certificate (ms) */
@@ -84,36 +92,6 @@ async function siteOf(d: SiteCommandDeps, serverId: string, a: SiteArgs, title: 
   return s;
 }
 
-/** Built images usable for sites: the latest revision of each profile with a finished build of the current template. */
-async function imagesOf(d: SiteCommandDeps, serverId: string): Promise<Array<{ hash12: string; label: string; apps: string[] }>> {
-  const out: Array<{ hash12: string; label: string; apps: string[] }> = [];
-  for (const p of await d.profiles.list(serverId)) {
-    for (const rev of [...p.revisions].reverse()) {
-      const r = await d.profiles.read(serverId, p.id, rev).catch(() => undefined);
-      if (!r) {
-        continue;
-      }
-      const st = await d.build.status(serverId, hash12Of(r)).catch(() => undefined);
-      if (st?.state === 'done' && st.manifest) {
-        out.push({ hash12: hash12Of(r), label: `${r.name} rev ${r.revision}`, apps: Object.keys(st.manifest.verify.apps) });
-        break;
-      }
-    }
-  }
-  // Phase 10: images copied from another server (Copy Image / Promote) have no profile here but are fully usable
-  for (const i of await d.sites.images(serverId).catch(() => [])) {
-    if (out.some((x) => x.hash12 === i.tag) || !/^[0-9a-f]{12}$/.test(i.tag)) {
-      continue;
-    }
-    const st = await d.build.status(serverId, i.tag).catch(() => undefined);
-    if (st?.state === 'done' && st.manifest) {
-      const p = st.manifest.profile;
-      out.push({ hash12: i.tag, label: `${p?.id ?? 'image'} rev ${p?.revision ?? '?'} (copied from another server)`, apps: Object.keys(st.manifest.verify.apps) });
-    }
-  }
-  return out;
-}
-
 /** New Site wizard → plan → approval → creation on the server (followed live). */
 export async function newSite(d: SiteCommandDeps, arg: unknown): Promise<SiteRecord | { site: string; state: string }> {
   const a = args(arg);
@@ -121,9 +99,9 @@ export async function newSite(d: SiteCommandDeps, arg: unknown): Promise<SiteRec
   await d.syncKnownHosts();
   const server = d.servers.require(serverId);
   const p = d.prompter();
-  const images = await imagesOf(d, serverId);
+  const images = await availableImages(d, serverId);
   if (!images.length) {
-    throw new BaronError('Validation', `No built image on "${server.name}". Build an image from a Framework Profile first ("Build Image…").`);
+    throw new BaronError('Validation', `No built image on "${server.name}"${d.buildServer?.id && d.buildServer.id !== serverId ? ' or the Build Server' : ''}. Build an image from a Framework Profile first ("Build Image…").`);
   }
   const given = a.hash12 && !images.some((i) => i.hash12 === a.hash12) ? await d.build.status(serverId, a.hash12).catch(() => undefined) : undefined;
   if (a.hash12 && !images.some((i) => i.hash12 === a.hash12) && given?.state !== 'done') {
@@ -160,6 +138,7 @@ export async function newSite(d: SiteCommandDeps, arg: unknown): Promise<SiteRec
   required(await p.input({ title: 'New Site (6/6): repeat the password', prompt: 'Repeat the Administrator password.', password: true, validate: (v) => (v === pw ? undefined : 'The passwords differ.') }));
   const n: NewSite = { site, hash12: img.hash12, mode, tier, apps, registry: d.build.effectiveSources().imageRegistry };
   await d.docs.show(`New site — ${site}`, d.sites.planText(server.name, n, img.label));
+  await supplyImage(d, img, serverId);
   const started = await d.sites.create(serverId, n, pw);
   if (a.noWait) {
     return { site, state: started.state };
@@ -617,13 +596,14 @@ export async function updateSite(d: SiteCommandDeps, arg: unknown): Promise<Site
   if (s.state !== 'ready' && s.state !== 'update-failed') {
     throw new BaronError('Validation', `${s.site} is ${s.state}; only a ready site (or one whose update failed) can be updated.`);
   }
-  const images = (await imagesOf(d, serverId)).filter((i) => i.hash12 !== s.hash12);
+  const images = (await availableImages(d, serverId)).filter((i) => i.hash12 !== s.hash12);
   if (!images.length && !a.hash12) {
     throw new BaronError('Validation', 'No other built image on this server. Create a new profile revision and build it first ("New Profile Revision…", "Build Image…").');
   }
   const img = a.hash12
-    ? { hash12: a.hash12, label: `baron/frappe:${a.hash12}`, apps: [] as string[] }
+    ? (images.find((i) => i.hash12 === a.hash12) ?? { hash12: a.hash12, label: `baron/frappe:${a.hash12}`, apps: [] as string[] })
     : required(await d.prompter().pick(images.map((i) => ({ label: i.label, description: `baron/frappe:${i.hash12}`, detail: i.apps.join(', '), value: i })), { title: `Update ${s.site} — new image` }));
+  await supplyImage(d, img, serverId);
   const [from, to] = await Promise.all([d.build.status(serverId, s.hash12).catch(() => undefined), d.build.status(serverId, img.hash12).catch(() => undefined)]);
   const fa = from?.manifest?.verify.apps ?? {};
   const ta = to?.manifest?.verify.apps ?? {};

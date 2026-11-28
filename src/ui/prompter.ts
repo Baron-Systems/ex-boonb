@@ -15,6 +15,8 @@ export interface PickItem<T> {
   description?: string;
   detail?: string;
   value: T;
+  /** pickMany: selected at the start */
+  picked?: boolean;
 }
 
 /**
@@ -79,7 +81,7 @@ export class VsCodePrompter implements Prompter {
 
   async pickMany<T>(items: PickItem<T>[], opts: { title: string; placeHolder?: string }): Promise<T[] | undefined> {
     const picked = await vscode.window.showQuickPick(
-      items.map((i) => ({ label: i.label, description: i.description, detail: i.detail, value: i.value })),
+      items.map((i) => ({ label: i.label, description: i.description, detail: i.detail, value: i.value, picked: i.picked })),
       { title: opts.title, placeHolder: opts.placeHolder, canPickMany: true, ignoreFocusOut: true },
     );
     return picked?.map((p) => p.value);

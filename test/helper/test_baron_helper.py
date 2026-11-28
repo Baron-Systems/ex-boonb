@@ -416,6 +416,44 @@ class TestBuild(Base):
         rc, out, _ = self.build()
         self.assertEqual(json.loads(out)["state"], "exists")
 
+    def test_layered_builder_3_one_layer_per_app_in_order_and_git_from_its_own_context(self):
+        r = self.profile(lambda r: r["builder"].__setitem__("version", "baron-builder/3"))
+        h = r["hash"][:12]
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        st = self.status(h)
+        self.assertEqual(st["state"], "done", st)
+        self.assertEqual(st["manifest"]["builder"], "baron-builder/3")
+        df = open(os.path.join(self.h.root, "last-Dockerfile")).read()
+        self.assertNotIn("-e apps/frappe -e apps/erpnext", df, "no single install of every app")
+        self.assertNotIn("{", df.split("FROM ", 1)[1].split("LABEL")[0].replace("{}", "").replace("'{{}}'", ""), "every placeholder rendered")
+        pos = [df.index("COPY --chown=frappe:frappe apps/%s ./apps/%s\n" % (n, n)) for n in ("frappe", "erpnext", "private_app")]
+        self.assertEqual(pos, sorted(pos), "frappe first, then the profile's order")
+        for n in ("frappe", "erpnext", "private_app"):
+            self.assertIn("frappe build --app %s --production" % n, df)
+            self.assertIn("COPY --from=gitdirs --chown=frappe:frappe %s ./apps/%s/.git" % (n, n), df)
+        self.assertLess(df.index("frappe build --app private_app"), df.index("COPY --from=gitdirs"), ".git after every app layer")
+        self.assertIn('com.baronsystems.builder="baron-builder/3"', df)
+        g = json.load(open(os.path.join(self.h.root, "last-gitctx.json")))
+        self.assertTrue(g["argv"])
+        self.assertEqual(g["dirs"], ["erpnext", "frappe", "private_app"])
+        self.assertTrue(all(g["heads"].values()), g)
+        self.assertEqual(g["gitInTree"], [], "work trees without .git: a new fetch does not invalidate the cache")
+        d = os.path.join(self.h.root, "var/lib/baron/build", h)
+        self.assertEqual(sorted(os.listdir(d)), ["Dockerfile", "build.log", "manifest.json", "status.json"], "git context removed too")
+
+    def test_builder_2_revisions_still_build_the_old_way(self):
+        r = self.profile()
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        df = open(os.path.join(self.h.root, "last-Dockerfile")).read()
+        self.assertIn("-e apps/frappe -e apps/erpnext -e apps/private_app", df)
+        self.assertNotIn("gitdirs", df)
+        g = json.load(open(os.path.join(self.h.root, "last-gitctx.json")))
+        self.assertFalse(g["argv"])
+        self.assertEqual(g["gitInTree"], ["erpnext", "frappe", "private_app"])
+        self.assertEqual(self.status(r["hash"][:12])["manifest"]["builder"], "baron-builder/2")
+
     def test_tampered_or_unsupported_profiles_are_refused(self):
         r = self.profile()
         path = os.path.join(self.h.root, "opt/baron/profiles/p-erp-test/rev-1.json")

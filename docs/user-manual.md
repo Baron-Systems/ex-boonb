@@ -225,9 +225,22 @@ BARON
 
 **الـ Revision:** كل حفظ للوصفة يثبّت commit محددًا لكل مستودع، فالبناء نفسه يعطي نفس الكود دائمًا.
 
+### 6.0 سيرفر البناء (Build Server) — من 1.1.0
+
+**أنت تختار سيرفرًا واحدًا للبناء.** عليه تُحفظ كل الـ Profiles، وعليه تُبنى كل الصور. السيرفرات الأخرى تأخذ الصور منه بالنقل، ولا تبني شيئًا.
+
+- **الاختيار:** كليك يمين على السيرفر ← **Set as Build Server**. أو تسألك الإضافة أول مرة تحتاج فيها بناء.
+- **يظهر بجانبه:** `★ build server`.
+- **التغيير:** متى شئت، بنفس الزر على سيرفر آخر.
+- **الأفضل:** سيرفر تجربة. البناء يأخذ معالجًا وذاكرة وحوالي 15 GB من القرص، فلا تثقل به سيرفرات الإنتاج.
+- **قسم Framework Profiles:** صار قسمًا مستقلًا في الشريط الجانبي (تحت Applications)، ويعرض Profiles سيرفر البناء لكل السيرفرات.
+- **Profiles قديمة على سيرفر آخر** (من قبل 1.1.0): تظهر تحته باسم **Framework Profiles (local)**. انقلها بكليك يمين على السيرفر ← **Move Profiles to Build Server…**. تُنسخ كما هي، ولا يُحذف شيء.
+- **النقل التلقائي:** في **New Site** و **Update Site** تظهر صور سيرفر البناء أيضًا، مكتوب بجانبها "copied when used". إن اخترت واحدة، تُنقل للسيرفر أولًا (تأكيد واحد للنقل)، ثم يكمل العمل كالعادة.
+- **البناء أسرع:** كل تطبيق في طبقة مستقلة. إذا تغيّر تطبيق واحد، يُعاد بناؤه هو وما بعده فقط، والباقي يؤخذ من الـ cache.
+
 ### 6.1 New Framework Profile…
 
-السيرفر ← **Framework Profiles** ← زر `+`:
+قسم **Framework Profiles** ← زر `+` (أو السيرفر ← Framework Profiles قبل اختيار سيرفر البناء):
 1. الاسم، مثل `erp`.
 2. نسخة Frappe: **head** (آخر commit في الفرع) أو commit محدد.
 3. اختر التطبيقات من القائمة (pick many).
@@ -485,6 +498,14 @@ BARON
 | **Check Site** | فحص: يرد؟ الـ scheduler يعمل؟ الصيانة؟ | للتأكد السريع |
 | **Install App…** | تثبيت تطبيق **موجود في صورة الموقع** (مع backup قبله) | بعد إضافة تطبيق للـ Profile وتحديث الموقع |
 | **Remove App…** | إزالة تطبيق من الموقع (مع backup قبله) | |
+| **Add App to Site…** (1.1.0) | **كل الخطوات بضغطة:** تختار تطبيقًا من Applications، والإضافة تعمل revision جديدة، ثم تبني على سيرفر البناء، ثم تنقل الصورة، ثم تحدّث الموقع، ثم تثبّت التطبيق | لإضافة تطبيق ليس في صورة الموقع |
+
+**Add App to Site… بالتفصيل:**
+- تأكيد واحد للعملية كلها، وتُعرض الخطة قبله.
+- باقي التطبيقات وصورة الأساس تبقى كما هي، فيتغيّر فقط التطبيق الجديد.
+- backup قبل التحديث، وقبل التثبيت.
+- المواقع الأخرى التي تستعمل نفس الـ Profile لا تتغيّر.
+- إن كان التطبيق موجودًا في الصورة أصلًا، يُثبَّت فقط، بلا بناء ولا تحديث.
 
 **إن فشل Migrate أو Install أو Remove:** يتوقف الموقع، ويُذكر لك اسم النسخة التي تستعيدها.
 
@@ -570,6 +591,23 @@ New App ──► Dev Site (تعديل، commit، push) ──► Deploy to Stag
                                                    ▲
                     Clone to Staging (نسخة من الإنتاج، الإيميلات معطلة) ─┘
 ```
+
+### 16.0 الطريق الأسهل: Update App… (1.1.0)
+
+**عدّلت تطبيقك ورفعته على GitHub؟** كليك يمين على التطبيق في **Applications** ← **Update App…**:
+
+1. يجلب آخر commit من الفرع.
+2. يجد **كل المواقع التي فيها هذا التطبيق، على كل السيرفرات**، فتختار منها (الافتراضي: كلها).
+3. يبني **مرة واحدة** على سيرفر البناء. لا يتغيّر إلا commit هذا التطبيق، وصورة الأساس تبقى، فالبناء سريع.
+4. يحدّث **مواقع test و staging أولًا**.
+5. **⏸ يتوقف ويسألك:** "افتح مواقع التجربة وجرّبها". اكتب `production` للمتابعة، أو Esc للتوقف، فلا تُلمس مواقع الإنتاج.
+6. يحدّث **مواقع الإنتاج** واحدًا بعد الآخر. **أول فشل يوقف الباقي**، والموقع الفاشل يبقى متوقفًا ومعه **Rollback Update…**.
+7. في النهاية: تقرير بكل موقع (✔ أو ✖ أو لم يبدأ).
+
+**ملاحظات:**
+- كل موقع يأخذ **أحدث revision** من الـ Profile الخاص به، مع الـ commit الجديد.
+- لا يوجد موقع تجربة؟ تأكيد واحد قبل البدء، ثم الإنتاج مباشرة.
+- **Deploy to Staging** و **Promote** (أدناه) باقيان لمن يريد التحكم خطوة بخطوة.
 
 **تحتاج:**
 - **ثلاثة أنواع من السيرفرات:**
@@ -789,6 +827,7 @@ New App ──► Dev Site (تعديل، commit، push) ──► Deploy to Stag
 3. **Applications:** Export من الجهاز القديم، ثم Import في الجديد.
 4. **إن كنت تستخدم سيرفر نسخ خارجي:** **Enter Backup Key…** بالمفتاح الذي حفظته.
 5. **Cloudflare:** Connect Cloudflare مرة أخرى.
+6. **سيرفر البناء:** اختياره محفوظ على جهازك فقط. على الجهاز الجديد اختره مرة أخرى بـ **Set as Build Server** (نفس السيرفر)، فتظهر نفس الـ Profiles.
 
 ### أين تُحفظ كلمات المرور والمفاتيح؟
 
@@ -851,6 +890,32 @@ New App ──► Dev Site (تعديل، commit، push) ──► Deploy to Stag
 
 نعم، مرة واحدة لكل موقع: **Scheduler On**، ثم **Check Site** للتأكد. قبل 1.0.0 كانت المواقع تُنشأ والمهام المجدولة متوقفة.
 
+### لماذا سيرفر بناء واحد؟ (1.1.0)
+
+- **تبني مرة واحدة:** 3 سيرفرات لا تعني 3 عمليات بناء.
+- **النسخة نفسها في كل مكان:** ما جرّبته على سيرفر التجربة هو بالضبط ما يصل إلى الإنتاج، لأن الصورة تُنقل ولا يُعاد بناؤها.
+- **سيرفرات الإنتاج لا تتعب بالبناء،** ولا تحتاج مفاتيح GitHub.
+
+### هل أستطيع تغيير سيرفر البناء؟
+
+نعم، بـ **Set as Build Server** على سيرفر آخر:
+- الصور الموجودة على كل سيرفر تبقى، والمواقع تعمل كما هي.
+- الـ Profiles تبقى على السيرفر القديم. انقلها للجديد بـ **Move Profiles to Build Server…** (كليك يمين على السيرفر القديم).
+- أول بناء على السيرفر الجديد يكون كاملًا (حوالي 10 دقائق)، لأن الـ cache على السيرفر القديم.
+
+### تحديث تطبيق واحد: كم يأخذ البناء؟
+
+- **أول بناء:** كامل (حوالي 10 دقائق).
+- **بعده،** إذا تغيّر تطبيق واحد: يُبنى هو وما بعده فقط، والباقي من الـ cache.
+- **إذا ضغطت Clear Build Cache:** البناء التالي كامل.
+
+### Update App توقف وسألني: ماذا أفعل؟
+
+هذا مقصود. مواقع التجربة تحدّثت، ومواقع الإنتاج لم تُلمس بعد.
+- افتح مواقع التجربة وجرّب.
+- **كل شيء سليم؟** اكتب `production` واضغط Enter.
+- **وجدت مشكلة؟** اضغط Esc، فتبقى مواقع الإنتاج على النسخة القديمة. أصلح التطبيق، ثم Update App من جديد.
+
 ---
 
 ## 19. مشاكل شائعة وحلولها
@@ -860,7 +925,8 @@ New App ──► Dev Site (تعديل، commit، push) ──► Deploy to Stag
 | السيرفر ✖ أحمر لا يتصل | **Test Connection** وانظر الرسالة. تأكد من المفتاح والمنفذ. إن قال "host key changed" فالسيرفر تغيّر: تحقق من السبب قبل أي شيء |
 | "Changes require a verified Baron Helper" | **Install / Upgrade Baron Helper…** |
 | بعد تحديث الإضافة الأوامر ترفض | **Install / Upgrade Baron Helper…** على كل سيرفر |
-| فشل Build Image | **Show Build Log**. غالبًا مستودع خاص بلا deploy key ← **Check Access on Server…** |
+| فشل Build Image | **Show Build Log**. غالبًا مستودع خاص بلا deploy key **على سيرفر البناء** ← **Check Access on Server…** |
+| "The profile … is not on the Build Server" | الموقع من Profile قديم على سيرفره: **Move Profiles to Build Server…** على ذلك السيرفر |
 | الإيميلات المجدولة لا تُرسل | **Check Site**، وإن كان scheduler off: **Scheduler On** |
 | Set Domain يرفض: DNS | سجل A لا يشير للسيرفر، أو يوجد سجل AAAA قديم. صحح DNS وانتظر |
 | الموقع `update-failed` | **Rollback Update…**، أو أصلح الصورة ثم Update مرة أخرى |
@@ -885,13 +951,17 @@ Add Server · Import Servers from SSH Config · Refresh · Open Dashboard · Ope
 | الاتصال | Verify Host Key · Connect · Test Connection · Disconnect |
 | الفحص | Run Preflight · Show Preflight Report · Open Dashboard · Open Monitor |
 | الإدارة | Edit Server · Remove Server |
-| الأدوات | Prepare Server for Baron · Show Baron State · Install / Upgrade Baron Helper · Check Docker Access · Show Server Audit Log · Open Server Terminal · Install Docker · Show Server Jobs · Show Audit Log · Clear Build Cache |
+| الأدوات | Prepare Server for Baron · Show Baron State · Install / Upgrade Baron Helper · Check Docker Access · Show Server Audit Log · Open Server Terminal · Install Docker · Show Server Jobs · Show Audit Log · Clear Build Cache · Set as Build Server · Move Profiles to Build Server |
 | النسخ | Open Backup Center · Enable / Disable Offsite Backups · Show Offsite Status · Test Offsite Connection · Send Backups Offsite Now · Prepare Backup Server |
 | أخرى | Update Sites in Bulk · Remove Baron Helper |
 
-### Framework Profiles
+### Framework Profiles (قسم مستقل من 1.1.0: Profiles سيرفر البناء)
+- **بلا سيرفر بناء:** زر **Choose Build Server**.
 - **على القسم:** New Framework Profile · Refresh Framework Profiles.
 - **على Profile:** Show · Validate · New Profile Revision · Build Image · Show Image / Build Status · Show Build Log · Cancel Image Build.
+
+### Applications
+- **على تطبيق:** … · **Update App…** (1.1.0: آخر commit على كل المواقع، التجربة أولًا ثم توقف قبل الإنتاج).
 
 ### Sites
 - **على القسم:** New Site · Refresh Sites · Remove Unused Images.
@@ -904,7 +974,7 @@ Add Server · Import Servers from SSH Config · Refresh · Open Dashboard · Ope
 | الدومين | Set Domain (HTTPS) · Remove Domain |
 | التحديث | Update Site · Rollback Update · Change Size |
 | الصيانة | Clear Cache · Maintenance Mode On/Off · Scheduler On/Off · Migrate · Check Site |
-| التطبيقات | Install App · Remove App |
+| التطبيقات | Add App to Site · Install App · Remove App |
 | التطوير | Make Dev Site · Open Dev Site in VS Code · Build Assets |
 | Staging | Clone to Staging · Staging Mode On/Off · Deploy to Staging · Promote to Production · Copy Image to Server |
 | خطير | Remove Site |

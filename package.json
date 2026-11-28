@@ -2,7 +2,7 @@
   "name": "baron-server-manager",
   "displayName": "Baron Server Manager",
   "description": "Private tool to manage Frappe sites on remote Docker VPS servers over SSH.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "baron-systems",
   "private": true,
   "license": "SEE LICENSE IN LICENSE.txt",
@@ -33,6 +33,10 @@
         {
           "id": "baron.apps",
           "name": "%baron.apps.viewName%"
+        },
+        {
+          "id": "baron.profiles",
+          "name": "Framework Profiles"
         }
       ]
     },
@@ -44,6 +48,16 @@
       {
         "view": "baron.apps",
         "contents": "%baron.apps.welcome%"
+      },
+      {
+        "view": "baron.profiles",
+        "when": "!baron.hasBuildServer",
+        "contents": "No Build Server chosen yet. Framework Profiles live on ONE server of your choice and every image is built there; the other servers receive the images by transfer (no build there).\n[Choose Build Server](command:baron.buildServer.set)"
+      },
+      {
+        "view": "baron.profiles",
+        "when": "baron.hasBuildServer",
+        "contents": "No profiles listed. Connect the Build Server and refresh, or create one.\n[New Framework Profile](command:baron.profiles.new)\n[Refresh](command:baron.profiles.refresh)"
       }
     ],
     "commands": [
@@ -775,6 +789,29 @@
         "command": "baron.images.copyTo",
         "title": "Copy Image to Server…",
         "category": "Baron"
+      },
+      {
+        "command": "baron.buildServer.set",
+        "title": "Set as Build Server",
+        "category": "Baron",
+        "icon": "$(star-full)"
+      },
+      {
+        "command": "baron.profiles.moveToBuildServer",
+        "title": "Move Profiles to Build Server…",
+        "category": "Baron"
+      },
+      {
+        "command": "baron.sites.addApp",
+        "title": "Add App to Site…",
+        "category": "Baron",
+        "icon": "$(add)"
+      },
+      {
+        "command": "baron.apps.update",
+        "title": "Update App…",
+        "category": "Baron",
+        "icon": "$(cloud-download)"
       }
     ],
     "menus": {
@@ -828,6 +865,21 @@
           "command": "baron.apps.newApp",
           "when": "view == baron.apps",
           "group": "navigation@0"
+        },
+        {
+          "command": "baron.profiles.new",
+          "when": "view == baron.profiles && baron.hasBuildServer",
+          "group": "navigation@1"
+        },
+        {
+          "command": "baron.profiles.refresh",
+          "when": "view == baron.profiles && baron.hasBuildServer",
+          "group": "navigation@2"
+        },
+        {
+          "command": "baron.buildServer.set",
+          "when": "view == baron.profiles",
+          "group": "more@1"
         }
       ],
       "view/item/context": [
@@ -1078,22 +1130,22 @@
         },
         {
           "command": "baron.profiles.show",
-          "when": "view == baron.servers && viewItem == profile",
+          "when": "view =~ /^baron\\.(servers|profiles)$/ && viewItem == profile",
           "group": "inline@1"
         },
         {
           "command": "baron.profiles.validate",
-          "when": "view == baron.servers && viewItem == profile",
+          "when": "view =~ /^baron\\.(servers|profiles)$/ && viewItem == profile",
           "group": "1_profile@1"
         },
         {
           "command": "baron.profiles.newRevision",
-          "when": "view == baron.servers && viewItem == profile",
+          "when": "view =~ /^baron\\.(servers|profiles)$/ && viewItem == profile",
           "group": "1_profile@2"
         },
         {
           "command": "baron.profiles.show",
-          "when": "view == baron.servers && viewItem == profile",
+          "when": "view =~ /^baron\\.(servers|profiles)$/ && viewItem == profile",
           "group": "1_profile@0"
         },
         {
@@ -1118,27 +1170,27 @@
         },
         {
           "command": "baron.profiles.buildImage",
-          "when": "view == baron.servers && viewItem == profile",
+          "when": "view =~ /^baron\\.(servers|profiles)$/ && viewItem == profile",
           "group": "inline@2"
         },
         {
           "command": "baron.profiles.buildImage",
-          "when": "view == baron.servers && viewItem == profile",
+          "when": "view =~ /^baron\\.(servers|profiles)$/ && viewItem == profile",
           "group": "2_image@1"
         },
         {
           "command": "baron.profiles.buildStatus",
-          "when": "view == baron.servers && viewItem == profile",
+          "when": "view =~ /^baron\\.(servers|profiles)$/ && viewItem == profile",
           "group": "2_image@2"
         },
         {
           "command": "baron.profiles.buildLog",
-          "when": "view == baron.servers && viewItem == profile",
+          "when": "view =~ /^baron\\.(servers|profiles)$/ && viewItem == profile",
           "group": "2_image@3"
         },
         {
           "command": "baron.profiles.cancelBuild",
-          "when": "view == baron.servers && viewItem == profile",
+          "when": "view =~ /^baron\\.(servers|profiles)$/ && viewItem == profile",
           "group": "2_image@4"
         },
         {
@@ -1340,6 +1392,11 @@
           "command": "baron.sites.check",
           "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
           "group": "6_maint@7"
+        },
+        {
+          "command": "baron.sites.addApp",
+          "when": "view == baron.servers && viewItem =~ /^site\\.ready(\\.prev)?$/",
+          "group": "7_apps@0"
         },
         {
           "command": "baron.sites.installApp",
@@ -1565,6 +1622,26 @@
           "command": "baron.images.copyTo",
           "when": "view == baron.servers && viewItem =~ /^server\\.verified\\.[a-z]+\\.connected$/",
           "group": "7_backup@7"
+        },
+        {
+          "command": "baron.buildServer.set",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./",
+          "group": "3_tools@0"
+        },
+        {
+          "command": "baron.profiles.moveToBuildServer",
+          "when": "view == baron.servers && viewItem =~ /^server\\.verified\\./ && baron.hasBuildServer",
+          "group": "3_tools@0"
+        },
+        {
+          "command": "baron.apps.update",
+          "when": "view == baron.apps && viewItem =~ /^app\\./",
+          "group": "inline@0"
+        },
+        {
+          "command": "baron.apps.update",
+          "when": "view == baron.apps && viewItem =~ /^app\\./",
+          "group": "0_update@1"
         }
       ],
       "editor/title": [
@@ -1825,7 +1902,7 @@
     "test:unit": "npm run compile-tests && mocha --ui tdd \"out/test/unit/**/*.test.js\"",
     "test:integration": "npm run build && npm run compile-tests && node out/test/integration/runTests.js",
     "test": "npm run test:unit && npm run test:integration",
-    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-server-manager-1.0.0.vsix",
+    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-server-manager-1.1.0.vsix",
     "test:vm": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm. node out/test/integration/runTests.js",
     "test:vm4a": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4a node out/test/integration/runTests.js",
     "test:vm4b": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4b node out/test/integration/runTests.js",
@@ -1841,7 +1918,8 @@
     "test:vm9": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm9 node out/test/integration/runTests.js",
     "test:vm10": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm10 node out/test/integration/runTests.js",
     "test:real": "npm run build && npm run compile-tests && env $(grep -v '^#' ~/.local/share/baron-test-vms/real.env | xargs) BARON_REAL=1 BARON_VM_TESTS=1 BARON_TEST_ONLY=real node out/test/integration/runTests.js",
-    "test:realops": "npm run build && npm run compile-tests && env $(grep -v '^#' ~/.local/share/baron-test-vms/real.env | xargs) BARON_REAL=1 BARON_VM_TESTS=1 BARON_TEST_ONLY=realops node out/test/integration/runTests.js"
+    "test:realops": "npm run build && npm run compile-tests && env $(grep -v '^#' ~/.local/share/baron-test-vms/real.env | xargs) BARON_REAL=1 BARON_VM_TESTS=1 BARON_TEST_ONLY=realops node out/test/integration/runTests.js",
+    "test:vm11": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm11 node out/test/integration/runTests.js"
   },
   "devDependencies": {
     "@eslint/js": "9.14.0",

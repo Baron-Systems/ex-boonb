@@ -377,6 +377,8 @@ export async function deployToStaging(d: DevCommandDeps, arg: unknown): Promise<
     name: rev.name, profileId: rev.profileId, revision: next,
     framework: { repoUrl: rev.framework.repoUrl, branch: comp.name === 'frappe' ? branch : rev.framework.branch, commit: comp.name === 'frappe' ? head?.sha : rev.framework.commit },
     apps: rev.apps.map((x) => (x.name === appName ? { appId: x.appId, branch, ...(head ? { commit: head.sha } : {}) } : { appId: x.appId, branch: x.branch, commit: x.commit })),
+    // 1.1.0: same base image and Node as the running revision, so only the changed application is rebuilt
+    keepPins: { builder: rev.builder, runtime: rev.runtime },
   };
   const as = await p.progress('Baron: resolving the new revision (read-only)', () => d.profiles.assemble(server.id, spec as never));
   if (!as.draft) {

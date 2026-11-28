@@ -1,3 +1,4 @@
+import type { BuildServer } from '../build/BuildServer';
 import { BuildService, BuildStatus, FINAL_BUILD_STATES, hash12Of, renderManifest } from '../build/BuildService';
 import { ServerStore } from '../core/config/serverStore';
 import { BaronError } from '../core/errors';
@@ -16,6 +17,8 @@ export interface BuildCommandDeps {
   prompter: () => Prompter;
   output: { append(s: string): void; show(preserveFocus?: boolean): void };
   syncKnownHosts: () => Promise<void>;
+  /** Phase 11: images are built on the Build Server (asked once when none is chosen) */
+  buildServer?: BuildServer;
 }
 
 interface BuildArgs {
@@ -35,6 +38,9 @@ async function serverOf(d: BuildCommandDeps, a: BuildArgs, title: string): Promi
   if (a.serverId) {
     d.servers.require(a.serverId);
     return a.serverId;
+  }
+  if (d.buildServer) {
+    return d.buildServer.require(d.prompter());
   }
   const list = d.servers.list().filter((s) => s.status === 'verified');
   if (!list.length) {
