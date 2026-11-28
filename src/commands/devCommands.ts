@@ -80,12 +80,12 @@ async function pickServer(d: DevCommandDeps, id: string | undefined, title: stri
 
 const notProduction = (s: ServerRecord) => s.environment !== 'production';
 
-async function pickSite(d: DevCommandDeps, serverId: string, site: string | undefined, title: string, filter: (s: SiteRecord) => boolean = (s) => s.state === 'ready'): Promise<SiteRecord> {
+async function pickSite(d: DevCommandDeps, serverId: string, site: string | undefined, title: string, filter: (s: SiteRecord) => boolean = (s) => s.state === 'ready', why?: string): Promise<SiteRecord> {
   const list = (await d.sites.list(serverId)).filter(filter);
   const name = site ?? required(await d.prompter().pick(list.map((s) => ({ label: s.site, description: `${s.state} · ${s.mode} · ${s.tier}${(s as SiteRecord & { dev?: unknown }).dev ? ' · dev' : ''}${(s as SiteRecord & { staging?: unknown }).staging ? ' · staging' : ''}`, value: s.site })), { title }));
   const s = list.find((x) => x.site === name);
   if (!s) {
-    throw new BaronError('NotFound', `Site ${name} not found (or not ready).`);
+    throw new BaronError('NotFound', why ? `${name}: ${why}` : `Site ${name} not found (or not ready).`);
   }
   return s;
 }
@@ -188,7 +188,7 @@ export function devRemoteTarget(server: ServerRecord, dir: string): string {
 export async function openDevSite(d: DevCommandDeps, arg: unknown): Promise<string> {
   const a = A(arg);
   const server = await pickServer(d, a.serverId, 'Open Dev Site — server', notProduction);
-  const s = (await pickSite(d, server.id, a.site, 'Open Dev Site — site', (x) => !!(x as DevSite).dev)) as DevSite;
+  const s = (await pickSite(d, server.id, a.site, 'Open Dev Site — site', (x) => !!(x as DevSite).dev, 'is not a dev site. First run "Make Dev Site…" on it (test or staging server only); then Open Dev Site works.')) as DevSite;
   const target = devRemoteTarget(server, s.dev!.dir);
   if (!server.sshConfigAlias && server.port !== 22) {
     d.prompter().warn(`Remote-SSH reaches ${server.host} on port 22 unless ~/.ssh/config has a Host entry for it (port ${server.port}).`);
@@ -202,7 +202,7 @@ export async function openDevSite(d: DevCommandDeps, arg: unknown): Promise<stri
 export async function devBuildAssets(d: DevCommandDeps, arg: unknown): Promise<string> {
   const a = A(arg);
   const server = await pickServer(d, a.serverId, 'Build Assets — server', notProduction);
-  const s = (await pickSite(d, server.id, a.site, 'Build Assets — dev site', (x) => !!(x as DevSite).dev)) as DevSite;
+  const s = (await pickSite(d, server.id, a.site, 'Build Assets — dev site', (x) => !!(x as DevSite).dev, 'is not a dev site. First run "Make Dev Site…" on it (test or staging server only); then Open Dev Site works.')) as DevSite;
   const r = await d.prompter().progress(`Baron: building assets of ${s.dev!.apps.join(', ')}`, () =>
     d.sites.approvedChange(server.id, OP_H_SITE_DEV_BUILD, [s.site], `assets of ${s.site}`, [`frappe build --app for ${s.dev!.apps.join(', ')}, then clear-cache; the frontend reloads.`]));
   d.prompter().info(`${s.site}: assets rebuilt.`);
