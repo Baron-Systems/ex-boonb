@@ -1,4 +1,4 @@
-# دليل المستخدم — Baron Server Manager 1.0.0
+# دليل المستخدم — Baron Server Manager 1.1.1
 
 دليل عملي من التثبيت إلى نشر تطبيقك على الإنتاج: ماذا تضغط، وأين، وماذا يحدث بعدها.
 
@@ -55,8 +55,10 @@
 **التثبيت:**
 
 ```
-code --install-extension baron-server-manager-1.0.0.vsix
+code --install-extension "/المسار/الكامل/baron-server-manager-1.1.1.vsix"
 ```
+
+- **اكتب المسار الكامل للملف بين علامتي تنصيص.** المسار فيه مسافة (`ex boonb`)، وبدون التنصيص يظهر الخطأ `ENOENT`.
 
 أو من VS Code: Extensions ← `...` ← **Install from VSIX…** ← اختر الملف. بعدها تظهر أيقونة **Baron** في الشريط الجانبي.
 
@@ -649,7 +651,7 @@ New App ──► Dev Site (تعديل، commit، push) ──► Deploy to Stag
 - **تعديل Python:** يُطبَّق فور الحفظ (reload).
 - **`developer_mode` مفعّل:** تعديل DocType من الواجهة يُكتب في الكود.
 
-**أوامر موقع التطوير:**
+**أوامر موقع التطوير:** تعمل فقط على موقع صار Dev Site، أي بعد **Make Dev Site…**. على موقع عادي تظهر رسالة `is not a dev site`، فاعمل Make Dev Site… أولًا.
 - **Open Dev Site in VS Code:** يفتح المجلد عبر Remote-SSH في نافذة جديدة. عدّل، ثم **commit و push من VS Code** بحسابك.
   - إن كان السيرفر على منفذ أو مفتاح مختلف: أضف Host في `~/.ssh/config` وضعه في Edit Server ← SSH config alias.
 - **Build Assets (dev apps):** بعد تعديل JS أو CSS.
@@ -934,6 +936,7 @@ New App ──► Dev Site (تعديل، commit، push) ──► Deploy to Stag
 | فشل الإرسال الخارجي | **Test Offsite Connection**، ثم **Send Backups Offsite Now** |
 | ضاع مفتاح النسخ | النسخ الخارجية القديمة لا تُفك. جهّز سيرفر نسخ جديد واحفظ المفتاح |
 | Make Dev Site غير ظاهر أو مرفوض | السيرفر production. التطوير على test أو staging فقط |
+| `… is not a dev site` عند Open Dev Site أو Build Assets | الموقع عادي. كليك يمين عليه ← **Make Dev Site…** أولًا (على سيرفر test أو staging)، ثم Open Dev Site |
 | Open Dev Site لا يفتح | ثبّت Remote - SSH، وإن كان منفذ أو مفتاح خاص استخدم SSH config alias |
 
 **للمساعدة دائمًا:** **Show Logs** (سجل الإضافة) و **Show Server Audit Log** (ما حدث على السيرفر).
