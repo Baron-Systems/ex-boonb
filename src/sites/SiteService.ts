@@ -581,8 +581,10 @@ export class SiteService {
   }
 
   /** Upload a backup folder (with its manifest) in 8 MiB chunks to the server's staging area, then accept it there. */
-  async upload(serverId: string, site: string, srcDir: string, progress?: (msg: string) => void): Promise<string> {
-    const man = JSON.parse(await fs.readFile(path.join(srcDir, 'manifest.json'), 'utf8')) as BackupManifest;
+  /** `manifest` (1.1.2): built for a plain Frappe backup folder; it is sent from memory, the folder is only read. */
+  async upload(serverId: string, site: string, srcDir: string, progress?: (msg: string) => void, manifest?: BackupManifest): Promise<string> {
+    const man = manifest ?? (JSON.parse(await fs.readFile(path.join(srcDir, 'manifest.json'), 'utf8')) as BackupManifest);
+    const manBuf = manifest ? Buffer.from(JSON.stringify(manifest, null, 1)) : undefined;
     for (const f of man.files) {
       const st = await fs.stat(path.join(srcDir, f.name));
       if (st.size !== f.size) {
@@ -592,6 +594,14 @@ export class SiteService {
     const id = randomBytes(8).toString('hex');
     const CHUNK = 8 * 1024 * 1024;
     for (const name of ['manifest.json', ...man.files.map((f) => f.name)]) {
+      if (name === 'manifest.json' && manBuf) {
+        progress?.('manifest.json');
+        const r = await this.connections.run(serverId, OP_H_BACKUP_UPLOAD, [site, id, name, '0'], { stdinData: manBuf.toString('base64') });
+        if (r.code !== 0) {
+          throw new BaronError('Remote', `Upload of ${name} failed: ${helperReply(r.stdout)?.message ?? `exit ${r.code}`}`);
+        }
+        continue;
+      }
       const fh = await fs.open(path.join(srcDir, name), 'r');
       try {
         const buf = Buffer.alloc(CHUNK);

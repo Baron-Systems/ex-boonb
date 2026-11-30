@@ -1,4 +1,4 @@
-# دليل المستخدم — Baron Server Manager 1.1.1
+# دليل المستخدم — Baron Server Manager 1.1.2
 
 دليل عملي من التثبيت إلى نشر تطبيقك على الإنتاج: ماذا تضغط، وأين، وماذا يحدث بعدها.
 
@@ -55,7 +55,7 @@
 **التثبيت:**
 
 ```
-code --install-extension "/المسار/الكامل/baron-server-manager-1.1.1.vsix"
+code --install-extension "/المسار/الكامل/baron-server-manager-1.1.2.vsix"
 ```
 
 - **اكتب المسار الكامل للملف بين علامتي تنصيص.** المسار فيه مسافة (`ex boonb`)، وبدون التنصيص يظهر الخطأ `ENOENT`.
@@ -398,7 +398,7 @@ BARON
 | **Backup Now** | نسخة فورية: قاعدة البيانات والملفات العامة والخاصة، مع بصمة sha256 لكل ملف |
 | **Schedule Backups…** | نسخ يومي تلقائي على السيرفر (افتراضيًا 02:00)، يعمل والجهاز مطفأ. يحتفظ بـ 7 يومية و 4 أسبوعية |
 | **Show Backups** | قائمة كل النسخ وتفاصيلها |
-| **Upload Backup…** | ترفع نسخة من جهازك، تُقبل فقط بعد التحقق |
+| **Upload Backup…** | ترفع نسخة من جهازك: نسخة Baron، أو **نسخة Frappe عادية** (القسم 10.3). تُقبل فقط بعد التحقق |
 | **Restore Drill…** | تجربة استعادة على موقع مؤقت يُحذف بعدها. الموقع الحقيقي لا يُلمس |
 | **Send Backups Offsite Now** | يرسل النسخ المعلّقة لسيرفر النسخ (القسم 11) |
 | **Open Backup Center** | لوحة كل النسخ (القسم 12) |
@@ -418,6 +418,34 @@ BARON
 - نسخة فيها تطبيقات غير مثبتة في الموقع.
 
 **أنواع النسخ:** تظهر في الاسم: `manual` و `scheduled` و `pre-update` و `pre-remove` و `pre-restore` و `pre-maint` و `uploaded`.
+
+**مفتاح التشفير (1.1.2):**
+- عند الاستعادة من نسخة موقع آخر، يأخذ الموقع `encryption_key` الموقع القديم، فتبقى كلمات السر المحفوظة تعمل (حسابات البريد ومفاتيح التكاملات).
+- لا يُنقل شيء آخر من إعدادات الموقع القديم.
+
+### 10.3 نقل موقع من سيرفر Frappe آخر (1.1.2)
+
+**عندك نسخة Frappe عادية؟** من `bench backup --with-files` أو من لوحة سيرفر آخر، مجلد فيه:
+```
+20260711_000042-mysite_example_com-database.sql.gz
+20260711_000042-mysite_example_com-files.tar
+20260711_000042-mysite_example_com-private-files.tar
+20260711_000042-mysite_example_com-site_config_backup.json
+```
+
+**الخطوات:**
+1. **جهّز موقعًا فيه نفس التطبيقات:**
+   - New Site، ثم Add App to Site لكل تطبيق في النسخة.
+   - نسخ التطبيقات في الموقع **ليست أقدم** من نسخ النسخة.
+2. **Backups** ← **Upload Backup…** ← اكتب مسار **المجلد**:
+   - الإضافة تقرأ التطبيقات ونسخها من قاعدة البيانات وتعرضها في Output، وتحسب البصمات.
+   - **مجلدك لا يتغيّر.**
+   - إن كانت في النسخة تطبيقات ليست في الموقع: ترفض وتذكرها.
+3. على النسخة المرفوعة (`…-uploaded`) ← **Restore Backup…**:
+   - نسخة احتياطية من الموقع الحالي أولًا.
+   - ثم قاعدة البيانات والملفات ومفتاح التشفير.
+   - ثم migrate.
+4. **بعد الاستعادة:** المستخدمون وكلمات السر هم نفسهم من الموقع القديم، بما فيها كلمة سر Administrator.
 
 ---
 
@@ -936,6 +964,9 @@ New App ──► Dev Site (تعديل، commit، push) ──► Deploy to Stag
 | فشل الإرسال الخارجي | **Test Offsite Connection**، ثم **Send Backups Offsite Now** |
 | ضاع مفتاح النسخ | النسخ الخارجية القديمة لا تُفك. جهّز سيرفر نسخ جديد واحفظ المفتاح |
 | Make Dev Site غير ظاهر أو مرفوض | السيرفر production. التطوير على test أو staging فقط |
+| Upload Backup: "Neither a Baron backup … nor a Frappe backup" | اكتب مسار **المجلد** الذي فيه الملفات، لا مسار ملف |
+| Upload Backup: "The backup has … which … does not have" | أضف هذه التطبيقات للموقع بـ Add App to Site، ثم ارفع من جديد |
+| Restore: "NEWER code than the site runs" | نسخ التطبيقات في الموقع أقدم من النسخة: Update Site أو Update App أولًا |
 | `… is not a dev site` عند Open Dev Site أو Build Assets | الموقع عادي. كليك يمين عليه ← **Make Dev Site…** أولًا (على سيرفر test أو staging)، ثم Open Dev Site |
 | Open Dev Site لا يفتح | ثبّت Remote - SSH، وإن كان منفذ أو مفتاح خاص استخدم SSH config alias |
 

@@ -5,3 +5,4 @@ out/
 *.vsix
 __pycache__/
 test/vm/regression-*/
+test/vm/run-*/

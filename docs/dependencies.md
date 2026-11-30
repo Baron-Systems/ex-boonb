@@ -32,6 +32,7 @@
 | ملفات الإعداد: `sites/apps.txt` و `common_site_config.json` (`db_host` و `redis_cache` و `redis_queue` و `redis_socketio` و `socketio_port`) | `helper/baron-helper.py` | إذا تغيّرت أسماء المفاتيح |
 | بنية التطبيق: `apps/<app>/<app>/public` للـ assets، و `pip install -e`، و `package.json` و `yarn.lock` | `helper/baron-helper.py` (`APP_LAYER`) | إذا تغيّرت طريقة بناء الـ assets |
 | شكل ملفات النسخة الاحتياطية (sql.gz و files tar) | `helper/baron-helper.py` (backup / restore) | إذا تغيّر شكل `backup` |
+| رفع نسخة Frappe عادية: جدول `tabInstalled Application` (العمودان `app_name` و `app_version`) في dump الـ mariadb، و `encryption_key` في `site_config_backup.json` | `src/sites/frappeBackup.ts`، و `helper/baron-helper.py` (`_restore_encryption_key`) | إذا تغيّر اسم الجدول أو الأعمدة، أو شكل مفتاح التشفير |
 
 **لا يلزم تحديث** عند commits عادية على فرع `version-16+` (إصلاحات وميزات) ما دامت الأوامر أعلاه بنفس الأسماء. مثال ذلك تحديث Frappe عبر Update Site أو Update App.
 

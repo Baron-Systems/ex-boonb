@@ -14,8 +14,8 @@ import { checkDns, explainDns, publicResolver, Resolver, systemResolver } from '
 import { CF_COMMENT_PREFIX, CloudflareClient, CfZone, describePlan, isPublicIp, planRecords } from '../dns/cloudflare';
 import * as https from 'node:https';
 import * as path from 'node:path';
-import { existsSync } from 'node:fs';
 import type { BackupInfo } from '../sites/model';
+import { backupFolderProblem, frappeManifest, isBaronBackup } from '../sites/frappeBackup';
 import { TunnelManager } from '../sites/TunnelManager';
 import { DocProvider } from '../ui/docs';
 import type { Prompter } from '../ui/prompter';
@@ -805,12 +805,22 @@ export async function uploadBackup(d: SiteCommandDeps, arg: unknown): Promise<st
   const s = await siteOf(d, serverId, a, 'Upload Backup — site');
   const dir = a.localDir ?? required(await d.prompter().input({
     title: `Upload a backup to ${s.site}`,
-    prompt: 'Folder of a backup downloaded with Baron (it contains manifest.json).',
+    prompt: 'Folder of a Baron backup (manifest.json) or of a plain Frappe backup (…-database.sql.gz, …-files.tar, …-private-files.tar).',
     value: d.localBackupDir(),
-    validate: (v) => (existsSync(path.join(v, 'manifest.json')) ? undefined : 'No manifest.json in this folder.'),
-  }));
-  const id = await d.prompter().progress(`Baron: uploading to ${s.site}`, () => d.sites.upload(serverId, s.site, dir));
-  d.prompter().info(`Uploaded and verified as ${id}. Use "Restore Backup…" to restore it.`);
+    validate: (v) => backupFolderProblem(v.trim()),
+  })).trim();
+  // 1.1.2: a plain Frappe backup gets its manifest here (checksums + applications read from the dump); the folder is not changed
+  const man = isBaronBackup(dir) ? undefined : await d.prompter().progress('Baron: reading the Frappe backup', () => frappeManifest(dir));
+  if (man) {
+    const missing = man.installedApps.filter((x) => x !== 'frappe' && !s.apps.includes(x));
+    if (missing.length) {
+      throw new BaronError('Validation', `The backup has ${missing.join(', ')}, which ${s.site} does not have. Add ${missing.length > 1 ? 'them' : 'it'} to the site first (Add App to Site…), then upload again.`);
+    }
+    d.output.show(true);
+    d.output.append(`\n===== Frappe backup ${path.basename(dir)} → ${s.site} =====\n  from site: ${man.site} · ${man.createdAt}\n  applications: ${Object.entries(man.versions).map(([k, v]) => `${k} ${v}`).join(' · ')}\n  files: ${man.files.map((f) => f.name).join(', ')}\n`);
+  }
+  const id = await d.prompter().progress(`Baron: uploading to ${s.site}`, () => d.sites.upload(serverId, s.site, dir, undefined, man));
+  d.prompter().info(`Uploaded and verified as ${id}. Use "Restore Backup…" to restore it.${man ? ' The encryption key of the old site is taken over by the restore (saved passwords keep working).' : ''}`);
   return id;
 }
 

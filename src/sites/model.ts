@@ -120,6 +120,7 @@ export interface BackupManifest {
   createdAt: string;
   image: string;
   versions: Record<string, string>;
+  installedApps?: string[];
   files: Array<{ name: string; size: number; sha256: string }>;
 }
 

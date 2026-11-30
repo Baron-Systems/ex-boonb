@@ -1215,6 +1215,39 @@ class TestBackups(TestUpdates):
         self.assertEqual(f["compose"]["baron-erp-example-com"]["migrations"][-1]["image"], h1, "migrate with the site's current image")
         self.assertIn("RESTORED", open(os.path.join(self.site_dir("erp.example.com"), "update.log")).read())
 
+    def test_restore_takes_over_the_encryption_key_of_the_site_that_made_the_backup(self):
+        # 1.12.0: a backup of ANOTHER site (plain Frappe backup, offsite on a new server) is encrypted with that site's key
+        self.ready_site()
+        self.assertEqual(self.h.run("backup-now", "erp.example.com", timeout=120)[0], 0)
+        bid = self.backups()[0]["id"]
+        d = self.bdir(bid)
+        sc = [f for f in os.listdir(d) if f.endswith("-site_config_backup.json")][0]
+        key = "A" * 42 + "w="
+        json.dump({"db_name": "_old", "db_password": "old-secret", "encryption_key": key}, open(os.path.join(d, sc), "w"))
+        man = json.load(open(os.path.join(d, "manifest.json")))
+        for f in man["files"]:
+            if f["name"] == sc:
+                f["size"], f["sha256"] = os.path.getsize(os.path.join(d, sc)), hashlib.sha256(open(os.path.join(d, sc), "rb").read()).hexdigest()
+        json.dump(man, open(os.path.join(d, "manifest.json"), "w"))
+        rc, out, err = self.h.run("site-restore", "erp.example.com", bid, timeout=120)
+        self.assertEqual(rc, 0, out + err)
+        runs = [r for r in self.fake()["volRuns"] if r["cmd"] == "erp.example.com"]
+        self.assertEqual(len(runs), 1, "the key is written once into the site's site_config.json")
+        self.assertEqual(runs[0]["stdinBytes"], len(key), "on stdin, never on the command line")
+        log = open(os.path.join(self.site_dir("erp.example.com"), "update.log")).read()
+        self.assertIn("encryption key: taken from the backup", log)
+        for text in (log, self.h.audit_raw(), out + err):
+            self.assertNotIn(key, text)
+            self.assertNotIn("old-secret", text)
+        # an invalid or missing key: the site keeps its own, nothing is written
+        json.dump({"db_name": "_old", "encryption_key": "not a key"}, open(os.path.join(d, sc), "w"))
+        for f in man["files"]:
+            if f["name"] == sc:
+                f["size"], f["sha256"] = os.path.getsize(os.path.join(d, sc)), hashlib.sha256(open(os.path.join(d, sc), "rb").read()).hexdigest()
+        json.dump(man, open(os.path.join(d, "manifest.json"), "w"))
+        self.assertEqual(self.h.run("site-restore", "erp.example.com", bid, timeout=120)[0], 0)
+        self.assertEqual(len([r for r in self.fake()["volRuns"] if r["cmd"] == "erp.example.com"]), 1)
+
     def test_newer_backups_are_refused_unless_a_frappe_only_version_label_correction(self):
         h1, h2 = self.ready_site()
         self.assertEqual(self.h.run("backup-now", "erp.example.com", timeout=120)[0], 0)

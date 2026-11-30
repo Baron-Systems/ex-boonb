@@ -1,25 +1,29 @@
-setup: frappe-only image 5ef36078d82f; site bk.example.com (Economy, Small); ToDos 1; private file before.txt yes
+setup: frappe-only image 9e9a9bd88c97; site bk.example.com (Economy, Small); ToDos 1; private file before.txt yes
 
-1 20261127-031650-manual: database.sql.gz 241903 B, files.tar 10240 B, private-files.tar 10240 B, site_config_backup.json 213 B; manifest checksums = sha256sum; perms 700 root/600 root; verify intact
+1 20261130-123803-manual: database.sql.gz 242059 B, files.tar 10240 B, private-files.tar 10240 B, site_config_backup.json 213 B; manifest checksums = sha256sum; perms 700 root/600 root; verify intact
 
-2 downloaded 20261127-031650-manual → /tmp/baron-vm7-dvtLbz/20261127-031650-manual (4 files, sha256 ok); uploaded back as 20261127-031701-uploaded, verified intact
+2 downloaded 20261130-123803-manual → /tmp/baron-vm7-T6OzZt/20261130-123803-manual (4 files, sha256 ok); uploaded back as 20261130-123815-uploaded, verified intact
 
-3 tampered 20261127-031701-uploaded: verify → 20261127_084649-bk_example_com-database.sql.gz: checksum mismatch; restore refused, site ready
+3 tampered 20261130-123815-uploaded: verify → 20261130_180801-bk_example_com-database.sql.gz: checksum mismatch; restore refused, site ready
 
-4 restore 20261127-031650-manual → ToDos 1, before.txt yes, after.txt no; restore 20261127-031721-pre-restore → ToDos 2, after.txt yes
-database restored from 20261127_084649-bk_example_com-database.sql.gz
-private/files restored from 20261127_084649-bk_example_com-private-files.tar
-public/files restored from 20261127_084649-bk_example_com-files.tar
-RESTORED bk.example.com from 20261127-031650-manual in 43s (pre-restore backup /var/lib/baron/backups/bk-example-com/20261127-031721-pre-restore)
-database restored from 20261127_084720-bk_example_com-database.sql.gz
-private/files restored from 20261127_084720-bk_example_com-private-files.tar
-public/files restored from 20261127_084720-bk_example_com-files.tar
-RESTORED bk.example.com from 20261127-031721-pre-restore in 40s (pre-restore backup /var/lib/baron/backups/bk-example-com/20261127-031814-pre-restore)
+4 restore 20261130-123803-manual → ToDos 1, before.txt yes, after.txt no; restore 20261130-123835-pre-restore → ToDos 2, after.txt yes
+database restored from 20261130_180801-bk_example_com-database.sql.gz
+private/files restored from 20261130_180801-bk_example_com-private-files.tar
+public/files restored from 20261130_180801-bk_example_com-files.tar
+RESTORED bk.example.com from 20261130-123803-manual in 45s (pre-restore backup /var/lib/baron/backups/bk-example-com/20261130-123835-pre-restore)
+database restored from 20261130_180834-bk_example_com-database.sql.gz
+private/files restored from 20261130_180834-bk_example_com-private-files.tar
+public/files restored from 20261130_180834-bk_example_com-files.tar
+RESTORED bk.example.com from 20261130-123835-pre-restore in 44s (pre-restore backup /var/lib/baron/backups/bk-example-com/20261130-123931-pre-restore)
 
-5 schedule 02:00 keep 2+1: after 3 runs 20261127-031921-scheduled, 20261127-031912-scheduled; other kinds 4; after reboot: enabled Sat 2026-11-28 02:04:10 UTC 22h Fri 2026-11-27 03:18:58 UTC - baron-site-bk-example-com-backup.timer baron-site-bk-example-com-backup.service
+4b plain Frappe backup (4 files, manifest.json removed) of bk.example.com → Upload Backup into mv.example.com as 20261130-124206-uploaded (apps frappe; folder unchanged) → restore: key = bk.example.com's, stored secret decrypts, ToDos equal; key in no log
+encryption key: taken from the backup (it was made by another site), so saved passwords still decrypt
+mv.example.com removed with its data
 
-6 backup reporting frappe 16.99.0: refused; with the typed override → restored (restored from 20261127-031650-manual (previous state kept as 20261127-032007-pre-restore)); audit: "allowVersionLabel":false "result":"refused" "allowVersionLabel":true "result":"ok"
+5 schedule 02:00 keep 2+1: after 3 runs 20261130-124351-scheduled, 20261130-124342-scheduled; other kinds 5; after reboot: enabled Tue 2026-12-01 02:04:58 UTC 13h Mon 2026-11-30 12:43:27 UTC - baron-site-bk-example-com-backup.timer baron-site-bk-example-com-backup.service
 
-6b deleted 20261127-031701-uploaded (typed id) → gone on the server and from the list
+6 backup reporting frappe 16.99.0: refused; with the typed override → restored (restored from 20261130-124030-manual (previous state kept as 20261130-124443-pre-restore)); audit: "allowVersionLabel":false "result":"refused" "allowVersionLabel":true "result":"ok"
+
+6b deleted 20261130-123815-uploaded (typed id) → gone on the server and from the list
 
 7 leftovers: job units 0, upload staging 0

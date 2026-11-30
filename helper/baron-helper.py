@@ -30,8 +30,8 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.11.0"
-POLICY_VERSION = 11
+VERSION = "1.12.0"
+POLICY_VERSION = 12
 
 # ---------------------------------------------------------------- paths / test root
 
@@ -3245,6 +3245,43 @@ def _restore_into(doc, backup, h, log):
         if p.returncode != 0:
             raise Refused("restore", EX_INTERNAL, "restoring %s failed: %s" % (folder, p.stdout.decode("utf-8", "replace").strip()[-200:]))
         log.write("%s restored from %s\n" % (folder, tar[0]))
+    _restore_encryption_key(doc, backup, files, h, log)
+
+
+FERNET_KEY = re.compile(r"[A-Za-z0-9_-]{43}=")
+SET_KEY_SCRIPT = r'''import json, os, sys
+p = "/vol/%s/site_config.json" % sys.argv[1]
+c = json.load(open(p))
+c["encryption_key"] = sys.stdin.read().strip()
+t = p + ".baron-tmp"
+with open(t, "w") as f:
+    json.dump(c, f, indent=1)
+os.chmod(t, os.stat(p).st_mode & 0o777)
+os.replace(t, p)
+'''
+
+
+def _restore_encryption_key(doc, backup, files, h, log):
+    """1.12.0: the restored data is encrypted with the key of the site that made the backup (another site, another
+    server, or a plain Frappe backup). Its encryption_key — and nothing else from site_config_backup.json — becomes the
+    site's, so saved passwords (email accounts, integrations) still decrypt. Sent on stdin, never logged."""
+    site = doc["site"]
+    sc = [f for f in files if f.endswith("-site_config_backup.json")]
+    old = _read_json(backup + "/" + sc[0]) if sc else None
+    key = str((old or {}).get("encryption_key") or "") if isinstance(old, dict) else ""
+    if not FERNET_KEY.fullmatch(key):
+        log.write("encryption key: none in the backup; the site keeps its own\n")
+        return
+    if _site_config(site).get("encryption_key") == key:
+        log.write("encryption key: unchanged (same as the site's)\n")
+        return
+    p = subprocess.run([DOCKER, "run", "--rm", "-i", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                        "--user", "1000:1000", "-v", doc["project"] + "_sites:/vol", "--entrypoint", "python", "baron/frappe:" + h,
+                        "-c", SET_KEY_SCRIPT, site], input=key.encode(), env=DOCKER_ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       timeout=300, close_fds=True)
+    if p.returncode != 0:
+        raise Refused("restore", EX_INTERNAL, "could not set the encryption key from the backup: " + p.stdout.decode("utf-8", "replace").strip()[-200:])
+    log.write("encryption key: taken from the backup (it was made by another site), so saved passwords still decrypt\n")
 
 
 def _version_problem(installed, backup_versions, image_versions, allow_label):

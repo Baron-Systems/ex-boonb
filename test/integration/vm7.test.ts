@@ -21,6 +21,7 @@ const SCRIPT = path.join(REPO, 'test/vm/baron-vms.sh');
 const VMNAME = 'baron-test-build';
 const SITE = 'bk.example.com';
 const SLUG = 'bk-example-com';
+const SITE2 = 'mv.example.com';
 const PW = 'Baron-Admin-7-Secret!';
 const BENCH = 'python -m frappe.utils.bench_helper frappe';
 
@@ -62,6 +63,7 @@ async function until<T>(f: () => Promise<T | undefined | false>, ms: number, wha
   const todo = (text: string) => frappe(`execute frappe.client.insert --args '${JSON.stringify([{ doctype: 'ToDo', description: text }])}'`);
   const privateFile = (name: string) => frappe(`execute frappe.client.insert --args '${JSON.stringify([{ doctype: 'File', file_name: name, content: 'secret-file-' + name, is_private: 1 }])}'`);
   const fileOnDisk = (name: string) => root(`docker exec ${backend} sh -c 'test -f /home/frappe/frappe-bench/sites/${SITE}/private/files/${name} && echo yes || echo no'`).trim();
+  let h12 = '';
   const list = async () => (await api.sites.backups(sid, SITE)).backups;
   const bdir = (id: string) => `/var/lib/baron/backups/${SLUG}/${id}`;
 
@@ -91,7 +93,7 @@ async function until<T>(f: () => Promise<T | undefined | false>, ms: number, wha
     assert.equal(api.helper.get(sid)!.state, 'helper-verified');
     api.setPrompter(new ScriptedPrompter(['bk7', { pick: 'head' }, { pickMany: [] }, true]));
     await vscode.commands.executeCommand('baron.profiles.new', { serverId: sid });
-    const h = (await api.profiles.list(sid)).find((p) => p.id === 'p-bk7')!.latest!.hash.slice(0, 12);
+    const h = (h12 = (await api.profiles.list(sid)).find((p) => p.id === 'p-bk7')!.latest!.hash.slice(0, 12));
     api.setPrompter(new ScriptedPrompter([true]));
     assert.equal(((await vscode.commands.executeCommand('baron.profiles.buildImage', { serverId: sid, profileId: 'p-bk7' })) as { state: string }).state, 'done');
     api.setPrompter(new ScriptedPrompter([SITE, { pick: 'economy' }, { pick: 'small' }, PW, PW, true]));
@@ -180,6 +182,50 @@ async function until<T>(f: () => Promise<T | undefined | false>, ms: number, wha
     assert.equal(fileOnDisk('after.txt'), 'yes');
     const log = root(`grep -E "^(database restored|private/files restored|public/files restored|RESTORED)" /var/lib/baron/sites/${SLUG}/update.log | tail -n 8`);
     notes.push(`4 restore ${first.id} → ToDos 1, before.txt yes, after.txt no; restore ${pre.id} → ToDos 2, after.txt yes\n${log.trim()}`);
+  });
+
+  test('4b a plain Frappe backup (no manifest.json) → uploaded into ANOTHER site: data and the encryption key come along (1.1.2)', async () => {
+    const cfg = (site: string) => JSON.parse(root(`docker exec baron-${site.replace(/\./g, '-')}-backend-1 cat /home/frappe/frappe-bench/sites/${site}/site_config.json`)) as { encryption_key: string };
+    const str = (x: string) => (x.startsWith('"') ? (JSON.parse(x) as string) : x); // bench execute prints strings as they are
+    const enc = str(frappe(`execute frappe.utils.password.encrypt --args '["vm7-secret"]'`));
+    frappe(`execute frappe.db.set_default --args '${JSON.stringify(['baron_vm7', enc])}'`);
+    api.setPrompter(new ScriptedPrompter([true]));
+    const b = (await vscode.commands.executeCommand('baron.backups.now', { serverId: sid, site: SITE })) as BackupInfo;
+    const dl = path.join(local, 'dl-' + b.id);
+    api.setPrompter(new ScriptedPrompter([]));
+    await vscode.commands.executeCommand('baron.backups.download', { serverId: sid, site: SITE, backupId: b.id, localDir: dl });
+    const plain = path.join(local, 'plain-frappe-backup');
+    await fs.mkdir(plain);
+    for (const f of (await fs.readdir(dl)).filter((x) => x !== 'manifest.json')) {
+      await fs.copyFile(path.join(dl, f), path.join(plain, f));
+    }
+    const before = (await fs.readdir(plain)).sort();
+    api.setPrompter(new ScriptedPrompter([SITE2, { pick: 'economy' }, { pick: 'small' }, PW, PW, true]));
+    assert.equal(((await vscode.commands.executeCommand('baron.sites.new', { serverId: sid, hash12: h12 })) as SiteRecord)?.state, 'ready');
+    const key1 = cfg(SITE).encryption_key;
+    assert.notEqual(cfg(SITE2).encryption_key, key1, 'a new site has its own key');
+    api.setPrompter(new ScriptedPrompter([true]));
+    const up = (await vscode.commands.executeCommand('baron.backups.upload', { serverId: sid, site: SITE2, localDir: plain })) as string;
+    assert.match(up, /^\d{8}-\d{6}-uploaded$/);
+    assert.deepEqual((await fs.readdir(plain)).sort(), before, 'the local folder is not changed (no manifest.json written)');
+    const man = JSON.parse(root(`cat /var/lib/baron/backups/mv-example-com/${up}/manifest.json`)) as { installedApps: string[]; versions: Record<string, string> };
+    assert.deepEqual(man.installedApps, ['frappe']);
+    assert.match(man.versions.frappe, /^\d+\.\d+/);
+    api.setPrompter(new ScriptedPrompter([true, SITE2]));
+    const st = (await vscode.commands.executeCommand('baron.backups.restore', { serverId: sid, site: SITE2, backupId: up })) as SiteRecord;
+    assert.equal(st?.state, 'ready', JSON.stringify(st));
+    assert.equal(cfg(SITE2).encryption_key, key1, 'the key of the site that made the backup');
+    const f2 = (args: string) => root(`docker exec baron-mv-example-com-backend-1 ${BENCH} --site ${SITE2} ${args}`).trim().split('\n').pop()!;
+    const stored = str(f2(`execute frappe.db.get_default --args '["baron_vm7"]'`));
+    assert.equal(stored, enc, 'the stored value came with the data');
+    assert.equal(str(f2(`execute frappe.utils.password.decrypt --args '${JSON.stringify([stored])}'`)), 'vm7-secret', 'saved passwords still decrypt');
+    assert.equal(Number(f2(`execute frappe.db.count --args '["ToDo"]'`)), todos(), 'the data of the other site');
+    const leaks = root(`grep -rlF -- ${shq(key1)} /var/lib/baron/sites/mv-example-com/ /var/log/baron/ 2>/dev/null | wc -l`).trim();
+    assert.equal(leaks, '0', 'the key is in no Baron log');
+    const log = root(`grep -E "^encryption key" /var/lib/baron/sites/mv-example-com/update.log | tail -n 1`).trim();
+    api.setPrompter(new ScriptedPrompter([{ pick: 'delete' }, `delete ${SITE2}`, true, SITE2]));
+    await vscode.commands.executeCommand('baron.sites.remove', { serverId: sid, site: SITE2 });
+    notes.push(`4b plain Frappe backup (${before.length} files, manifest.json removed) of ${SITE} → Upload Backup into ${SITE2} as ${up} (apps ${man.installedApps.join(', ')}; folder unchanged) → restore: key = ${SITE}'s, stored secret decrypts, ToDos equal; key in no log\n${log}\n${SITE2} removed with its data`);
   });
 
   test('5 daily timer on the server; retention deletes only old scheduled backups; the timer survives a reboot', async () => {
