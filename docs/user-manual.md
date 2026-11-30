@@ -1,4 +1,4 @@
-# دليل المستخدم — Baron Server Manager 1.1.2
+# دليل المستخدم — Baron Server Manager 1.1.3
 
 دليل عملي من التثبيت إلى نشر تطبيقك على الإنتاج: ماذا تضغط، وأين، وماذا يحدث بعدها.
 
@@ -55,7 +55,7 @@
 **التثبيت:**
 
 ```
-code --install-extension "/المسار/الكامل/baron-server-manager-1.1.2.vsix"
+code --install-extension "/المسار/الكامل/baron-server-manager-1.1.3.vsix"
 ```
 
 - **اكتب المسار الكامل للملف بين علامتي تنصيص.** المسار فيه مسافة (`ex boonb`)، وبدون التنصيص يظهر الخطأ `ENOENT`.

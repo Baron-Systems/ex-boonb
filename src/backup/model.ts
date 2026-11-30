@@ -106,6 +106,9 @@ export function offsiteProblem(s: OffsiteSite | undefined, now = Date.now(), max
   if (s.lastError && (!s.lastSent || Date.parse(s.lastError.at) > Date.parse(s.lastSent.at))) {
     return `offsite upload FAILED: ${s.lastError.message}`;
   }
+  if (s.pending.length && !s.lastSent) {
+    return `no offsite copy yet (${s.pending.length} waiting: Send Offsite, or it goes with the next backup)`; // 1.1.3: was shown as protected
+  }
   if (s.pending.length && s.lastSent && (now - Date.parse(s.lastSent.at)) / 3_600_000 > maxHours) {
     return `newest offsite copy is ${Math.floor((now - Date.parse(s.lastSent.at)) / 3_600_000)} h old (${s.pending.length} not sent)`;
   }

@@ -84,6 +84,7 @@ suite('9: backup model', () => {
     assert.match(offsiteProblem({ ...base, lastError: { at: '2026-11-26T03:00:00Z', message: 'refused' } }, NOW)!, /FAILED: refused/);
     assert.equal(offsiteProblem({ ...base, lastError: { at: '2026-11-25T03:00:00Z', message: 'old' } }, NOW), undefined, 'an older failure was resolved');
     assert.match(offsiteProblem({ ...base, pending: ['x'], lastSent: { id: 'b', at: '2026-11-23T00:00:00Z' } }, NOW)!, /84 h old \(1 not sent\)/);
+    assert.match(offsiteProblem({ ...base, pending: ['x'], lastSent: null }, NOW)!, /no offsite copy yet \(1 waiting/, '1.1.3: nothing ever sent is not "protected"');
   });
 });
 
