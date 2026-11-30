@@ -26,13 +26,15 @@ helper.json
 
 2 baron groups: baron sudo; direct "docker ps": permission denied while trying to connect to the docker API at unix:///var/run/docker.sock
 
-2b 0.5.1 → helper-outdated ("Baron Helper 1.1.0 is installed; this extension needs 1.10.0 (upgrade with "Install Baron Helper", sudo password)"); install → 1.10.0 verified; approval.json removed
+2b 0.5.1 → helper-outdated ("Baron Helper 1.1.0 is installed; this extension needs 1.12.2 (upgrade with "Install Baron Helper", sudo password)"); install → 1.12.2 verified; approval.json removed
 
-3 live event latency 2517ms; local audit tail: helper.container-start:succeeded, helper.container-rm:blocked, helper.container-rm:approved, helper.container-rm:succeeded, helper.volume-rm:approved, helper.volume-rm:succeeded, helper.network-rm:approved, helper.network-rm:succeeded; server audit verbs ok: version, offsite-status, inventory, monitor, events, container-restart, container-stop, container-start, logs, container-rm, volume-rm, network-rm
+2c upgrade all: 1.12.1 (helper-outdated) → 1.12.2 verified; second run: "Baron Helper 1.12.2: nothing to upgrade. Up to date: VM Helper."
+
+3 live event latency 2255ms; local audit tail: helper.container-start:succeeded, helper.container-rm:blocked, helper.container-rm:approved, helper.container-rm:succeeded, helper.volume-rm:approved, helper.volume-rm:succeeded, helper.network-rm:approved, helper.network-rm:succeeded; server audit verbs ok: version, offsite-status, inventory, monitor, events, container-restart, container-stop, container-start, logs, container-rm, volume-rm, network-rm
 
 4 container shell via helper wrote /tmp/baron-ctr-ok inside h-web
 
-5 preflight docker=server 29.10.0; builder via helper sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d83729c138b28b; registry metadata targets refused (169.254.169.254→65, metadata.google.internal→65, 0251.0376.0251.0376→65, 2852039166→65)
+5 preflight docker=server 29.10.0; builder via helper sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604; registry metadata targets refused (169.254.169.254→65, metadata.google.internal→65, 0251.0376.0251.0376→65, 2852039166→65)
 
 6 20 abuse attempts → exit codes 64; sudo docker: "sudo: a password is required"; sudo env: "sudo: sorry, you are not allowed to set the following environment variables: PYTHONPATH"; sudo sh: "sudo: a password is required"
 
@@ -48,7 +50,7 @@ h-etc: {"ok": false, "code": "exec-policy", "message": "shell refused by Baron e
 
 9 config replaced by a symlink: /etc/baron/helper.json is a symlink; helper self-check failed: symlink not allowed: /etc/baron/helper.json
 
-9 helper modified: helper checksum d4da35d18345… differs from this extension's helper 1.10.0 (39281571c90c…); helper reports a different checksum
+9 helper modified: helper checksum 439ea620f3f4… differs from this extension's helper 1.12.2 (8f0278cf355a…); helper reports a different checksum
 
 9 user re-added to docker group: the account is still in the docker group (direct, root-equivalent Docker access)
 
@@ -56,7 +58,7 @@ h-etc: {"ok": false, "code": "exec-policy", "message": "shell refused by Baron e
 
 9 planted /etc/baron/docker-config/config.json → exit 70: {"ok": false, "code": "integrity", "message": "unexpected content in /etc/baron/docker-config (must stay empty)"}
 
-10 local audit 25 entries, server audit 117 records: no sudo password or Env value
+10 local audit 27 entries, server audit 129 records: no sudo password or Env value
 
 11 after removal:
 ls: cannot access '/opt/baron/bin/baron-helper': No such file or directory
@@ -78,7 +80,7 @@ Sudo version 1.9.9
 
 13 helper unit tests on 22.04 host Python:
 ----------------------------------------------------------------------
-Ran 106 tests in 767.461s
+Ran 110 tests in 812.303s
 
 OK
 

@@ -1,6 +1,7 @@
 import { gzipSync } from 'node:zlib';
 import { randomUUID } from 'node:crypto';
 import { ServerStore } from '../core/config/serverStore';
+import type { ServerRecord } from '../core/model/server';
 import { BaronError } from '../core/errors';
 import { Logger } from '../core/logger';
 import { required } from '../core/required';
@@ -13,6 +14,13 @@ import type { Prompter } from '../ui/prompter';
 import { HELPER_SHA256, HELPER_SOURCE, HELPER_VERSION } from './helperSource.generated';
 import { HELPER_EXIT, HELPER_PATH, helperReply } from './protocol';
 import { DockerAccessState, evaluateHelperProbe, HelperEvaluation, parseHelperProbe, sudoersFor } from './scripts';
+
+export interface UpgradeAllResult {
+  upgraded: string[];
+  failed: { server: string; reason: string }[];
+  skipped: { server: string; reason: string }[];
+  current: string[];
+}
 
 export interface HelperStatus extends HelperEvaluation {
   checkedAt: string;
@@ -183,6 +191,13 @@ export class HelperService {
       },
       details: ['The full plan is open in the editor.'],
     });
+    return this.apply(server, args, req, approval, sudo, removeGroup);
+  }
+
+  /** Run an approved install on one server, record it, reconnect (group changes) and verify. */
+  private async apply(server: ServerRecord, args: string[], req: { server: ServerRecord; op: OpSpec; args: string[]; target: string; confirmName: string },
+    approval: Approval, sudo: SudoMode, removeGroup: boolean): Promise<HelperStatus> {
+    const serverId = server.id;
     const r = await this.connections.run(serverId, OP_HELPER_INSTALL, args, { approval, sudo });
     const ok = r.code === 0 && /^@@BARON@@ helper-installed /m.test(r.stdout);
     if (!ok) {
@@ -203,6 +218,95 @@ export class HelperService {
     }
     this.logger.info(`Baron Helper ${HELPER_VERSION} verified on "${server.name}"`);
     return after;
+  }
+
+  /**
+   * 1.1.6: upgrade an OUTDATED helper (a known older Baron release, checksum verified) on every server at once: one list,
+   * one approval, one sudo password tried on each. Servers that cannot be reached, have no helper, fail the integrity check
+   * or refuse the password are left as they are and reported — those go through "Install / Upgrade Baron Helper" alone.
+   */
+  async upgradeAll(prompter: Prompter, showPlan: (title: string, text: string) => Promise<void>): Promise<UpgradeAllResult> {
+    const servers = this.store.list();
+    const checked = await prompter.progress(`Baron: checking Baron Helper on ${servers.length} server(s) (read-only)…`, () =>
+      Promise.all(servers.map(async (server) => {
+        try {
+          return { server, st: await this.probe(server.id) };
+        } catch (e) {
+          return { server, error: e instanceof Error ? e.message : String(e) };
+        }
+      })));
+    const skipped: { server: string; reason: string }[] = [];
+    const outdated: { server: ServerRecord; st: HelperStatus }[] = [];
+    for (const c of checked) {
+      if (!c.st) {
+        skipped.push({ server: c.server.name, reason: `not reachable: ${c.error}` });
+      } else if (c.st.state === 'helper-outdated') {
+        outdated.push({ server: c.server, st: c.st });
+      } else if (c.st.state !== 'helper-verified') {
+        skipped.push({ server: c.server.name, reason: describeAccess(c.st) });
+      }
+    }
+    const current = checked.filter((c) => c.st?.state === 'helper-verified').map((c) => c.server.name);
+    if (!outdated.length) {
+      prompter.info(`Baron Helper ${HELPER_VERSION}: nothing to upgrade.${current.length ? ` Up to date: ${current.join(', ')}.` : ''}${skipped.length ? ` Not upgraded here: ${skipped.map((x) => `${x.server} (${x.reason})`).join('; ')}.` : ''}`);
+      return { upgraded: [], failed: [], skipped, current };
+    }
+    const chosen = await prompter.pickMany(
+      outdated.map((o) => ({ label: o.server.name, description: `${o.st.version ?? '?'} → ${HELPER_VERSION}`, detail: `${o.server.username}@${o.server.host}${o.server.environment === 'production' ? ' · PRODUCTION' : ''}`, value: o, picked: true })),
+      { title: `Upgrade Baron Helper to ${HELPER_VERSION}`, placeHolder: 'Servers with an older Baron Helper (all selected)' },
+    );
+    if (!chosen?.length) {
+      throw new BaronError('Cancelled', 'No server selected.');
+    }
+    for (const o of chosen) {
+      if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(o.server.username) || o.server.username === 'root') {
+        throw new BaronError('Validation', `Baron Helper needs a dedicated non-root SSH account with a simple name ("${o.server.name}" uses "${o.server.username}").`);
+      }
+    }
+    const jobs = chosen.map((o) => {
+      const removeGroup = o.st.inDockerGroup;
+      const hsid = randomUUID(); // as the single upgrade does for an outdated helper
+      const args = [gzipSync(Buffer.from(HELPER_SOURCE, 'utf8'), { level: 9 }).toString('base64'), HELPER_SHA256, hsid, o.server.username, removeGroup ? '1' : '0'];
+      return { ...o, removeGroup, args, req: { server: o.server, op: OP_HELPER_INSTALL, args, target: `server ${o.server.name} (Baron Helper ${HELPER_VERSION})`, confirmName: o.server.name } };
+    });
+    await showPlan(`Upgrade Baron Helper — ${jobs.length} server(s)`, [
+      `# Upgrade Baron Helper to ${HELPER_VERSION} — ${jobs.length} server(s)`,
+      '',
+      ...jobs.map((j) => `- **${j.server.name}** (${j.server.username}@${j.server.host}): ${j.st.version ?? '?'} → ${HELPER_VERSION}`),
+      '',
+      'On each server, the same steps as "Install / Upgrade Baron Helper" (shown here for the first one):',
+      '',
+      ...this.planText(jobs[0].server.name, jobs[0].server.username, jobs[0].st, jobs[0].removeGroup).split('\n').slice(1),
+      '',
+      '## Order',
+      '- One server after the other. A server that fails (or refuses the sudo password) keeps its current helper; the others continue.',
+      '- Sites keep running: only the helper file and its settings are replaced.',
+    ].join('\n'));
+    const plan = await this.gate.requestPlan({
+      title: `Upgrade Baron Helper to ${HELPER_VERSION} on ${jobs.length} server(s)`,
+      summary: [`Replaces the root-owned ${HELPER_PATH} (sha256 ${HELPER_SHA256.slice(0, 16)}…) and its sudoers rule on each server.`, 'The full plan is open in the editor.'],
+      steps: jobs.map((j) => ({ server: j.server, op: OP_HELPER_INSTALL, args: j.args, target: j.req.target })),
+      confirmName: 'upgrade',
+      typed: true,
+    });
+    const password = required(await prompter.input({
+      title: 'sudo password',
+      prompt: `Tried on each selected server, once (a server that refuses it is skipped). Used via stdin; never stored or logged.`,
+      password: true,
+    }));
+    const upgraded: string[] = [];
+    const failed: { server: string; reason: string }[] = [];
+    await prompter.progress(`Baron: upgrading Baron Helper on ${jobs.length} server(s)…`, async () => {
+      for (const j of jobs) {
+        try {
+          await this.apply(j.server, j.args, j.req, plan.approve(OP_HELPER_INSTALL, j.server.id, j.args), { mode: 'password', password }, j.removeGroup);
+          upgraded.push(j.server.name);
+        } catch (e) {
+          failed.push({ server: j.server.name, reason: e instanceof Error ? e.message : String(e) });
+        }
+      }
+    });
+    return { upgraded, failed, skipped, current };
   }
 
   private planText(name: string, user: string, before: HelperStatus, removeGroup: boolean): string {

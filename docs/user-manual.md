@@ -1,4 +1,4 @@
-# دليل المستخدم — Baron Server Manager 1.1.5
+# دليل المستخدم — Baron Server Manager 1.1.6
 
 دليل عملي من التثبيت إلى نشر تطبيقك على الإنتاج: ماذا تضغط، وأين، وماذا يحدث بعدها.
 
@@ -62,7 +62,7 @@ code --install-extension "/المسار/الكامل/baron-server-manager-1.1.5.
 
 أو من VS Code: Extensions ← `...` ← **Install from VSIX…** ← اختر الملف. بعدها تظهر أيقونة **Baron** في الشريط الجانبي.
 
-**التحديث من نسخة سابقة:** ثبّت الملف الجديد بنفس الطريقة، وتبقى سيرفراتك وإعداداتك كما هي. بعدها على كل سيرفر: **Install / Upgrade Baron Helper…** لتحديث الأداة على السيرفر (انظر القسم 4).
+**التحديث من نسخة سابقة:** ثبّت الملف الجديد بنفس الطريقة، وتبقى سيرفراتك وإعداداتك كما هي. بعدها: **Upgrade Baron Helper on All Servers…** لتحديث الأداة على كل السيرفرات مرة واحدة (انظر 4.3).
 
 ---
 
@@ -174,7 +174,16 @@ BARON
 - يضيف قاعدة sudo واحدة لها.
 - يزيل مستخدمك من مجموعة `docker`، لأن تلك العضوية تعادل صلاحية root.
 
-**بعد كل تحديث للإضافة:** اضغط هذا الزر مرة أخرى على كل سيرفر لتحديث الأداة.
+**بعد كل تحديث للإضافة:** إذا ذكر الـ CHANGELOG إصدار helper جديدًا، حدّث الأداة على السيرفرات. الأسهل:
+
+**Upgrade Baron Helper on All Servers…** (قائمة `…` أعلى قسم SERVERS، أو من Command Palette):
+- يفحص كل السيرفرات (قراءة فقط)، ويعرض فقط التي عليها Helper **قديم** (Outdated)، وكلها محددة.
+- خطة واحدة، وموافقة واحدة (اكتب `upgrade`)، وكلمة sudo واحدة تُجرَّب على كل سيرفر.
+- السيرفرات واحدًا بعد الآخر. سيرفر يرفض كلمة السر أو يفشل يبقى كما هو والباقي يكمل، ويظهر اسمه في الرسالة: حدّثه وحده بـ **Install / Upgrade Baron Helper…**.
+- المواقع تبقى شغالة؛ يُستبدل ملف الأداة وإعداداتها فقط.
+- **لا يلمس:** سيرفرًا بلا Helper، أو Helper فشل فحص سلامته (INTEGRITY FAILED) — هذه تُعالَج يدويًا وحدها.
+
+**لماذا لا يتحدث وحده؟** لأنه يعمل بصلاحيات root، وكل تغيير على السيرفر يحتاج موافقتك.
 
 **أوامر أخرى للأداة:**
 - **Check Docker Access:** يتحقق أن الأداة تعمل وأن نسختها صحيحة.
@@ -956,7 +965,7 @@ New App ──► Dev Site (تعديل، commit، push) ──► Deploy to Stag
 |---|---|
 | السيرفر ✖ أحمر لا يتصل | **Test Connection** وانظر الرسالة. تأكد من المفتاح والمنفذ. إن قال "host key changed" فالسيرفر تغيّر: تحقق من السبب قبل أي شيء |
 | "Changes require a verified Baron Helper" | **Install / Upgrade Baron Helper…** |
-| بعد تحديث الإضافة الأوامر ترفض | **Install / Upgrade Baron Helper…** على كل سيرفر |
+| بعد تحديث الإضافة الأوامر ترفض | **Upgrade Baron Helper on All Servers…** (أو Install / Upgrade Baron Helper… على كل سيرفر) |
 | فشل Build Image | **Show Build Log**. غالبًا مستودع خاص بلا deploy key **على سيرفر البناء** ← **Check Access on Server…** |
 | "The profile … is not on the Build Server" | الموقع من Profile قديم على سيرفره: **Move Profiles to Build Server…** على ذلك السيرفر |
 | الإيميلات المجدولة لا تُرسل | **Check Site**، وإن كان scheduler off: **Scheduler On** |
@@ -1024,7 +1033,7 @@ Add Server · Import Servers from SSH Config · Refresh · Open Dashboard · Ope
 
 ### Backup Storage (سيرفر النسخ)
 - **الاتصال:** Connect · Disconnect · Test Connection.
-- **الـ Helper:** Install / Upgrade Baron Helper · Check · Audit.
+- **الـ Helper:** Install / Upgrade Baron Helper · Upgrade Baron Helper on All Servers · Check · Audit.
 - **سيرفر النسخ:** Prepare Backup Server · Refresh · Offsite Retention · Show / Enter Backup Key · Open Backup Center.
 - **النسخ الخارجية:** Restore · Verify · Download · Recreate Profile · Delete (from Offsite Backup).
 - **السيرفر:** Edit Server · Remove Server.

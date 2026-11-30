@@ -751,6 +751,38 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
       },
     }),
     registry.add({
+      id: 'baron.helper.upgradeAll',
+      handler: async () => {
+        await connections.syncKnownHosts();
+        const r = await helper.upgradeAll(prompter(), async (t, text) => {
+          await docs.show(t, text);
+        });
+        for (const name of r.upgraded) {
+          const s = store.list().find((x) => x.name === name);
+          if (s) {
+            docker.forget(s.id);
+            void docker.refresh(s.id).then((inv) => inv.accessible && docker.startLive(s.id)).catch(() => undefined);
+          }
+        }
+        if (r.upgraded.length || r.failed.length) {
+          for (const f of r.failed) {
+            logger.warn(`Baron Helper upgrade on "${f.server}" failed: ${f.reason}`);
+          }
+          const msg = [
+            r.upgraded.length ? `Baron Helper upgraded and verified on: ${r.upgraded.join(', ')}.` : '',
+            r.failed.length ? `Not upgraded: ${r.failed.map((f) => f.server).join(', ')} (reasons in Baron logs; use "Install / Upgrade Baron Helper" on each).` : '',
+            r.skipped.length ? `Skipped: ${r.skipped.map((x) => `${x.server} (${x.reason})`).join('; ')}.` : '',
+          ].filter(Boolean).join(' ');
+          if (r.failed.length) {
+            prompter().warn(msg);
+          } else {
+            prompter().info(msg);
+          }
+        }
+        return r;
+      },
+    }),
+    registry.add({
       id: 'baron.helper.remove',
       handler: async (arg) => {
         const s = await resolveServer(deps, (arg as { serverId?: string })?.serverId ?? arg, 'Remove Baron Helper');

@@ -188,6 +188,36 @@ async function until(cond: () => boolean | Promise<boolean>, ms: number, what: s
     notes.push(`2b 0.5.1 → ${st.state} ("${st.problems[0]}"); install → ${after.version} verified; approval.json removed`);
   });
 
+  test('2c (1.1.6) Upgrade Baron Helper on All Servers: the outdated 1.12.1 helper is listed, one approval, one password → verified', async () => {
+    const old = execFileSync('git', ['show', 'v1.1.4:helper/baron-helper.py'], { cwd: REPO, encoding: 'utf8' });
+    vmsh('baron-test-docker', 'cat > /tmp/h1121', old);
+    root('baron-test-docker', `install -o root -g root -m 0755 /tmp/h1121 ${HELPER} && rm -f /tmp/h1121`);
+    const st = await api.helper.probe(sid);
+    assert.equal(st.state, 'helper-outdated', st.problems.join('; '));
+    assert.equal(st.version, '1.12.1');
+    const plans: string[] = [];
+    const show = api.docs.show.bind(api.docs);
+    api.docs.show = async (t, text, lang) => (plans.push(text), show(t, text, lang));
+    const p = new ScriptedPrompter([{ pickMany: 'all' }, true, 'upgrade', pw()]);
+    api.setPrompter(p);
+    const r = (await vscode.commands.executeCommand('baron.helper.upgradeAll')) as { upgraded: string[]; failed: unknown[] };
+    api.docs.show = show;
+    assert.equal(p.remaining, 0);
+    assert.deepEqual(p.offered[0], ['VM Helper']);
+    assert.deepEqual(r.upgraded, ['VM Helper']);
+    assert.deepEqual(r.failed, []);
+    assert.ok(plans.some((t) => t.includes(`**VM Helper**`) && t.includes(`1.12.1 → ${HELPER_VERSION}`)));
+    const after = api.helper.get(sid)!;
+    assert.equal(after.state, 'helper-verified', after.problems.join('; '));
+    assert.equal(after.version, HELPER_VERSION);
+    const again = new ScriptedPrompter([]);
+    api.setPrompter(again);
+    await vscode.commands.executeCommand('baron.helper.upgradeAll');
+    assert.equal(again.asked.length, 0, 'nothing outdated → no prompts');
+    assert.match(again.infos.join('\n'), /nothing to upgrade/);
+    notes.push(`2c upgrade all: 1.12.1 (${st.state}) → ${after.version} verified; second run: "${again.infos[0]}"`);
+  });
+
   test('3 every Phase 3 operation through the helper on real Docker (inventory, events, logs, actions, removal rules)', async () => {
     api.docker.forget(sid);
     await api.docker.refresh(sid);
