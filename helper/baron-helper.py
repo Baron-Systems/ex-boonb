@@ -30,7 +30,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.12.1"
+VERSION = "1.12.2"
 POLICY_VERSION = 12
 
 # ---------------------------------------------------------------- paths / test root
@@ -625,8 +625,8 @@ def v_exec_shell(cfg, uid, pos, opts, audit):
 
 # baron-builder/3 (1.11.0): one layer per application (frappe first, then each app in profile order), so a rebuild after a
 # change in one app reuses the cached layers before it. baron-builder/2 revisions and images stay supported.
-TEMPLATE_VERSION = "baron-builder/3"
-TEMPLATE_VERSIONS = ("baron-builder/2", TEMPLATE_VERSION)
+TEMPLATE_VERSION = "baron-builder/4"
+TEMPLATE_VERSIONS = ("baron-builder/2", "baron-builder/3", TEMPLATE_VERSION)
 BUILD_ROOT = ROOT + "/var/lib/baron/build"
 BUILDX_CONFIG = ROOT + "/var/lib/baron/buildx"
 PROFILES_DIR = ROOT + "/opt/baron/profiles"
@@ -785,7 +785,13 @@ RUN set -eu; env/bin/pip install -e apps/{name}; \
     echo {name} >> sites/apps.txt; \
     if [ -d apps/{name}/{name}/public ]; then cd sites && ../env/bin/python -m frappe.utils.bench_helper frappe build --app {name} --production; fi'''
 GIT_LAYER = "COPY --from=gitdirs --chown=frappe:frappe {name} ./apps/{name}/.git"
-TEMPLATES = {"baron-builder/2": TEMPLATE_V2, TEMPLATE_VERSION: TEMPLATE_V3}
+# baron-builder/4 (1.12.2): /3 plus yarn in the runtime image, so a dev site can build its applications' assets
+# ("Build Assets": frappe build → yarn run production, and each app's own `yarn run build`). Same build stage as /3.
+NODE_COPY = "COPY --from=build /usr/local/bin/node /usr/local/bin/node\n"
+TEMPLATE_V4 = TEMPLATE_V3.replace(NODE_COPY, NODE_COPY + "COPY --from=build /usr/local/lib/node_modules/yarn /usr/local/lib/node_modules/yarn\n"
+                                  "RUN ln -s ../lib/node_modules/yarn/bin/yarn.js /usr/local/bin/yarn\n", 1)
+assert TEMPLATE_V4 != TEMPLATE_V3
+TEMPLATES = {"baron-builder/2": TEMPLATE_V2, "baron-builder/3": TEMPLATE_V3, TEMPLATE_VERSION: TEMPLATE_V4}
 
 # fixed verification run inside the built image (no network, read-only, non-root, no capabilities)
 VERIFY_SCRIPT = r'''
@@ -4942,6 +4948,33 @@ def _dev_compose(text, doc):
     return text.replace('"--preload", "frappe.app:application"', '"--reload", "frappe.app:application"', 1)
 
 
+def _npm_registry(h):
+    """The npm registry the image was built with (its build manifest), else the public one."""
+    npm = str(((_read_json(_build_dir(h) + "/manifest.json") or {}).get("sources") or {}).get("npm") or "")
+    return npm if re.fullmatch(r"https?://[A-Za-z0-9.:/_-]{3,200}", npm) else "https://registry.npmjs.org"
+
+
+def _dev_js_deps(doc, app, dest, log):
+    """1.12.2: a dev copy of an application with its own JavaScript dependencies gets its node_modules (the image keeps
+    them for frappe only), so Build Assets can run its `yarn run build`. In a throw-away container of the site image
+    (yarn since baron-builder/4), as uid 1000, only the working copy mounted. → None, or why it was not done."""
+    if not os.path.isfile(dest + "/package.json") or os.path.isdir(dest + "/node_modules"):
+        return None
+    h = doc["hash12"]
+    argv = [DOCKER, "run", "--rm", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000", "-e", "HOME=/tmp",
+            "-v", "%s:%s/apps/%s" % (dest, BENCH, app), "-w", "%s/apps/%s" % (BENCH, app), "--entrypoint", "yarn", "baron/frappe:" + h,
+            "install", "--non-interactive", "--registry", _npm_registry(h)] + (["--frozen-lockfile"] if os.path.isfile(dest + "/yarn.lock") else [])
+    log.write("yarn install in the dev copy of %s\n" % app)
+    if _run_logged(log, argv, DOCKER_ENV, 1800) != 0:
+        return "%s: yarn install failed (see dev.log); its own assets cannot be built" % app
+    return None
+
+
+def _image_has_yarn(h):
+    rc, _, _ = docker(["run", "--rm", "--network", "none", "--entrypoint", "sh", "baron/frappe:" + h, "-c", "command -v yarn"], 120, check=False)
+    return rc == 0
+
+
 def v_site_dev(cfg, uid, pos, opts, audit):
     """Turn a ready site on a TEST server into a dev site: each chosen app is copied out of the image (with its git history,
     at the image's exact commit) to ~<ssh user>/baron-dev/<site>/<app>, owned by the SSH user (Remote-SSH, git) and
@@ -4973,6 +5006,8 @@ def v_site_dev(cfg, uid, pos, opts, audit):
             if not ROOT:
                 os.chown(p, uid_, gid_)
         log = os.fdopen(os.open(_site_dir(site) + "/dev.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o640), "a", buffering=1)
+        warnings = []
+        has_yarn = _image_has_yarn(doc["hash12"])
         try:
             for a in apps:
                 tar = subprocess.Popen([DOCKER, "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
@@ -4993,6 +5028,13 @@ def v_site_dev(cfg, uid, pos, opts, audit):
                     if uid_ != 1000:
                         subprocess.run(["setfacl", "-R", "-m", "u:1000:rwX,d:u:1000:rwX,d:u:%d:rwX" % uid_, dest], capture_output=True, timeout=600, close_fds=True)
                 log.write("dev copy of %s → %s (%s)\n" % (a, dest, _https_repo(url) if url else "no repository known"))
+                if has_yarn:
+                    w = _dev_js_deps(doc, a, dest, log)
+                    if w:
+                        warnings.append(w)
+            if not has_yarn:
+                warnings.append("this site's image has no yarn (built before baron-builder/4): Python changes work; for Build Assets "
+                                "make a New Revision of its profile and Update Site")
             doc = _set_site(site, dev={"apps": apps, "dir": base, "since": _now_iso(), "repos": {a: _https_repo(repos.get(a, (None,))[0]) for a in apps if repos.get(a)}})
             with open(_site_dir(site) + "/compose.yaml", "w") as f:
                 f.write(_render_for(doc, doc["hash12"]))
@@ -5013,7 +5055,7 @@ def v_site_dev(cfg, uid, pos, opts, audit):
             raise
         finally:
             log.close()
-    out({"ok": True, "site": site, "dir": base, "apps": apps, "repos": (_site(site) or {}).get("dev", {}).get("repos", {})})
+    out({"ok": True, "site": site, "dir": base, "apps": apps, "repos": (_site(site) or {}).get("dev", {}).get("repos", {}), "warnings": warnings})
 
 
 def v_site_dev_build(cfg, uid, pos, opts, audit):
@@ -5022,12 +5064,40 @@ def v_site_dev_build(cfg, uid, pos, opts, audit):
     if not doc.get("dev"):
         raise Refused("policy", EX_POLICY, "%s is not a dev site" % site)
     _running_backend(site)
-    text = ""
+    if not _image_has_yarn(doc["hash12"]):
+        raise Refused("policy", EX_POLICY, "the image of %s has no yarn (built before baron-builder/4), so its assets cannot be built: "
+                      "make a New Revision of its profile, then Update Site, and Build Assets again" % site)
+    log = os.fdopen(os.open(_site_dir(site) + "/dev.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o640), "a", buffering=1)
+    try:
+        for a in doc["dev"]["apps"]:  # a copy made before 1.12.2 (or whose install failed) gets its dependencies now
+            w = _dev_js_deps(doc, a, "%s/%s" % (doc["dev"]["dir"], a), log)
+            if w:
+                raise Refused("build", EX_INTERNAL, w)
+    finally:
+        log.close()
+    # 1.12.2: not in the backend container — its memory limit (768 MiB on Small) is too small for esbuild on frappe's desk
+    # bundles. A throw-away container of the site image: the site's volume, the working copies, no network, at most 3 GiB.
+    mounts = ["-v", doc["project"] + "_sites:%s/sites" % BENCH]
     for a in doc["dev"]["apps"]:
-        rc, o, e = _compose(site, ["exec", "-T", "backend", "python", "-m", "frappe.utils.bench_helper", "frappe", "build", "--app", a], 1800)
-        text += (o + e).decode("utf-8", "replace")
-        if rc != 0:
-            raise Refused("build", EX_INTERNAL, "building the assets of %s failed: %s" % (a, text.strip()[-300:]))
+        mounts += ["-v", "%s/%s:%s/apps/%s" % (doc["dev"]["dir"], a, BENCH, a)]
+    text = ""
+    log = os.fdopen(os.open(_site_dir(site) + "/dev.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o640), "a", buffering=1)
+    try:
+        for a in doc["dev"]["apps"]:
+            argv = [DOCKER, "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
+                    "--memory", "3g"] + mounts + ["-w", BENCH + "/sites", "--entrypoint", "python", "baron/frappe:" + doc["hash12"],
+                                                 "-m", "frappe.utils.bench_helper", "frappe", "build", "--app", a]
+            log.write("Build Assets: %s\n" % a)
+            p = subprocess.run(argv, env=DOCKER_ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1800, close_fds=True)
+            o = p.stdout.decode("utf-8", "replace")
+            log.write(o[-20000:] + "\n")
+            text += o
+            if p.returncode != 0:
+                first = next((l for l in o.splitlines() if re.search(r"fatal error|out of memory|Error:|error:|ERROR", l)), "")
+                raise Refused("build", EX_INTERNAL, "building the assets of %s failed%s (full output in %s/dev.log): %s"
+                              % (a, " — " + first.strip()[:200] if first else "", _site_dir(site), o.strip()[-300:]))
+    finally:
+        log.close()
     _frappe(site, ["clear-cache"])
     _compose(site, ["restart", "frontend"], 120)
     out({"ok": True, "site": site, "apps": doc["dev"]["apps"], "output": text.strip()[-1500:]})

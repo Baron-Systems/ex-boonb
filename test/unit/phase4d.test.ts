@@ -109,10 +109,15 @@ suite('4d: build operations, arguments and template', () => {
   }
   });
 
-  test('baron-builder/3: one cached layer per application, git metadata from its own context, both builders accepted', () => {
-    assert.match(HELPER_SOURCE, /^TEMPLATE_VERSION = "baron-builder\/3"$/m);
-    assert.match(HELPER_SOURCE, /^TEMPLATE_VERSIONS = \("baron-builder\/2", TEMPLATE_VERSION\)$/m);
-    assert.equal(BUILDER_VERSION, 'baron-builder/3', 'new revisions use the layered builder');
+  test('baron-builder/3 and /4: one cached layer per application, git metadata from its own context, every builder accepted', () => {
+    assert.match(HELPER_SOURCE, /^TEMPLATE_VERSION = "baron-builder\/4"$/m);
+    assert.match(HELPER_SOURCE, /^TEMPLATE_VERSIONS = \("baron-builder\/2", "baron-builder\/3", TEMPLATE_VERSION\)$/m);
+    assert.equal(BUILDER_VERSION, 'baron-builder/4', 'new revisions use the layered builder with yarn at runtime');
+    // 1.12.2: /4 = /3 + yarn in the runtime stage (Build Assets on dev sites); the build stage is the same, so it stays cached
+    assert.match(HELPER_SOURCE, /^TEMPLATE_V4 = TEMPLATE_V3\.replace\(NODE_COPY, NODE_COPY \+ "COPY --from=build \/usr\/local\/lib\/node_modules\/yarn \/usr\/local\/lib\/node_modules\/yarn\\n"$/m);
+    assert.match(HELPER_SOURCE, /"RUN ln -s \.\.\/lib\/node_modules\/yarn\/bin\/yarn\.js \/usr\/local\/bin\/yarn\\n", 1\)/);
+    assert.ok(grab('TEMPLATE_V3').includes('COPY --from=build /usr/local/bin/node /usr/local/bin/node\n'), 'the line /4 extends is in /3');
+    assert.match(HELPER_SOURCE, /TEMPLATES = \{"baron-builder\/2": TEMPLATE_V2, "baron-builder\/3": TEMPLATE_V3, TEMPLATE_VERSION: TEMPLATE_V4\}/);
     // a layer names only its own application: adding or changing a later one keeps it cached
     assert.doesNotMatch(APP_LAYER, /\{apps\}|\{pip_editables\}|apps\/\*/);
     assert.match(APP_LAYER, /^COPY --chown=frappe:frappe apps\/\{name\} \.\/apps\/\{name\}$/m);

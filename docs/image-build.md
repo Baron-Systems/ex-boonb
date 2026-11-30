@@ -6,6 +6,25 @@ Baron builds one Docker image per **saved Framework Profile revision** on the se
 
 The security-relevant details (verbs, network rules, files) are in `docs/baron-helper.md`.
 
+## 1.1.5: baron-builder/4
+
+- **What changes:** `/3` plus yarn in the runtime stage:
+
+  ```
+  COPY --from=build /usr/local/lib/node_modules/yarn …
+  ln -s ../lib/node_modules/yarn/bin/yarn.js /usr/local/bin/yarn
+  ```
+
+  Build Assets on a dev site runs `frappe build --app <app>`, which calls `yarn run production` and each app's own
+  `yarn run build`.
+- **Cache:** the build stage is unchanged, so it stays cached.
+- **Pins:** a revision moving from `/3` to `/4` keeps its base image digest and Node pins.
+- **Dev copies:**
+  - Make Dev Site runs `yarn install` in the working copy of an app that has its own `package.json`. The image keeps
+    `node_modules` for frappe only.
+  - The install runs in a throw-away container of the site image as uid 1000, with only that copy mounted, using the
+    npm registry the image was built with.
+
 ## 1.1.0: one Build Server, layered builds
 
 - **Build Server.** The owner chooses ONE server (Set as Build Server; asked on the first build when none is chosen).

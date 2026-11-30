@@ -219,7 +219,7 @@ async function until<T>(f: () => Promise<T | undefined | false>, ms: number, wha
     await vscode.commands.executeCommand('baron.profiles.newRevision', { serverId: sid, profileId: 'p-build-erp' });
     const r2 = await rev('p-build-erp');
     assert.equal(r2.revision, 2);
-    assert.equal(r2.builder.version, 'baron-builder/3');
+    assert.equal(r2.builder.version, 'baron-builder/4');
     const h2 = r2.hash.slice(0, 12);
     assert.notEqual(h2, erpH);
     const p = new ScriptedPrompter([true]);

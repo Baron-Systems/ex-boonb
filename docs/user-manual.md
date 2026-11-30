@@ -1,4 +1,4 @@
-# دليل المستخدم — Baron Server Manager 1.1.4
+# دليل المستخدم — Baron Server Manager 1.1.5
 
 دليل عملي من التثبيت إلى نشر تطبيقك على الإنتاج: ماذا تضغط، وأين، وماذا يحدث بعدها.
 
@@ -55,7 +55,7 @@
 **التثبيت:**
 
 ```
-code --install-extension "/المسار/الكامل/baron-server-manager-1.1.4.vsix"
+code --install-extension "/المسار/الكامل/baron-server-manager-1.1.5.vsix"
 ```
 
 - **اكتب المسار الكامل للملف بين علامتي تنصيص.** المسار فيه مسافة (`ex boonb`)، وبدون التنصيص يظهر الخطأ `ENOENT`.
@@ -683,6 +683,8 @@ New App ──► Dev Site (تعديل، commit، push) ──► Deploy to Stag
 - **Open Dev Site in VS Code:** يفتح المجلد عبر Remote-SSH في نافذة جديدة. عدّل، ثم **commit و push من VS Code** بحسابك.
   - إن كان السيرفر على منفذ أو مفتاح مختلف: أضف Host في `~/.ssh/config` وضعه في Edit Server ← SSH config alias.
 - **Build Assets (dev apps):** بعد تعديل JS أو CSS.
+  - يحتاج صورة مبنية بـ `baron-builder/4` (من 1.1.5).
+  - موقع تطوير على صورة أقدم: **New Revision** على الـ Profile، ثم **Update Site**.
 
 **حذف الموقع لا يحذف `~/baron-dev/<site>`**، فقد يكون فيه شغل لم يُرفع.
 
@@ -969,6 +971,7 @@ New App ──► Dev Site (تعديل، commit، push) ──► Deploy to Stag
 | Copy Image: "chunk 0 out of order" (قبل 1.1.4) | نقل سابق انقطع: على السيرفر الهدف `sudo rm -f /var/lib/baron/images/incoming/<hash>*` ثم أعد. من 1.1.4 لا يحدث |
 | Dashboard: "have the SAME host key" | السيرفرات منسوخة من جهاز واحد: على كل واحد `sudo rm /etc/ssh/ssh_host_* && sudo ssh-keygen -A && sudo systemctl restart ssh`، ثم Verify Host Key من جديد. لسيرفر النسخ: Enable Offsite Backups من جديد على سيرفرات المواقع |
 | Restore: "NEWER code than the site runs" | نسخ التطبيقات في الموقع أقدم من النسخة: Update Site أو Update App أولًا |
+| Build Assets: "has no yarn (built before baron-builder/4)" | صورة الموقع قديمة: **New Revision** على الـ Profile، ثم **Update Site**، ثم Build Assets |
 | `… is not a dev site` عند Open Dev Site أو Build Assets | الموقع عادي. كليك يمين عليه ← **Make Dev Site…** أولًا (على سيرفر test أو staging)، ثم Open Dev Site |
 | Open Dev Site لا يفتح | ثبّت Remote - SSH، وإن كان منفذ أو مفتاح خاص استخدم SSH config alias |
 

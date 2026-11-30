@@ -316,6 +316,25 @@ if argv[:2] == ["buildx", "build"]:
     built[tag] = {"labels": labels}
     save()
     done("#9 naming to baron/frappe:%s done\n" % tag)
+if argv[:1] == ["run"] and "--entrypoint" in argv and argv[argv.index("--entrypoint") + 1] == "sh" and argv[-1] == "command -v yarn":
+    done("/usr/local/bin/yarn\n" if not state.get("noYarn") else "", 1 if state.get("noYarn") else 0)
+if argv[:1] == ["run"] and "--entrypoint" in argv and argv[argv.index("--entrypoint") + 1] == "python" and argv[-3:-1] == ["build", "--app"]:
+    state.setdefault("assetBuilds", []).append({"app": argv[-1], "mounts": [argv[i + 1] for i, x in enumerate(argv) if x == "-v"],
+                                                "network": argv[argv.index("--network") + 1] if "--network" in argv else None,
+                                                "memory": argv[argv.index("--memory") + 1] if "--memory" in argv else None})
+    save()
+    if state.get("assetFail"):
+        done("goroutine 1 [running]:\nfatal error: runtime: out of memory\n", 2)
+    done("Built frappe in 12s\n")
+if argv[:1] == ["run"] and "--entrypoint" in argv and argv[argv.index("--entrypoint") + 1] == "yarn":
+    src = argv[argv.index("-v") + 1].split(":")[0]
+    state.setdefault("yarnInstalls", []).append({"dir": src, "args": argv[argv.index("--entrypoint") + 3:], "network": "--network" in argv,
+                                                 "user": argv[argv.index("--user") + 1]})
+    save()
+    if state.get("yarnFail"):
+        done("error An unexpected error occurred\n", 1)
+    os.makedirs(os.path.join(src, "node_modules"), exist_ok=True)
+    done("success Saved lockfile.\n")
 if argv[:1] == ["run"] and "--entrypoint" in argv:
     v = state.get("verify") or {"python": "3.14.10", "apps": {"frappe": "16.23.0", "erpnext": "16.20.1"}, "uid": 1000,
                                  "chromium": "Chromium 156.0 built on Debian", "node": "v24.22.3", "mariadbDump": "mariadb-dump 11.8",

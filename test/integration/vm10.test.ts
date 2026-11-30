@@ -161,10 +161,19 @@ async function until<T>(f: () => Promise<T | undefined | false>, ms: number, wha
     root(B, `docker exec baron-${slug(DEV)}-backend-1 touch /home/frappe/frappe-bench/apps/frappe/frappe/zz_written_by_container`);
     vmsh(B, `rm ${dir}/frappe/zz_written_by_container ${dir}/frappe/baron_dev_probe.py && cd ${dir} && git status --porcelain | wc -l`);
     assert.equal(vmsh(B, `cd ${dir} && git status --porcelain | wc -l`).trim(), '0');
+    // 1.12.2 (baron-builder/4): Build Assets on the real image — a JS change in the working copy is built and served
+    const marker = `baron_assets_ok_${Date.now()}`;
+    vmsh(B, `printf '\\nwindow.${marker} = 1;\\n' >> ${dir}/frappe/public/js/desk.bundle.js`);
+    await run('baron.dev.buildAssets', [true], { serverId: sid, site: DEV });
+    const built = vmsh(B, `grep -l ${marker} ${dir}/frappe/public/dist/js/desk.bundle.*.js | head -n 1`).trim();
+    assert.match(built, /\/desk\.bundle\.[A-Z0-9]+\.js$/, 'the edited bundle was built');
+    const served = root(B, `docker exec baron-${slug(DEV)}-backend-1 python -c "import urllib.request as u; print(u.urlopen(u.Request('http://frontend:8080/assets/frappe/dist/js/${built.split('/').pop()}', headers={'Host': '${DEV}'}), timeout=10).read().decode().count('${marker}'))"`).trim();
+    assert.equal(served, '1', 'and served by the site');
+    vmsh(B, `cd ${dir} && git checkout -q -- frappe/public/js/desk.bundle.js`);
     const target = await run<string>('baron.dev.open', [], { serverId: sid, site: DEV, noOpen: true });
     assert.equal(target, `vscode-remote://ssh-remote+baron%40${process.env.BARON_VM_BUILD_IP}${st.dev.dir}`);
     assert.equal(root(B, `docker exec baron-${slug(DEV)}-backend-1 ${BENCH} --site ${DEV} execute frappe.conf.get --args '["developer_mode"]'`).trim().split('\n').pop(), '1');
-    notes.push(`4 dev: ${dir} (${git.slice(0, 3).join(', ')}, ${git[3].slice(0, 12)}); probe answered ${out.trim()} after a save; container + SSH user both write; ${target}`);
+    notes.push(`4 dev: ${dir} (${git.slice(0, 3).join(', ')}, ${git[3].slice(0, 12)}); probe answered ${out.trim()} after a save; container + SSH user both write; ${target}\n  Build Assets: JS edit → ${built.split('/').pop()} built and served`);
   });
 
   test('5 Deploy to Staging: the new framework commit → revision 2 → built on the staging server → staging updated', async () => {

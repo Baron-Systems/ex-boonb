@@ -284,7 +284,9 @@ export class ProfileService {
     }
 
     onStep?.('builder');
-    const kept = spec.keepPins?.builder.version === BUILDER_VERSION ? spec.keepPins : undefined;
+    // the base image and Node pins are the same for the layered builders (/3 → /4 adds yarn to the runtime stage only), so
+    // a revision moving from /3 to /4 keeps them and its build stage stays cached
+    const kept = /^baron-builder\/[34]$/.test(spec.keepPins?.builder.version ?? '') ? spec.keepPins : undefined;
     const builder: BuilderResolution = kept
       ? {
         errors: [],

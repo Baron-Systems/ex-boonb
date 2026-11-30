@@ -1922,9 +1922,39 @@ class TestPhase10(TestBackups):
         self.assertEqual(self.h.run("site-dev", "erp.example.com", "erpnext")[0], 65, "already a dev site")
         self.assertEqual(self.h.run("site-resize", "erp.example.com", "medium", timeout=120)[0], 0)
         self.assertIn("/apps/erpnext\n", open(os.path.join(self.site_dir("erp.example.com"), "compose.yaml")).read(), "re-rendering keeps the working copies")
+        self.assertNotIn("yarnInstalls", self.fake(), "no package.json in the copy: nothing to install")
+        # 1.12.2: an app with its own JavaScript dependencies gets them (throw-away container, uid 1000, image's npm registry)
+        with open(os.path.join(r["dir"], "erpnext/package.json"), "w") as f:
+            f.write("{}")
+        with open(os.path.join(r["dir"], "erpnext/yarn.lock"), "w") as f:
+            f.write("")
         rc, out, err = self.h.run("site-dev-build", "erp.example.com", timeout=120)
         self.assertEqual(rc, 0, out + err)
-        self.assertTrue(any(c[-3:] == ["build", "--app", "erpnext"] for c in self.fake()["compose"]["baron-erp-example-com"]["calls"]))
+        b = self.fake()["assetBuilds"][-1]
+        self.assertEqual(b["app"], "erpnext")
+        self.assertEqual((b["network"], b["memory"]), ("none", "3g"), "a throw-away container, not the backend's 768 MiB limit")
+        self.assertIn("baron-erp-example-com_sites:/home/frappe/frappe-bench/sites", b["mounts"])
+        self.assertIn("%s/erpnext:/home/frappe/frappe-bench/apps/erpnext" % r["dir"], b["mounts"], "the working copy is what gets built")
+        inst = self.fake()["yarnInstalls"]
+        self.assertEqual(len(inst), 1)
+        self.assertEqual(inst[0]["dir"], os.path.join(r["dir"], "erpnext"))
+        self.assertEqual(inst[0]["user"], "1000:1000")
+        self.assertIn("--frozen-lockfile", inst[0]["args"])
+        self.assertIn("--registry", inst[0]["args"])
+        self.assertEqual(self.h.run("site-dev-build", "erp.example.com", timeout=120)[0], 0)
+        self.assertEqual(len(self.fake()["yarnInstalls"]), 1, "node_modules present: not installed again")
+        self.set_fake(assetFail=True)
+        rc, out, _ = self.h.run("site-dev-build", "erp.example.com", timeout=120)
+        self.assertEqual(rc, 70)
+        self.assertIn("fatal error: runtime: out of memory", json.loads(out)["message"], "the cause, not only the stack's tail")
+        self.assertIn("out of memory", open(os.path.join(self.site_dir("erp.example.com"), "dev.log")).read(), "full output kept")
+        self.set_fake(assetFail=False)
+        # an image built before baron-builder/4 has no yarn: a clear refusal, not a Frappe stack trace
+        self.set_fake(noYarn=True)
+        rc, out, _ = self.h.run("site-dev-build", "erp.example.com", timeout=120)
+        self.assertEqual(rc, 65)
+        self.assertIn("baron-builder/4", json.loads(out)["message"])
+        self.assertIn("New Revision", json.loads(out)["message"])
 
     def test_staging_never_mails_and_stays_so_after_a_restore(self):
         self.ready_site(files=True)

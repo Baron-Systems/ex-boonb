@@ -164,12 +164,16 @@ export async function makeDevSite(d: DevCommandDeps, arg: unknown): Promise<DevS
     throw new BaronError('Cancelled', 'No application chosen.');
   }
   const args = [s.site, apps.join(',')];
-  await d.sites.approvedChange(server.id, OP_H_SITE_DEV, args, `dev site ${s.site}`, [
+  const reply = await d.sites.approvedChange(server.id, OP_H_SITE_DEV, args, `dev site ${s.site}`, [
     `Copies ${apps.join(', ')} out of the site's image — the exact commits it runs, with their git history — to ~${server.username}/baron-dev/${s.slug}/ on ${server.name}.`,
     'Those working copies replace the image\'s code in every container of the site (the containers restart); gunicorn reloads on Python changes; developer_mode is switched on.',
     'You edit them with VS Code over Remote-SSH and commit / push from there with your own GitHub sign-in: no credential is stored on the server.',
     'Use a test site: developer_mode lets the UI write DocType files into the code.',
+    'Applications with their own JavaScript dependencies get them installed in their working copy (yarn install, from the internet), so Build Assets can build them.',
   ]);
+  for (const w of (reply.warnings as string[] | undefined) ?? []) {
+    d.prompter().warn(`Dev Site ${s.site}: ${w}`);
+  }
   const st = (await d.sites.status(server.id, s.site)) as DevSite;
   await d.sites.list(server.id).catch(() => undefined);
   d.prompter().info(`${s.site} is a dev site: ${st?.dev?.dir}. "Open Dev Site in VS Code" opens it over Remote-SSH.`);
