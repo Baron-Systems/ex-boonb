@@ -24,6 +24,18 @@ export interface DashboardModel {
   preflight?: Record<string, { pass: number; warn: number; fail: number; collectedAt: string }>;
 }
 
+/** 1.1.4: servers cloned from one machine share its SSH host key — the key then no longer tells them apart. */
+function sameKeys(servers: ServerRecord[]): string {
+  const by = new Map<string, string[]>();
+  for (const s of servers) {
+    if (s.hostKey?.sha256) {
+      by.set(s.hostKey.sha256, [...(by.get(s.hostKey.sha256) ?? []), s.name]);
+    }
+  }
+  return [...by.values()].filter((n) => n.length > 1).map((n) =>
+    `<p class="notice st-warn">⚠ ${n.map(escapeHtml).join(', ')} have the SAME host key (probably cloned from one machine), so it cannot tell them apart. On each: <code>sudo rm /etc/ssh/ssh_host_* &amp;&amp; sudo ssh-keygen -A &amp;&amp; sudo systemctl restart ssh</code>, then Verify Host Key again (and Enable Offsite Backups again if it is the backup server).</p>`).join('\n');
+}
+
 export function renderDashboardHtml(model: DashboardModel, cspSource: string, styleHref: string): string {
   const csp = [`default-src 'none'`, `style-src ${cspSource}`, `img-src ${cspSource}`, `font-src ${cspSource}`].join('; ');
   const servers = [...model.servers].sort((a, b) => a.name.localeCompare(b.name));
@@ -50,7 +62,7 @@ export function renderDashboardHtml(model: DashboardModel, cspSource: string, st
 <body>
 <header>
   <h1>Baron Server Manager</h1>
-  <span class="muted">v${escapeHtml(model.version)} · Phase 2 (connection &amp; read-only inspection)</span>
+  <span class="muted">v${escapeHtml(model.version)}</span>
 </header>
 <section class="stats" aria-label="Summary">
   ${stat('Servers', counts.total)}
@@ -58,7 +70,8 @@ export function renderDashboardHtml(model: DashboardModel, cspSource: string, st
   ${stat('Host keys verified', counts.verified)}
   ${stat('Connected', counts.connected)}
 </section>
-<p class="notice">Phase 2 connects over SSH only to servers with a verified host key and runs read-only inspections. Nothing on the servers is changed.</p>
+<p class="notice">Baron connects over SSH only to servers with a verified host key. Every change on a server asks for your confirmation first.</p>
+${sameKeys(servers)}
 <section class="grid" aria-label="Servers">
 ${cards}
 </section>

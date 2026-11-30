@@ -1,4 +1,4 @@
-# دليل المستخدم — Baron Server Manager 1.1.3
+# دليل المستخدم — Baron Server Manager 1.1.4
 
 دليل عملي من التثبيت إلى نشر تطبيقك على الإنتاج: ماذا تضغط، وأين، وماذا يحدث بعدها.
 
@@ -55,7 +55,7 @@
 **التثبيت:**
 
 ```
-code --install-extension "/المسار/الكامل/baron-server-manager-1.1.3.vsix"
+code --install-extension "/المسار/الكامل/baron-server-manager-1.1.4.vsix"
 ```
 
 - **اكتب المسار الكامل للملف بين علامتي تنصيص.** المسار فيه مسافة (`ex boonb`)، وبدون التنصيص يظهر الخطأ `ENOENT`.
@@ -966,6 +966,8 @@ New App ──► Dev Site (تعديل، commit، push) ──► Deploy to Stag
 | Make Dev Site غير ظاهر أو مرفوض | السيرفر production. التطوير على test أو staging فقط |
 | Upload Backup: "Neither a Baron backup … nor a Frappe backup" | اكتب مسار **المجلد** الذي فيه الملفات، لا مسار ملف |
 | Upload Backup: "The backup has … which … does not have" | أضف هذه التطبيقات للموقع بـ Add App to Site، ثم ارفع من جديد |
+| Copy Image: "chunk 0 out of order" (قبل 1.1.4) | نقل سابق انقطع: على السيرفر الهدف `sudo rm -f /var/lib/baron/images/incoming/<hash>*` ثم أعد. من 1.1.4 لا يحدث |
+| Dashboard: "have the SAME host key" | السيرفرات منسوخة من جهاز واحد: على كل واحد `sudo rm /etc/ssh/ssh_host_* && sudo ssh-keygen -A && sudo systemctl restart ssh`، ثم Verify Host Key من جديد. لسيرفر النسخ: Enable Offsite Backups من جديد على سيرفرات المواقع |
 | Restore: "NEWER code than the site runs" | نسخ التطبيقات في الموقع أقدم من النسخة: Update Site أو Update App أولًا |
 | `… is not a dev site` عند Open Dev Site أو Build Assets | الموقع عادي. كليك يمين عليه ← **Make Dev Site…** أولًا (على سيرفر test أو staging)، ثم Open Dev Site |
 | Open Dev Site لا يفتح | ثبّت Remote - SSH، وإن كان منفذ أو مفتاح خاص استخدم SSH config alias |

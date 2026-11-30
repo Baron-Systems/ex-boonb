@@ -1896,6 +1896,14 @@ class TestPhase10(TestBackups):
         self.assertIn("exactly baron/frappe:", out)
         self.assertEqual(json.load(open(self.t.state))["loaded"], ["baron/frappe:" + h1])
         self.assertEqual(self.t.run("image-upload", h1, "image", "5", stdin=b"AAAA")[0], 64, "chunks in order")
+        # 1.12.1: an interrupted transfer (manifest and part of the image sent, never imported) does not block a new one
+        for kind in ("manifest", "image"):
+            self.assertEqual(self.t.run("image-upload", h1, kind, "0", stdin=base64.b64encode(b"stale"))[0], 0)
+        self.assertEqual(self.t.run("image-upload", h1, "image", "1", stdin=base64.b64encode(b"stale"))[0], 0)
+        self.set_fake(saveTags=None)
+        _, (rc, out, err) = self.transfer(h1)
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse(os.listdir(os.path.join(self.t.root, "var/lib/baron/images/incoming")), "staging files removed")
 
     def test_dev_site_working_copies_mounted_reload_and_developer_mode(self):
         self.ready_site()

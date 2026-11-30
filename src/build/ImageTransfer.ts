@@ -80,7 +80,31 @@ export class ImageTransfer {
   }
 
   /** The plan must declare: export (source, [h]), import (target), drop (source, [h]). */
+  /** 1.1.4: one transfer per image at a time (two New Site clicks must not send the same image twice, nor drop the export of the other). */
+  private readonly inflight = new Map<string, { targetId: string; run: Promise<{ size: number; sha256: string }> }>();
+
   async transfer(sourceId: string, targetId: string, h: string, plan: PlanApproval, progress?: (m: string) => void): Promise<{ size: number; sha256: string }> {
+    for (let other = this.inflight.get(h); other; other = this.inflight.get(h)) {
+      progress?.(`waiting: baron/frappe:${h} is already being copied${other.targetId === targetId ? ' to this server' : ''}`);
+      const r = await other.run.then((x) => x, () => undefined);
+      if (r && other.targetId === targetId) {
+        progress?.('copied by the other operation');
+        return r;
+      }
+    }
+    const run = this.transferOnce(sourceId, targetId, h, plan, progress);
+    const entry = { targetId, run };
+    this.inflight.set(h, entry);
+    try {
+      return await run;
+    } finally {
+      if (this.inflight.get(h) === entry) {
+        this.inflight.delete(h);
+      }
+    }
+  }
+
+  private async transferOnce(sourceId: string, targetId: string, h: string, plan: PlanApproval, progress?: (m: string) => void): Promise<{ size: number; sha256: string }> {
     const tmp = await fs.mkdtemp(path.join(this.tmpDir(), 'baron-image-'));
     try {
       progress?.('exporting the image on the source server');

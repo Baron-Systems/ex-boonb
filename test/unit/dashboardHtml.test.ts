@@ -41,4 +41,13 @@ suite('Dashboard HTML', () => {
     assert.match(html, /badge">active/);
     assert.match(renderDashboardHtml({ servers: [], version: '0.1.0' }, 'c', 's'), /No servers registered/);
   });
+
+  test('1.1.4: servers sharing one host key (cloned) are named; no stale "Phase 2 … nothing is changed" text', () => {
+    const key = { algorithm: 'ssh-ed25519', publicKey: 'AAAA', sha256: 'SHA256:same', method: 'manual' as const, verifiedAt: 'x' };
+    const html = renderDashboardHtml({ servers: [rec({ hostKey: key }), rec({ id: 'b', name: 'T', hostKey: key }), rec({ id: 'c', name: 'U' })], version: '1.1.4' }, 'c', 's');
+    const warn = /⚠ ([^<]*) have the SAME host key/.exec(html)?.[1] ?? '';
+    assert.deepEqual(warn.split(', ').sort(), [rec().name, 'T'].sort(), 'only the two that share the key');
+    assert.doesNotMatch(html, /Phase 2|Nothing on the servers is changed/);
+    assert.doesNotMatch(renderDashboardHtml({ servers: [rec({ hostKey: key })], version: '1' }, 'c', 's'), /SAME host key/);
+  });
 });

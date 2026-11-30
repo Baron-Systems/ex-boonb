@@ -30,7 +30,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.12.0"
+VERSION = "1.12.1"
 POLICY_VERSION = 12
 
 # ---------------------------------------------------------------- paths / test root
@@ -4809,10 +4809,12 @@ def v_image_upload(cfg, uid, pos, opts, audit):
             _rm(d + "/" + other)
     path = tgz if kind == "image" else mj
     prog = _read_json(path + ".progress") or {}
-    if int(chunk) != prog.get("next", 0):
+    # 1.12.1: chunk 0 always starts the file again — an interrupted earlier transfer must not block a new one
+    if int(chunk) != 0 and int(chunk) != prog.get("next", 0):
         raise Refused("bad-argument", EX_USAGE, "chunk %s out of order (expected %d)" % (chunk, prog.get("next", 0)))
     if int(chunk) == 0:
         _rm(path)
+        _rm(path + ".progress")
     data = b""
     while len(data) < 23 * 1024 * 1024:
         r, _, _ = select.select([0], [], [], 30.0)
