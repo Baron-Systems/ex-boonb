@@ -5,6 +5,8 @@ import * as path from 'node:path';
 import { AppStore } from '../apps/AppStore';
 import { checkNewAppName, NewAppSpec, scaffold } from '../apps/scaffold';
 import { BuildService, FINAL_BUILD_STATES, buildArgs, hash12Of } from '../build/BuildService';
+import type { BuildServer } from '../build/BuildServer';
+import { supplyImage, transferSteps } from '../build/imageSupply';
 import { ImageTransfer } from '../build/ImageTransfer';
 import { ServerStore } from '../core/config/serverStore';
 import { BaronError } from '../core/errors';
@@ -30,6 +32,8 @@ export interface DevCommandDeps {
   build: BuildService;
   apps: AppStore;
   images: ImageTransfer;
+  /** 1.1.7: Deploy to Staging saves and builds on the Build Server */
+  buildServer: BuildServer;
   gate: SafetyGate;
   docs: DocProvider;
   prompter: () => Prompter;
@@ -340,28 +344,42 @@ async function waitBuild(d: DevCommandDeps, serverId: string, h: string, onStep:
   }
 }
 
-/** The profile revision a site's image was built from (and the newest revision number of that profile). */
-async function siteProfile(d: DevCommandDeps, serverId: string, s: SiteRecord): Promise<{ rev: ProfileRevision; next: number }> {
-  const st = await d.build.status(serverId, s.hash12);
-  const prof = st?.manifest?.profile;
+/** The profile record in the manifest of a site's image (on the site's server; copied images carry it too). */
+async function imageProfile(d: DevCommandDeps, serverId: string, s: SiteRecord): Promise<{ id: string; revision: number }> {
+  const prof = (await d.build.status(serverId, s.hash12).catch(() => undefined))?.manifest?.profile;
   if (!prof) {
-    throw new BaronError('Validation', `The image of ${s.site} has no profile record on this server.`);
+    throw new BaronError('Validation', `The image of ${s.site} has no profile record on its server (${s.hash12}).`);
   }
-  const rev = await d.profiles.read(serverId, prof.id, Number(prof.revision));
-  const all = (await d.profiles.list(serverId)).find((x) => x.id === prof.id);
-  return { rev, next: Math.max(...(all?.revisions ?? [rev.revision])) + 1 };
+  return { id: prof.id, revision: Number(prof.revision) };
 }
 
 /**
- * Deploy to Staging…: one application at a new commit (newest of its branch by default) → a new profile revision →
- * the image built on the staging server → the staging site updated. One confirmation for the three steps.
+ * 1.1.7: the profile revision a site runs, read from the BUILD SERVER (profiles live there from 1.1.0), and the next
+ * revision number there. Before 1.1.7 it was read from the site's own server, which fails when that is not the Build Server.
+ */
+async function siteProfile(d: DevCommandDeps, bs: string, serverId: string, s: SiteRecord): Promise<{ rev: ProfileRevision; next: number }> {
+  const prof = await imageProfile(d, serverId, s);
+  const rev = await d.profiles.read(bs, prof.id, prof.revision).catch(() => undefined);
+  if (!rev) {
+    throw new BaronError('Validation', `The profile ${prof.id} of ${s.site} is not on the Build Server ${d.servers.require(bs).name}. Use "Move Profiles to Build Server…" on ${d.servers.require(serverId).name} first.`);
+  }
+  const all = (await d.profiles.list(bs)).find((x) => x.id === prof.id);
+  return { rev, next: Math.max(rev.revision, ...(all?.revisions ?? [])) + 1 };
+}
+
+/**
+ * Deploy to Staging…: one application at a new commit (newest of its branch by default) → a new profile revision saved
+ * and built on the BUILD SERVER (1.1.7; before: on the staging server) → the image copied to the staging server when that
+ * is another server → the staging site updated. One confirmation for all steps.
  */
 export async function deployToStaging(d: DevCommandDeps, arg: unknown): Promise<{ site: SiteRecord; hash12: string; revision: number }> {
   const a = A(arg);
   const p = d.prompter();
   const server = await pickServer(d, a.serverId, 'Deploy to Staging — staging server', notProduction);
   const s = await pickSite(d, server.id, a.site, 'Deploy to Staging — staging site');
-  const { rev, next } = await siteProfile(d, server.id, s);
+  const bs = await d.buildServer.require(p);
+  const bsRec = d.servers.require(bs);
+  const { rev, next } = await siteProfile(d, bs, server.id, s);
   const comps = [{ name: 'frappe', appId: '', repoUrl: rev.framework.repoUrl, branch: rev.framework.branch, commit: rev.framework.commit }, ...rev.apps.map((x) => ({ name: x.name, appId: x.appId, repoUrl: x.repoUrl, branch: x.branch, commit: x.commit }))];
   const appName = a.app ?? required(await p.pick(comps.map((c) => ({ label: c.name, description: `${c.branch}@${c.commit.slice(0, 7)}`, value: c.name })), { title: `Deploy to ${s.site} — which application changed?` }));
   const comp = comps.find((c) => c.name === appName);
@@ -384,7 +402,7 @@ export async function deployToStaging(d: DevCommandDeps, arg: unknown): Promise<
     // 1.1.0: same base image and Node as the running revision, so only the changed application is rebuilt
     keepPins: { builder: rev.builder, runtime: rev.runtime },
   };
-  const as = await p.progress('Baron: resolving the new revision (read-only)', () => d.profiles.assemble(server.id, spec as never));
+  const as = await p.progress('Baron: resolving the new revision (read-only)', () => d.profiles.assemble(bs, spec as never));
   if (!as.draft) {
     throw new BaronError('Validation', `The new revision could not be assembled: ${as.checkErrors.map((e) => `${e.app}: ${e.message}`).join('; ') || 'see the profile checks'}`);
   }
@@ -397,6 +415,9 @@ export async function deployToStaging(d: DevCommandDeps, arg: unknown): Promise<
   const saveArgs = d.profiles.saveArgs(draft);
   const bArgs = buildArgs(draft, d.build.effectiveSources());
   const uArgs = [s.site, h, '0'];
+  const built = (await d.build.status(bs, h).catch(() => undefined))?.state === 'done';
+  const img = { hash12: h, label: `${rev.name} rev ${next}`, apps: [], from: server.id === bs ? undefined : bs };
+  const copy = img.from && (await d.build.status(server.id, h).catch(() => undefined))?.state !== 'done' ? transferSteps(d, img, server.id) : [];
   await d.docs.show(`Deploy ${appName} → ${s.site}`, [
     `# Deploy ${appName} to ${s.site}`,
     '',
@@ -405,15 +426,16 @@ export async function deployToStaging(d: DevCommandDeps, arg: unknown): Promise<
     ...(commits.length ? ['## New commits', ...commits.slice(0, 50).map((c) => `- \`${c.sha.slice(0, 7)}\` ${c.message} — ${c.author}`), ''] : []),
     `Profile ${rev.name}: revision ${next} (from ${rev.revision}); image baron/frappe:${h}.`,
     '',
-    'Steps: save the revision → build the image on the staging server → update the staging site (backup, stop, migrate, check).',
+    `Steps: save the revision and build the image on the Build Server ${bsRec.name}${copy.length ? ` → copy the image to ${server.name}` : ''} → update the staging site (backup, stop, migrate, check).`,
     '',
   ].join('\n'));
   const plan = await d.gate.requestPlan({
     title: `Deploy ${appName} ${newCommit.slice(0, 7)} to staging ${s.site}`,
-    summary: [`${appName}: ${comp.commit.slice(0, 12)} → ${newCommit.slice(0, 12)} (${commits.length || '?'} commit(s)).`, `Profile ${rev.name} revision ${next}, image ${h}, built on ${server.name}.`, `${s.site} is then updated (pre-update backup; stopped during migrate; Rollback available).`],
+    summary: [`${appName}: ${comp.commit.slice(0, 12)} → ${newCommit.slice(0, 12)} (${commits.length || '?'} commit(s)).`, `Profile ${rev.name} revision ${next}, image ${h}, ${built ? 'already built' : 'built'} on the Build Server ${bsRec.name}${copy.length ? `, copied to ${server.name}` : ''}.`, `${s.site} is then updated (pre-update backup; stopped during migrate; Rollback available).`],
     steps: [
-      { server, op: OP_PROFILE_SAVE, args: saveArgs, target: `profile ${rev.name} rev ${next}` },
-      { server, op: OP_H_BUILD_START, args: bArgs, target: `image ${h}` },
+      { server: bsRec, op: OP_PROFILE_SAVE, args: saveArgs, target: `profile ${rev.name} rev ${next}` },
+      ...(built ? [] : [{ server: bsRec, op: OP_H_BUILD_START, args: bArgs, target: `image ${h} on the Build Server` }]),
+      ...copy,
       { server, op: OP_H_SITE_UPDATE, args: uArgs, target: `${s.site} → ${h}` },
     ],
     confirmName: s.site,
@@ -423,11 +445,14 @@ export async function deployToStaging(d: DevCommandDeps, arg: unknown): Promise<
   out.show(true);
   out.append(`\n===== deploy ${appName} ${newCommit.slice(0, 12)} → ${s.site} (${server.name}) =====\n`);
   return p.progress(`Baron: deploying ${appName} to ${s.site}`, async () => {
-    await d.profiles.save(server.id, draft, plan.approve(OP_PROFILE_SAVE, server.id, saveArgs));
-    out.append(`✔ profile ${rev.name} revision ${next} saved\n`);
-    await d.build.start(server.id, draft, d.build.effectiveSources(), plan.approve(OP_H_BUILD_START, server.id, bArgs));
-    await waitBuild(d, server.id, h, (x) => out.append(`  build ${x}\n`));
-    out.append(`✔ image ${h} built\n`);
+    await d.profiles.save(bs, draft, plan.approve(OP_PROFILE_SAVE, bs, saveArgs));
+    out.append(`✔ profile ${rev.name} revision ${next} saved on the Build Server ${bsRec.name}\n`);
+    if (!built) {
+      await d.build.start(bs, draft, d.build.effectiveSources(), plan.approve(OP_H_BUILD_START, bs, bArgs));
+      await waitBuild(d, bs, h, (x) => out.append(`  build ${x}\n`));
+      out.append(`✔ image ${h} built on ${bsRec.name}\n`);
+    }
+    await supplyImage(d, img, server.id, plan);
     await d.sites.runApproved(server.id, OP_H_SITE_UPDATE, uArgs, plan.approve(OP_H_SITE_UPDATE, server.id, uArgs));
     const st = await d.sites.waitIdle(server.id, s.site, 3 * 3600_000, d.pollMs ?? 5000, (m) => out.append(`  … ${m}\n`));
     await d.sites.list(server.id).catch(() => undefined);
@@ -450,7 +475,8 @@ export async function promote(d: DevCommandDeps, arg: unknown): Promise<Array<{ 
   const s = await pickSite(d, stg.id, a.site, 'Promote — the reviewed staging site');
   const h = s.hash12;
   const prod = await pickServer(d, a.targetServerId, 'Promote — production server', (x) => x.id !== stg.id);
-  const { rev } = await siteProfile(d, stg.id, s);
+  const prof = await imageProfile(d, stg.id, s);
+  const rev = { name: prof.id, revision: prof.revision };
   const candidates = (await d.sites.list(prod.id)).filter((x) => x.state === 'ready' && x.hash12 !== h && !(x as DevSite).staging);
   const picked = a.sites ?? required(await p.pickMany(candidates.map((x) => ({ label: x.site, description: `${x.hash12} → ${h}`, value: x.site })), { title: `Promote baron/frappe:${h} (${rev.name} rev ${rev.revision}) — which production sites?` }));
   if (!picked.length) {

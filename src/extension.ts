@@ -532,7 +532,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
   const gitConfig = (key: string) => new Promise<string>((res) => execFile('git', ['config', '--get', key], { timeout: 10_000 }, (_e, out) => res(String(out ?? '').trim())));
   const devDeps = {
     servers: store, sites, profiles, build, apps: appStore, gate, docs, prompter, output: siteOutput,
-    images: imageTransfer,
+    images: imageTransfer, buildServer,
     github: githubSession,
     appsDir: () => {
       const v = (vscode.workspace.getConfiguration('baron').get<string>('appsDir') ?? '').trim();

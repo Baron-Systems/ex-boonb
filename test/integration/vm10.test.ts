@@ -99,6 +99,9 @@ async function until<T>(f: () => Promise<T | undefined | false>, ms: number, wha
     }
     sid = await server('VM Build', process.env.BARON_VM_BUILD_IP!, process.env.BARON_VM_BUILD_FP!, B);
     pid = await server('VM Docker', process.env.BARON_VM_DOCKER_IP!, process.env.BARON_VM_DOCKER_FP!, D);
+    // 1.1.7: VM Build is the Build Server; production runs there and staging on VM Docker, so Deploy to Staging must build
+    // on the Build Server and copy the image to the staging server (the case that failed before 1.1.7)
+    assert.equal(await run('baron.buildServer.set', [], { serverId: sid }), 'VM Build');
     // the framework one commit behind its branch head: Deploy then has a real new commit to bring
     const tmp = mkdtempSync(path.join(os.tmpdir(), 'baron-vm10-'));
     execFileSync('git', ['clone', '-q', '--depth', '2', '--single-branch', '--branch', 'version-16+', 'https://github.com/Baron-Systems/frappe', tmp], { timeout: 900_000 });
@@ -127,23 +130,23 @@ async function until<T>(f: () => Promise<T | undefined | false>, ms: number, wha
     notes.push(`1 copy ${h1}: ${Math.round(r.size / 1024 / 1024)} MiB, id ${imageId(D, h1).slice(0, 19)} on both`);
   });
 
-  test('2 production site on the copied image', async () => {
-    const st = await run<SiteRecord>('baron.sites.new', [PROD, { pick: 'economy' }, { pick: 'small' }, PW, PW, true], { serverId: pid, hash12: h1 });
+  test('2 production site on the Build Server', async () => {
+    const st = await run<SiteRecord>('baron.sites.new', [PROD, { pick: 'economy' }, { pick: 'small' }, PW, PW, true], { serverId: sid, hash12: h1 });
     assert.equal(st.state, 'ready', JSON.stringify(st));
-    frappe(D, PROD, `execute frappe.client.insert --args '${JSON.stringify([{ doctype: 'ToDo', description: 'customer data' }])}'`);
-    notes.push(`2 ${PROD} on VM Docker: ToDos ${todos(D, PROD)}`);
+    frappe(B, PROD, `execute frappe.client.insert --args '${JSON.stringify([{ doctype: 'ToDo', description: 'customer data' }])}'`);
+    notes.push(`2 ${PROD} on VM Build: ToDos ${todos(B, PROD)}`);
   });
 
-  test('3 Clone to Staging: the data on the test server, mails muted and scheduler off before the data arrives', async () => {
-    const st = await run<SiteRecord & { staging?: unknown }>('baron.staging.clone', [true, STG], { serverId: pid, site: PROD, targetServerId: sid, targetSite: STG });
+  test('3 Clone to Staging: the data on the other server, mails muted and scheduler off before the data arrives', async () => {
+    const st = await run<SiteRecord & { staging?: unknown }>('baron.staging.clone', [true, STG], { serverId: sid, site: PROD, targetServerId: pid, targetSite: STG });
     assert.equal(st.state, 'ready', st.message);
     assert.ok(st.staging);
-    assert.equal(todos(B, STG), todos(D, PROD));
-    const cfg = JSON.parse(root(B, `docker exec baron-${slug(STG)}-backend-1 cat /home/frappe/frappe-bench/sites/${STG}/site_config.json`));
+    assert.equal(todos(D, STG), todos(B, PROD));
+    const cfg = JSON.parse(root(D, `docker exec baron-${slug(STG)}-backend-1 cat /home/frappe/frappe-bench/sites/${STG}/site_config.json`));
     assert.equal(cfg.mute_emails, 1);
-    assert.equal((await api.sites.check(sid, STG)).scheduler, false);
-    assert.equal(todos(D, PROD), 1, 'production untouched');
-    notes.push(`3 staging ${STG}: ToDos ${todos(B, STG)}; mute_emails ${cfg.mute_emails}; scheduler off`);
+    assert.equal((await api.sites.check(pid, STG)).scheduler, false);
+    assert.equal(todos(B, PROD), 1, 'production untouched');
+    notes.push(`3 staging ${STG} on VM Docker: ToDos ${todos(D, STG)}; mute_emails ${cfg.mute_emails}; scheduler off`);
   });
 
   test('4 Dev Site: working copy with git (https remote, branch), owned by the SSH user, writable by the containers, live reload', async () => {
@@ -176,27 +179,30 @@ async function until<T>(f: () => Promise<T | undefined | false>, ms: number, wha
     notes.push(`4 dev: ${dir} (${git.slice(0, 3).join(', ')}, ${git[3].slice(0, 12)}); probe answered ${out.trim()} after a save; container + SSH user both write; ${target}\n  Build Assets: JS edit → ${built.split('/').pop()} built and served`);
   });
 
-  test('5 Deploy to Staging: the new framework commit → revision 2 → built on the staging server → staging updated', async () => {
-    const r = await run<{ hash12: string; revision: number; site: SiteRecord }>('baron.deploy.staging', [true], { serverId: sid, site: STG, app: 'frappe' });
+  test('5 (1.1.7) Deploy to Staging on a server that is NOT the Build Server: revision 2 saved and built on the Build Server → copied → staging updated', async () => {
+    const r = await run<{ hash12: string; revision: number; site: SiteRecord }>('baron.deploy.staging', [true], { serverId: pid, site: STG, app: 'frappe' });
     h2 = r.hash12;
     assert.equal(r.revision, 2);
     assert.notEqual(h2, h1);
     assert.equal(r.site.hash12, h2);
     const rev = await api.profiles.read(sid, 'p-shop10', 2);
     assert.notEqual(rev.framework.commit, oldSha);
-    assert.equal((await api.sites.check(sid, STG)).scheduler, false, 'still a staging copy after the update');
-    assert.equal(todos(B, STG), 1);
-    notes.push(`5 deploy: frappe ${oldSha.slice(0, 12)} → ${rev.framework.commit.slice(0, 12)}; image ${h2}; ${STG} updated, scheduler still off`);
+    assert.deepEqual((await api.profiles.list(pid)).map((p) => p.id), [], 'no profile on the staging server');
+    assert.equal(root(D, `grep -c '"verb": *"build-start"' /var/log/baron/helper.jsonl || true`).trim(), '0', 'nothing built on the staging server');
+    assert.equal(imageId(D, h2), imageId(B, h2), 'the Build Server image, copied byte-identical');
+    assert.equal((await api.sites.check(pid, STG)).scheduler, false, 'still a staging copy after the update');
+    assert.equal(todos(D, STG), 1);
+    notes.push(`5 deploy on VM Docker: frappe ${oldSha.slice(0, 12)} → ${rev.framework.commit.slice(0, 12)}; rev 2 saved + image ${h2} built on VM Build, copied (id ${imageId(D, h2).slice(0, 19)}); ${STG} updated, scheduler still off`);
   });
 
   test('6 Promote: the SAME image to production, production site updated, its data kept', async () => {
-    const r = await run<Array<{ site: string; state: string }>>('baron.deploy.promote', [true, 'VM Docker'], { serverId: sid, site: STG, targetServerId: pid, sites: [PROD] });
+    const r = await run<Array<{ site: string; state: string }>>('baron.deploy.promote', [true, 'VM Build'], { serverId: pid, site: STG, targetServerId: sid, sites: [PROD] });
     assert.deepEqual(r, [{ site: PROD, state: 'ready' }]);
     assert.equal(imageId(D, h2), imageId(B, h2), 'byte-identical image');
-    const st = await api.sites.status(pid, PROD);
+    const st = await api.sites.status(sid, PROD);
     assert.equal(st!.hash12, h2);
-    assert.equal(todos(D, PROD), 1);
-    assert.equal((await api.sites.check(pid, PROD)).scheduler, true, 'production keeps its scheduler');
-    notes.push(`6 promote ${h2}: id ${imageId(D, h2).slice(0, 19)} on both; ${PROD} updated (ToDos ${todos(D, PROD)}, scheduler on)`);
+    assert.equal(todos(B, PROD), 1);
+    assert.equal((await api.sites.check(sid, PROD)).scheduler, true, 'production keeps its scheduler');
+    notes.push(`6 promote ${h2} from VM Docker: id ${imageId(B, h2).slice(0, 19)} on both; ${PROD} updated (ToDos ${todos(B, PROD)}, scheduler on)`);
   });
 });

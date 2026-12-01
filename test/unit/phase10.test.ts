@@ -4,7 +4,7 @@ import { mkdtempSync, promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { checkNewAppName, scaffold, scrub } from '../../src/apps/scaffold';
-import { devRemoteTarget, promote } from '../../src/commands/devCommands';
+import { deployToStaging, devRemoteTarget, promote } from '../../src/commands/devCommands';
 import { BaronError } from '../../src/core/errors';
 import type { ServerRecord } from '../../src/core/model/server';
 import { GitHubClient, githubRepoOf, pushNewRepo } from '../../src/github/github';
@@ -137,5 +137,57 @@ suite('10: dev, staging, image transfer', () => {
     assert.deepEqual(r.map((x) => `${x.site}:${x.state}`), ['erp.example.com:update-failed', 'shop.example.com:not started']);
     assert.deepEqual(order.slice(0, 2), ['transfer stg→prod bbbbbbbbbbbb', 'helper.site-update erp.example.com']);
     assert.ok(!order.includes('helper.site-update shop.example.com'));
+  });
+
+  test('1.1.7 Deploy to Staging: profile read, saved and built on the BUILD SERVER, image copied to the staging server, then the update', async () => {
+    const calls: string[] = [];
+    const prompter = {
+      confirm: async () => true, input: async (o: { prompt: string }) => /Type "([^"]+)"/.exec(o.prompt)?.[1] ?? 'x', pick: async <T>(i: Array<{ value: T }>) => i.find((x) => x.value === ('baron_crm' as never))?.value ?? i[0].value,
+      pickMany: async <T>(i: Array<{ value: T }>) => i.map((x) => x.value), info: () => undefined, warn: () => undefined,
+      progress: async <T>(_t: string, f: (tok: never) => Promise<T>) => f({} as never),
+    };
+    const gate = new SafetyGate(() => prompter as never, { append: async () => undefined } as never, { info: () => undefined } as never);
+    const rev3 = { name: 'erp', profileId: 'p-erp', revision: 3, hash: 'a'.repeat(64), framework: { repoUrl: 'https://github.com/o/frappe', branch: 'version-16', commit: 'f'.repeat(40) },
+      apps: [{ name: 'baron_crm', appId: 'crm', repoUrl: 'https://github.com/o/crm', branch: 'main', commit: '1'.repeat(40) }], builder: {}, runtime: {} };
+    const rev4 = { ...rev3, revision: 4, hash: 'b'.repeat(64), apps: [{ ...rev3.apps[0], commit: '2'.repeat(40) }] };
+    const built = new Set<string>();
+    const site = { site: 'staging.erp.example.com', hash12: 'aaaaaaaaaaaa', state: 'ready', apps: [], mode: 'economy', tier: 'small' };
+    const d = {
+      servers: { require: (id: string) => server(id), list: () => [server('bs'), server('stg')] },
+      buildServer: { id: 'bs', require: async () => 'bs' },
+      sites: {
+        list: async (id: string) => (id === 'stg' ? [site] : []),
+        runApproved: async (sid: string, op: { id: string }, args: string[], a: Approval) => (assert.ok(a instanceof Approval), calls.push(`${op.id}@${sid} ${args.join(' ')}`), { ok: true }),
+        waitIdle: async () => ({ ...site, hash12: 'bbbbbbbbbbbb' }),
+        images: async () => [],
+      },
+      build: {
+        status: async (sid: string, h: string) => (sid === 'stg' && h === 'aaaaaaaaaaaa' ? { state: 'done', manifest: { profile: { id: 'p-erp', revision: 3 } } } : built.has(`${sid}|${h}`) ? { state: 'done' } : undefined),
+        start: async (sid: string, r: { revision: number }) => (calls.push(`build@${sid} rev ${r.revision}`), built.add(`${sid}|bbbbbbbbbbbb`)),
+        effectiveSources: () => ({ imageRegistry: 'r', nodeDistUrl: 'n', pypiIndexUrl: 'p', npmRegistry: 'm', debianMirror: 'd', buildkitImage: 'b' }),
+      },
+      profiles: {
+        read: async (sid: string, id: string, n: number) => (calls.push(`read@${sid} ${id} ${n}`), sid === 'bs' ? rev3 : Promise.reject(new Error('missing'))),
+        list: async (sid: string) => (sid === 'bs' ? [{ id: 'p-erp', revisions: [1, 2, 3] }] : []),
+        assemble: async (sid: string, spec2: { revision: number }) => (calls.push(`assemble@${sid} rev ${spec2.revision}`), { draft: rev4, checkErrors: [] }),
+        saveArgs: (r: { profileId: string; revision: number }) => [r.profileId, String(r.revision), 'x'],
+        save: async (sid: string, r: { revision: number }) => void calls.push(`save@${sid} rev ${r.revision}`),
+      },
+      images: { transfer: async (s: string, t: string, h: string) => (calls.push(`transfer ${s}→${t} ${h}`), built.add(`${t}|${h}`), { size: 1, sha256: 'x' }) },
+      github: async () => undefined,
+      docs: { show: async () => undefined },
+      gate, prompter: () => prompter, output: { append: () => undefined, show: () => undefined }, pollMs: 1,
+    };
+    const r = await deployToStaging(d as never, { serverId: 'stg', site: 'staging.erp.example.com', app: 'baron_crm' });
+    assert.equal(r.hash12, 'bbbbbbbbbbbb');
+    assert.equal(r.revision, 4);
+    assert.deepEqual(calls, [
+      'read@bs p-erp 3',
+      'assemble@bs rev 4',
+      'save@bs rev 4',
+      'build@bs rev 4',
+      'transfer bs→stg bbbbbbbbbbbb',
+      'helper.site-update@stg staging.erp.example.com bbbbbbbbbbbb 0',
+    ]);
   });
 });

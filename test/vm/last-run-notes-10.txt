@@ -1,14 +1,14 @@
-setup: framework Baron-Systems/frappe version-16+ pinned to HEAD~1 37ca3ecb61c0; image cc28f3552193 on VM Build
+setup: framework Baron-Systems/frappe version-16+ pinned to HEAD~1 37ca3ecb61c0; image fc082f73cedc on VM Build
 
-1 copy cc28f3552193: 652 MiB, id sha256:fac24165b8c6 on both
+1 copy fc082f73cedc: 652 MiB, id sha256:6f9a77705146 on both
 
-2 shop.example.com on VM Docker: ToDos 1
+2 shop.example.com on VM Build: ToDos 1
 
-3 staging staging.shop.example.com: ToDos 1; mute_emails 1; scheduler off
+3 staging staging.shop.example.com on VM Docker: ToDos 1; mute_emails 1; scheduler off
 
 4 dev: /home/baron/baron-dev/dev-example-com/frappe (baron, https://github.com/Baron-Systems/frappe, version-16+, 37ca3ecb61c0); probe answered {"message":"dev-ok"} after a save; container + SSH user both write; vscode-remote://ssh-remote+baron%40192.168.122.15/home/baron/baron-dev/dev-example-com
-  Build Assets: JS edit → desk.bundle.MR6KSOJZ.js built and served
+  Build Assets: JS edit → desk.bundle.DGICN2YS.js built and served
 
-5 deploy: frappe 37ca3ecb61c0 → c0d0425d8719; image b980703408db; staging.shop.example.com updated, scheduler still off
+5 deploy on VM Docker: frappe 37ca3ecb61c0 → c0d0425d8719; rev 2 saved + image 7c11a880c1b5 built on VM Build, copied (id sha256:eba74dd1b9f6); staging.shop.example.com updated, scheduler still off
 
-6 promote b980703408db: id sha256:5c61423b97fc on both; shop.example.com updated (ToDos 1, scheduler on)
+6 promote 7c11a880c1b5 from VM Docker: id sha256:eba74dd1b9f6 on both; shop.example.com updated (ToDos 1, scheduler on)
