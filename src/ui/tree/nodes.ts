@@ -4,6 +4,7 @@ import type { ConnState } from '../../transport/ConnectionManager';
 import type { ProfileSummary } from '../../profiles/ProfileService';
 import type { ContainerInfo, ImageInfo, NetworkInfo, VolumeInfo } from '../../docker/inventory';
 import type { BackupInfo, SiteRecord } from '../../sites/model';
+import type { VaultBackup } from '../../backup/model';
 
 /**
  * Tree node model. Pure data + a toTreeItem() — the provider decides children.
@@ -39,7 +40,10 @@ export type BaronNode =
   | ProfileNode
   | SiteNode
   | BackupsNode
-  | BackupNode;
+  | BackupNode
+  | VaultSourceNode
+  | VaultSiteNode
+  | VaultBackupNode;
 
 export class ServerNode {
   readonly type = 'server' as const;
@@ -338,4 +342,68 @@ export class BackupNode {
     item.tooltip = `${this.b.id}\n${this.b.files.join('\n')}${this.b.versions ? `\n${Object.entries(this.b.versions).map(([a, v]) => `${a} ${v}`).join(', ')}` : ''}`;
     return item;
   }
+}
+
+/**
+ * 1.1.8: the offsite copies on a backup server, browsable: site server → site → copy. The fields vaultId / sourceId /
+ * site / backupId are read by the offsite commands (Restore, Verify, Download, Delete, Recreate Profile), so a command
+ * started from a copy asks nothing about which copy.
+ */
+export class VaultSourceNode {
+  readonly type = 'vaultSource' as const;
+  constructor(readonly vaultId: string, readonly sourceId: string, readonly label: string, readonly value: string, readonly authorized: boolean, readonly tooltip: string) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const item = new vscode.TreeItem(this.label, vscode.TreeItemCollapsibleState.Collapsed);
+    item.id = `vault:${this.vaultId}:src:${this.sourceId}`;
+    item.description = this.value;
+    item.contextValue = 'vaultSource';
+    item.iconPath = new vscode.ThemeIcon(this.authorized ? 'vm' : 'circle-slash');
+    item.tooltip = this.tooltip;
+    return item;
+  }
+}
+
+export class VaultSiteNode {
+  readonly type = 'vaultSite' as const;
+  constructor(readonly vaultId: string, readonly sourceId: string, readonly site: string, readonly copies: VaultBackup[]) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const item = new vscode.TreeItem(this.site, vscode.TreeItemCollapsibleState.Collapsed);
+    item.id = `vault:${this.vaultId}:src:${this.sourceId}:site:${this.site}`;
+    const newest = this.copies[0]?.backup;
+    item.description = `${this.copies.length} copy(ies)${newest ? ` · newest ${offsiteWhen(newest)}` : ''}`;
+    item.contextValue = 'vaultSite';
+    item.iconPath = new vscode.ThemeIcon('globe');
+    return item;
+  }
+}
+
+export class VaultBackupNode {
+  readonly type = 'vaultBackup' as const;
+  readonly backupId: string;
+  constructor(readonly vaultId: string, readonly sourceId: string, readonly site: string, readonly copy: VaultBackup) {
+    this.backupId = copy.backup;
+  }
+
+  toTreeItem(): vscode.TreeItem {
+    const item = new vscode.TreeItem(offsiteWhen(this.copy.backup), vscode.TreeItemCollapsibleState.None);
+    item.id = `vault:${this.vaultId}:src:${this.sourceId}:site:${this.site}:${this.copy.backup}`;
+    item.description = `${this.copy.kind} · ${SIZE(this.copy.size)}${this.copy.hasProfile ? '' : ' · no profile'}`;
+    item.contextValue = 'offsiteBackup';
+    item.iconPath = new vscode.ThemeIcon(this.copy.kind === 'scheduled' ? 'clock' : 'cloud');
+    item.tooltip = [
+      this.copy.backup,
+      ...(this.copy.versions ? [Object.entries(this.copy.versions).map(([a, v]) => `${a} ${v}`).join(', ')] : []),
+      ...(this.copy.receivedAt ? [`received ${this.copy.receivedAt}`] : []),
+      'Right-click: Restore · Verify · Download · Delete · Recreate Profile',
+    ].join('\n');
+    return item;
+  }
+}
+
+/** "20261201-020000-scheduled" → "2026-12-01 02:00 UTC" */
+export function offsiteWhen(id: string): string {
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(id);
+  return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]} UTC` : id;
 }

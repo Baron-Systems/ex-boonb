@@ -275,4 +275,23 @@ except e.HTTPError as x: print(x.code)"`).trim();
     assert.equal(v.servers!.find((x) => x.serverId === helperSid)!.authorized, true);
     notes.push(`9 Backup Center rendered (${body.length} chars); vault ${v.servers!.map((x) => `${x.name}: ${x.backups} copies`).join(', ')}`);
   });
+
+  test('10 (1.1.8) browse the offsite copies in the tree: server → site → copy; Verify on a copy asks nothing', async () => {
+    type N = Awaited<ReturnType<typeof api.tree.getChildren>>[number];
+    const kids = async (n?: N) => api.tree.getChildren(n);
+    const srv = (await kids()).find((n) => n.type === 'server' && n.server.id === vid)!;
+    const storage = (await kids(srv)).find((n) => n.type === 'section' && n.kind === 'vault')!;
+    const source = (await kids(storage)).find((n) => n.type === 'vaultSource' && n.sourceId === helperSid)!;
+    assert.ok(source, 'the site server is a node');
+    const site = await until(async () => (await kids(source)).find((n) => n.type === 'vaultSite' && n.site === SITE), 60_000, 'the copies to load');
+    const copies = await kids(site);
+    const listed = await api.vault.list(vid, helperSid);
+    assert.deepEqual(copies.map((c) => (c.type === 'vaultBackup' ? c.backupId : '')), listed.filter((x) => x.site === SITE).map((x) => x.backup).sort().reverse(), 'every copy, newest first');
+    const p = new ScriptedPrompter([]);
+    api.setPrompter(p);
+    const r = (await vscode.commands.executeCommand('baron.offsite.verify', copies[0])) as { intact: boolean };
+    assert.equal(r.intact, true);
+    assert.equal(p.asked.length, 0, 'started from a copy: no server / site / copy question');
+    notes.push(`10 tree: ${SITE} has ${copies.length} offsite copies; Verify on ${copies[0].type === 'vaultBackup' ? copies[0].backupId : '?'} from the tree: intact, nothing asked`);
+  });
 });

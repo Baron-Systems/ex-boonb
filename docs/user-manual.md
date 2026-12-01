@@ -1,4 +1,4 @@
-# دليل المستخدم — Baron Server Manager 1.1.7
+# دليل المستخدم — Baron Server Manager 1.1.8
 
 دليل عملي من التثبيت إلى نشر تطبيقك على الإنتاج: ماذا تضغط، وأين، وماذا يحدث بعدها.
 
@@ -489,7 +489,32 @@ BARON
 - **Show Offsite Status:** آخر إرسال وأي أخطاء.
 - **Disable Offsite Backups…:** يوقف الإرسال.
 
-### 11.3 الاستعادة من النسخة الخارجية (على سيرفر النسخ)
+### 11.3 تصفّح النسخ الخارجية (1.1.8)
+
+في الشجرة، افتح بالأسهم: سيرفر النسخ ← **Backup Storage** ← السيرفر المرسِل ← الموقع ← النسخ:
+
+```
+VM Vault
+ └ Backup Storage
+    ├ Disk        40 GB free of 50 GB
+    ├ Retention   newest of the last 30 days + 12 months
+    └ server2     3 backup(s) · 51 MiB · 1 site(s)
+       └ new1.mby-solution.vip     3 copy(ies) · newest 2026-12-01 02:00 UTC
+          ├ 2026-12-01 02:00 UTC   scheduled · 17 MiB
+          ├ 2026-11-30 15:03 UTC   manual · 17 MiB
+          └ 2026-11-30 02:00 UTC   scheduled · 17 MiB
+```
+
+- **أول فتح** للسيرفر المرسِل يقرأ القائمة من سيرفر النسخ (يظهر "Loading…" لحظة).
+- **الأحدث أولًا.** مرّر الفأرة على نسخة لترى نسخ التطبيقات فيها.
+- **كليك يمين على أي نسخة:** Restore · Verify · Download · Recreate Profile · Delete. الأمر يعمل على **هذه النسخة** مباشرة، بلا أسئلة عن السيرفر والموقع والنسخة.
+- **تحديث القائمة:** كليك يمين على السيرفر المرسِل ← **Refresh Backup Storage**.
+
+**مثال:** موظف حذف فواتير اليوم:
+1. افتح `server2` ← `new1.mby-solution.vip` ← نسخة الأمس 02:00.
+2. كليك يمين ← **Restore from Offsite Backup…** ← اختر الموقع الهدف (الأفضل موقع تجربة، لتأخذ منه ما تحتاج دون لمس الإنتاج).
+
+### 11.3أ الاستعادة من النسخة الخارجية (على سيرفر النسخ)
 
 - **Restore from Offsite Backup…:** تختار النسخة ثم الموقع الهدف. تمر عبر جهازك، وتُفك على السيرفر الهدف، ثم استعادة آمنة.
 - **Verify Offsite Backup…:** يتحقق من النسخة على سيرفر النسخ.
@@ -1120,7 +1145,7 @@ Add Server · Import Servers from SSH Config · Refresh · Open Dashboard · Ope
 - **الاتصال:** Connect · Disconnect · Test Connection.
 - **الـ Helper:** Install / Upgrade Baron Helper · Upgrade Baron Helper on All Servers · Check · Audit.
 - **سيرفر النسخ:** Prepare Backup Server · Refresh · Offsite Retention · Show / Enter Backup Key · Open Backup Center.
-- **النسخ الخارجية:** Restore · Verify · Download · Recreate Profile · Delete (from Offsite Backup).
+- **النسخ الخارجية:** Restore · Verify · Download · Recreate Profile · Delete (from Offsite Backup). من 1.1.8 أيضًا بكليك يمين على نسخة في الشجرة (11.3).
 - **السيرفر:** Edit Server · Remove Server.
 
 ### Infrastructure

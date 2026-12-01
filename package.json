@@ -2,7 +2,7 @@
   "name": "baron-server-manager",
   "displayName": "Baron Server Manager",
   "description": "Private tool to manage Frappe sites on remote Docker VPS servers over SSH.",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "publisher": "baron-systems",
   "private": true,
   "license": "SEE LICENSE IN LICENSE.txt",
@@ -1570,6 +1570,36 @@
           "group": "4_offsite@9"
         },
         {
+          "command": "baron.offsite.restore",
+          "when": "view == baron.servers && viewItem == offsiteBackup",
+          "group": "1_offsite@1"
+        },
+        {
+          "command": "baron.offsite.verify",
+          "when": "view == baron.servers && viewItem == offsiteBackup",
+          "group": "1_offsite@2"
+        },
+        {
+          "command": "baron.offsite.download",
+          "when": "view == baron.servers && viewItem == offsiteBackup",
+          "group": "1_offsite@3"
+        },
+        {
+          "command": "baron.offsite.recreateProfile",
+          "when": "view == baron.servers && viewItem == offsiteBackup",
+          "group": "1_offsite@4"
+        },
+        {
+          "command": "baron.offsite.delete",
+          "when": "view == baron.servers && viewItem == offsiteBackup",
+          "group": "9_danger@1"
+        },
+        {
+          "command": "baron.vault.refresh",
+          "when": "view == baron.servers && viewItem == vaultSource",
+          "group": "1_vault@1"
+        },
+        {
           "command": "baron.editServer",
           "when": "view == baron.servers && viewItem =~ /^vault\\./",
           "group": "9_edit@1"
@@ -1913,7 +1943,7 @@
     "test:unit": "npm run compile-tests && mocha --ui tdd \"out/test/unit/**/*.test.js\"",
     "test:integration": "npm run build && npm run compile-tests && node out/test/integration/runTests.js",
     "test": "npm run test:unit && npm run test:integration",
-    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-server-manager-1.1.7.vsix",
+    "package": "npm run typecheck && npm run build -- --production && vsce package --no-dependencies --allow-missing-repository --out baron-server-manager-1.1.8.vsix",
     "test:vm": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm. node out/test/integration/runTests.js",
     "test:vm4a": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4a node out/test/integration/runTests.js",
     "test:vm4b": "npm run build && npm run compile-tests && env $(test/vm/baron-vms.sh env | xargs) BARON_VM_TESTS=1 BARON_TEST_ONLY=vm4b node out/test/integration/runTests.js",

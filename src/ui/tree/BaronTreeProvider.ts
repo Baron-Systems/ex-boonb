@@ -22,6 +22,9 @@ import {
   BackupsNode,
   ServerNode,
   SiteNode,
+  VaultBackupNode,
+  VaultSiteNode,
+  VaultSourceNode,
   VolumeNode,
 } from './nodes';
 import { backupProblem, certificateLabel, SiteRecord } from '../../sites/model';
@@ -57,6 +60,9 @@ export interface TreeSources {
   /** Phase 9 */
   vault?: (serverId: string) => import('../../backup/model').VaultStatus | undefined;
   offsite?: (serverId: string) => import('../../backup/model').OffsiteStatus | undefined;
+  /** 1.1.8: offsite copies of one site server on a backup server (cached; `loadVaultList` fills it) */
+  vaultList?: (vaultId: string, sourceId: string) => import('../../backup/model').VaultBackup[] | undefined;
+  loadVaultList?: (vaultId: string, sourceId: string) => void;
   /** Phase 11: the chosen Build Server (its profiles are shown in the shared Framework Profiles view) */
   buildServerId?: () => string | undefined;
 }
@@ -189,6 +195,19 @@ export class BaronTreeProvider implements vscode.TreeDataProvider<BaronNode> {
           : [new PlaceholderNode(`ph:bk0:${node.serverId}:${node.site}`, 'No backups yet — Backup Now', 'Create one from the menu.',
             { title: 'Backup Now', command: 'baron.backups.now', arguments: [{ serverId: node.serverId, site: node.site }] })];
       }
+      case 'vaultSource': {
+        const list = this.src.vaultList?.(node.vaultId, node.sourceId);
+        if (!list) {
+          this.src.loadVaultList?.(node.vaultId, node.sourceId);
+          return [new PlaceholderNode(`ph:vl:${node.vaultId}:${node.sourceId}`, 'Loading offsite copies…', 'Reading the list from the backup server.')];
+        }
+        const sites = [...new Set(list.map((x) => x.site))].sort();
+        return sites.length
+          ? sites.map((site) => new VaultSiteNode(node.vaultId, node.sourceId, site, list.filter((x) => x.site === site).sort((a, b) => b.backup.localeCompare(a.backup))))
+          : [new PlaceholderNode(`ph:vl0:${node.vaultId}:${node.sourceId}`, 'No offsite copies', 'Nothing was received from this server yet (or the list could not be read: see Baron logs).')];
+      }
+      case 'vaultSite':
+        return node.copies.map((c) => new VaultBackupNode(node.vaultId, node.sourceId, node.site, c));
       case 'containerGroup':
         return node.containers.map((c) => new ContainerNode(node.serverId, c));
       default:
@@ -446,9 +465,9 @@ function vaultNodes(s: ServerRecord, v: VaultStatus | undefined, all: ServerReco
   return [
     new InfoNode(`${p}:disk`, 'Disk', `${bytes(v.free ?? 0)} free of ${bytes(v.total ?? 0)} (${pct}% used)`, pct > 85 ? 'warning' : 'database', undefined, undefined, pct > 85 ? 'list.warningForeground' : undefined),
     new InfoNode(`${p}:ret`, 'Retention', `newest of the last ${v.retention?.daily ?? 30} days + ${v.retention?.monthly ?? 12} months, per site`, 'history'),
-    ...(v.servers ?? []).map((x) => new InfoNode(`${p}:srv:${x.serverId}`, x.name ?? x.serverId.slice(0, 8),
+    ...(v.servers ?? []).map((x) => new VaultSourceNode(s.id, x.serverId, x.name ?? x.serverId.slice(0, 8),
       `${x.authorized ? '' : 'revoked · '}${x.backups} backup(s) · ${bytes(x.bytes)} · ${x.sites.length} site(s)${x.newest ? ` · newest ${x.newest.slice(0, 8)}` : ''}`,
-      x.authorized ? 'vm' : 'circle-slash', `${[...names.values()].includes(x.name ?? '') ? '' : 'not in this extension · '}${x.sites.join(', ')}`)),
+      x.authorized, `${[...names.values()].includes(x.name ?? '') ? '' : 'not in this extension · '}${x.sites.join(', ') || 'no copies'}\nExpand to see every copy; right-click a copy for Restore, Verify, Download, Delete.`)),
     ...(!(v.servers ?? []).length ? [new PlaceholderNode(`${p}:none`, 'No server sends backups here yet', 'Use "Enable Offsite Backups…" on a server with sites.')] : []),
   ];
 }

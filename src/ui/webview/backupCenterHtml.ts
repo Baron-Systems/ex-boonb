@@ -113,6 +113,7 @@ export function renderCenterPage(cspSource: string, nonce: string, styleHref: st
 <title>Backup Center</title>
 </head>
 <body>
+<p id="status" class="muted" hidden>Refreshing… reading the servers (the table below is the previous reading).</p>
 <div id="root">${body}</div>
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
@@ -124,7 +125,8 @@ document.addEventListener('click', function (e) {
   vscode.postMessage({ type: 'run', cmd: b.getAttribute('data-cmd'), args: args });
 });
 window.addEventListener('message', function (e) {
-  if (e.data && e.data.type === 'body' && typeof e.data.html === 'string') { document.getElementById('root').innerHTML = e.data.html; }
+  if (e.data && e.data.type === 'loading') { document.getElementById('status').hidden = false; }
+  if (e.data && e.data.type === 'body' && typeof e.data.html === 'string') { document.getElementById('status').hidden = true; document.getElementById('root').innerHTML = e.data.html; }
 });
 </script>
 </body>

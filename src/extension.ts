@@ -277,6 +277,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
     backups: (id, site) => sites.backupsCached(id, site),
     alerts: (id) => monitor.alerts(id),
     vault: (id) => vault.vaultCached(id),
+    vaultList: (id, src) => vault.listCached(id, src),
+    loadVaultList: (id, src) => vault.loadList(id, src),
     offsite: (id) => vault.offsiteCached(id),
     buildServerId: () => buildServer.id,
   });
@@ -321,11 +323,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
   );
   context.subscriptions.push(treeView, tree, activeServer, dashboard, panels);
 
+  // 1.1.8: one reading (e.g. the Backup Center: a list per site) fires many change events; they are coalesced into one
+  // redraw of the tree and the dashboard instead of one full redraw per event
+  let redraw: NodeJS.Timeout | undefined;
   const refreshAll = () => {
+    if (redraw) {
+      clearTimeout(redraw);
+      redraw = undefined;
+    }
     tree.refresh();
     dashboard.render();
     activeServer.render();
   };
+  /** for the frequent data events (sites, backups, Docker, profiles, backup server): at most one redraw per 100 ms */
+  const refreshSoon = () => {
+    redraw ??= setTimeout(refreshAll, 100);
+  };
+  context.subscriptions.push({ dispose: () => redraw && clearTimeout(redraw) });
   context.subscriptions.push(
     store.onDidChange(() => {
       void connections.syncKnownHosts().then(() => connections.reconcile()).catch((e) => logger.error('known_hosts sync failed', e));
@@ -374,11 +388,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<BaronA
         monitor.forget(id);
       }
     }),
-    docker.onDidChange(refreshAll),
-    baron.onDidChange(refreshAll),
-    profiles.onDidChange(refreshAll),
-    sites.onDidChange(refreshAll),
-    vault.onDidChange(refreshAll),
+    docker.onDidChange(refreshSoon),
+    baron.onDidChange(refreshSoon),
+    profiles.onDidChange(refreshSoon),
+    sites.onDidChange(refreshSoon),
+    vault.onDidChange(refreshSoon),
     helper.onDidChange((id) => {
       refreshAll();
       // first check right after the helper is verified (then every minute)

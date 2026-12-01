@@ -52,6 +52,9 @@ export class BackupCenterPanel implements vscode.Disposable {
   }
 
   refresh(): Promise<void> {
+    if (!this.loading) {
+      void this.panel.webview.postMessage({ type: 'loading' });
+    }
     this.loading ??= this.collect()
       .then((m) => this.render(renderCenterBody(m)))
       .catch((e) => this.render(`<p class="st-fail">${String(e instanceof Error ? e.message : e).replace(/[<>&]/g, '')}</p>`))

@@ -41,6 +41,9 @@ type Reply = { ok?: boolean; message?: string; [k: string]: unknown };
 export class VaultService {
   private readonly statusCache = new Map<string, VaultStatus>();
   private readonly offsiteCache = new Map<string, OffsiteStatus>();
+  /** 1.1.8: offsite copies per backup server and site server (for the tree) */
+  private readonly listCache = new Map<string, VaultBackup[]>();
+  private readonly listing = new Set<string>();
   private readonly listeners = new Set<(serverId: string) => void>();
 
   constructor(
@@ -75,9 +78,32 @@ export class VaultService {
     return this.offsiteCache.get(id);
   }
 
+  listCached(vaultId: string, siteServerId: string): VaultBackup[] | undefined {
+    return this.listCache.get(`${vaultId}|${siteServerId}`);
+  }
+
+  /** Loads the list for the tree once (no parallel duplicates); the tree refreshes on the change event. */
+  loadList(vaultId: string, siteServerId: string): void {
+    const k = `${vaultId}|${siteServerId}`;
+    if (this.listing.has(k)) {
+      return;
+    }
+    this.listing.add(k);
+    void this.list(vaultId, siteServerId)
+      .catch((e) => {
+        this.logger.warn(`offsite list of ${siteServerId} on ${vaultId}: ${e instanceof Error ? e.message : String(e)}`);
+        this.listCache.set(k, []);
+        this.emit(vaultId);
+      })
+      .finally(() => this.listing.delete(k));
+  }
+
   forget(id: string): void {
     this.statusCache.delete(id);
     this.offsiteCache.delete(id);
+    for (const k of [...this.listCache.keys()].filter((x) => x.startsWith(`${id}|`))) {
+      this.listCache.delete(k);
+    }
   }
 
   private async read(serverId: string, op: OpSpec, args: string[], what: string): Promise<Reply> {
@@ -118,6 +144,10 @@ export class VaultService {
     const r = await this.read(vaultId, OP_H_VAULT_STATUS, [], 'Backup server status unavailable');
     const st = r as unknown as VaultStatus;
     this.statusCache.set(vaultId, st);
+    // the copies may have changed: the tree reloads an opened list
+    for (const k of [...this.listCache.keys()].filter((x) => x.startsWith(`${vaultId}|`))) {
+      this.listCache.delete(k);
+    }
     this.emit(vaultId);
     return st;
   }
@@ -153,7 +183,10 @@ export class VaultService {
 
   async list(vaultId: string, siteServerId: string): Promise<VaultBackup[]> {
     const r = await this.read(vaultId, OP_H_VAULT_LIST, [siteServerId], 'Offsite backups unavailable');
-    return (r.backups as VaultBackup[] | undefined) ?? [];
+    const list = (r.backups as VaultBackup[] | undefined) ?? [];
+    this.listCache.set(`${vaultId}|${siteServerId}`, list);
+    this.emit(vaultId);
+    return list;
   }
 
   async verify(vaultId: string, sid: string, site: string, backup: string): Promise<{ intact: boolean; problems: string[] }> {
@@ -165,6 +198,7 @@ export class VaultService {
     await this.approvedChange(this.store.require(vaultId), OP_H_VAULT_DELETE, [sid, site, backup], backup, [
       `Deletes the offsite copy ${backup} of ${site} from the backup server. The backups on the site server are not touched.`,
     ], true, backup);
+    await this.list(vaultId, sid).catch(() => undefined);
     await this.vaultStatus(vaultId).catch(() => undefined);
   }
 

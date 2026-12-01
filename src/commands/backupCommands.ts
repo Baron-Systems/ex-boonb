@@ -169,7 +169,8 @@ export async function enterVaultKey(d: BackupCommandDeps, arg: unknown): Promise
 }
 
 export async function refreshVault(d: BackupCommandDeps, arg: unknown): Promise<void> {
-  const s = await pickServer(d, A(arg).serverId, 'Backup server', 'backup');
+  const a = A(arg);
+  const s = await pickServer(d, a.serverId ?? a.vaultId, 'Backup server', 'backup');
   await d.vault.vaultStatus(s.id);
 }
 
